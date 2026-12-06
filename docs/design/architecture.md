@@ -101,48 +101,58 @@ Each SDK implements the worker side of the contracts:
 
 ## Authoring APIs
 
-Rust (sketch):
+Rust has three forms of functions, registered with `dbdcx::export!`:
+
+| Form | Trait | For |
+| --- | --- | --- |
+| `scalar "name" => T` | `ScalarFunction` | Scalar functions: `evaluate` turns a batch of arguments into a column |
+| `source "name" => T` | `SourceFunction` | Table functions without inputs and with one step: `work` claims and emits morsels |
+| `table "name" => T` | `Function` | Everything else: table inputs, several steps, local state |
+
+A scalar and a source function (`Result<T>` stands for `Result<T, dbdcx::Error>`):
 
 ```rust
-struct Integers { stop: i64 }
+struct Double;
 
-impl Function for Integers {
-    async fn describe_call(meta: &Metadata, _: &HostContext) -> Result<Description> {
-        Description::from_result_columns(meta)
-    }
-    async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>> {
-        Ok(Some(Generate { next: AtomicI64::new(0), stop: self.stop }.boxed()))
+impl ScalarFunction for Double {
+    async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType> { Ok(DataType::Int64) }
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
+
+    async fn evaluate(&self, batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef> {
+        let values = batch.column(0).as_primitive::<Int64Type>();
+        Ok(Arc::new(values.iter().map(|v| v.map(|v| 2 * v)).collect::<Int64Array>()))
     }
 }
 
-struct Generate { next: AtomicI64, stop: i64 }
+struct Integers { next: AtomicI64, stop: i64 }
 
-impl WorkStep<Integers> for Generate {
-    type LocalState = ();
+impl SourceFunction for Integers {
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
+    async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
 
     fn options(&self) -> StepOptions {
-        StepOptions::new("integers").emits().unit(Unit::Rows).estimate(self.stop as u64)
+        StepOptions::new("integers").unit(Unit::Rows).estimate(self.stop as u64)
     }
-    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<()> { Ok(()) }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel> {
+    async fn work(&self, cx: &mut Context) -> Result<Morsel> {
         let first = self.next.fetch_add(1024, Ordering::Relaxed);
         if first >= self.stop { return Ok(Morsel::Done) }
         let last = (first + 1024).min(self.stop);
-        let mut out = cx.output()?;
-        for v in first..last { out.column(0).append_i64(v)?; }
-        cx.emit(out.finish()?).await?;
+        cx.emit_batch(&batch_of(first..last)?).await?;
         cx.progress((last - first) as u64);
         Ok(Morsel::More)
     }
 }
 
-dbdcx::export! { table "integers" => Integers }
+dbdcx::export! { scalar "double" => Double, source "integers" => Integers }
 ```
 
-A function and its steps are separate types. The function is the query state; a step owns what it needs and is the state
-that its locals share:
+The SDK supplies the steps of both. `evaluate` gets a `HostContext`, so it can wait on HTTP, but not emit; the SDK emits
+the column and checks that it has one value per row. Batches are Arrow record batches: `read_batch` decodes the input of
+`consume`, `Context::emit_batch` encodes an output.
+
+In the general form, a function and its steps are separate types. The function is the query state; a step owns what it
+needs and is the state that its locals share:
 
 | Contract | Rust |
 | --- | --- |
@@ -163,9 +173,8 @@ yielding) instead of the `Context` of a morsel, which can also emit and report, 
 compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which `prepare_query`
 reads with `Metadata::plan_data`.
 
-C++ follows the same shape with `dbdcx::functions::Task<Result<T>>` coroutines and `DBDCX_TABLE("integers", Integers)`.
-Planned for scalar functions is a trait of their own with one method, from a batch to a column; the SDK supplies the
-input step.
+C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
+`DBDCX_SOURCE("integers", Integers)`.
 
 ## Testing
 
@@ -182,7 +191,7 @@ input step.
 - **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
   `dbdcx-test-core` with instances in parallel and HTTP on tokio, the yield flag, preemption with epoch interruption,
-  deadlines, a parked lock holder, table inputs, HTTP waits around the morsels, and cancellation.
+  deadlines, a parked lock holder, scalar functions, table inputs, HTTP waits around the morsels, and cancellation.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
   instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake. Steps
@@ -209,7 +218,8 @@ publish the crates, the CLI binaries and the C++ package.
    I/O on tokio, resumption on other instances, yield flag, preemption, deadlines, a parked lock holder,
    cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
    Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Table inputs
-   in both: done. Next: `dbdcx-cli` (pack, validate); Arrow; `double` passing.
+   in both: done. Scalar functions (`double`) with
+   Arrow batches: done. Next: `dbdcx-cli` (pack, validate).
 3. Rust authoring API, Arrow and metadata, multiple instances and migration, all step shapes, reports.
 4. C++ SDK on `dbdcx-wasi-threads`.
 5. HTTP in both SDKs.

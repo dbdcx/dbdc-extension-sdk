@@ -5,24 +5,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::Int64Array;
-use arrow_ipc::reader::StreamReader;
 use dbdcx::Error;
 use dbdcx::functions::{
     BoxedInputStep, BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, InputStep,
-    LocalStepSetup, Metadata, Morsel, StepOptions, WorkStep,
+    LocalStepSetup, Metadata, Morsel, StepOptions, WorkStep, read_batch,
 };
 use dbdcx::worker::http::Request;
 
 use crate::{no_columns, setting};
 
 /// The values of an input batch.
-fn values(batch: &[u8]) -> Result<Vec<i64>, Error> {
-    let invalid = |e| Error::new(format!("invalid input batch: {e}"));
-    let batch = StreamReader::try_new(batch, None)
-        .map_err(invalid)?
-        .next()
-        .ok_or_else(|| Error::new("the input stream has no batch"))?
-        .map_err(invalid)?;
+fn values(input: &[u8]) -> Result<Vec<i64>, Error> {
+    let batch = read_batch(input)?;
     let column = batch
         .columns()
         .first()

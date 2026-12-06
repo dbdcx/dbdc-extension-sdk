@@ -24,6 +24,8 @@ interface ExtensionArgs {
 
 interface CallSiteArgs extends ExtensionArgs {
     name: string;
+    /// A scalar function; a table function otherwise
+    scalar?: boolean;
     settings: Record<string, number>;
     locals: number;
     inputs?: number[][][];
@@ -43,12 +45,13 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         return { crossOriginIsolated: self.crossOriginIsolated, sharedMemory: typeof SharedArrayBuffer === 'function' };
     },
 
-    /// A table function on the scheduler of the host module. Inputs are lists of batches, batches lists of values.
+    /// A function on the scheduler of the host module. Inputs are lists of batches, batches lists of values.
     runCallSite(args: CallSiteArgs) {
         return withEngine(args, async engine => {
             const summary = await host.runCallSite(
                 engine,
                 args.name,
+                args.scalar ?? false,
                 args.settings,
                 args.locals,
                 args.inputs ?? [],

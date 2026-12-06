@@ -10,7 +10,6 @@ dbdcx_rust(
     visibility = ["//visibility:public"],
     deps = [
         "@crates//:arrow-array",
-        "@crates//:arrow-ipc",
         "@crates//:arrow-schema",
     ],
 )

@@ -1,0 +1,88 @@
+//! Scalar functions (functions contract, Scalar) and sources: the simple forms of the Rust SDK, with Arrow outputs.
+
+mod common;
+
+use dbdcx_test_core::functions::{Input, int64_output};
+use dbdcx_test_native::WorkerOptions;
+use dbdcx_test_native::functions::{Kind, metadata};
+use dbdcx_test_native::pool::Pool;
+
+use common::{GatedPages, run, suspend_worker, try_run};
+
+/// The column names and the values of the outputs, ordered by value.
+fn outputs(outputs: &[Vec<u8>]) -> Vec<(String, Vec<Option<i64>>)> {
+    let mut outputs: Vec<_> = outputs.iter().map(|output| int64_output(output).unwrap()).collect();
+    outputs.sort();
+    outputs
+}
+
+fn result(values: &[i64]) -> (String, Vec<Option<i64>>) {
+    ("result".to_owned(), values.iter().copied().map(Some).collect())
+}
+
+fn double(drop_rows: i64) -> Vec<u8> {
+    metadata("double", Kind::Scalar, &[("drop_rows", drop_rows)])
+}
+
+#[test]
+fn a_scalar_function_returns_one_value_per_row() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    let inputs = [vec![vec![1, 2, 3], vec![], vec![4]]];
+    let run = try_run(&worker, &pool, &GatedPages::new(0), &double(0), 4, &inputs).unwrap();
+    assert_eq!(run.description.columns, ["result"]);
+    assert_eq!(
+        outputs(&run.outputs),
+        [result(&[]), result(&[2, 4, 6]), result(&[8])],
+        "one output per batch, also for an empty one"
+    );
+    pool.release().unwrap();
+}
+
+#[test]
+fn a_scalar_function_must_not_drop_rows() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 1).unwrap();
+    let inputs = [vec![vec![1, 2, 3]]];
+    let error = try_run(&worker, &pool, &GatedPages::new(0), &double(1), 1, &inputs).unwrap_err();
+    assert!(error.0.contains("2 results for 3 rows"), "{error:?}");
+}
+
+#[test]
+fn a_scalar_function_waits_on_http_and_limits_its_parallelism() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    let call = metadata("page_length", Kind::Scalar, &[]);
+    // "page 9" has 6 characters, "page 10" has 7. Both locals wait for a response at once: the gate needs two requests
+    let pages = GatedPages::new(2);
+    let inputs = [vec![vec![8, 9], vec![10, 11], vec![9, 10]]];
+    let run = try_run(&worker, &pool, &pages, &call, 4, &inputs).unwrap();
+    let limited = Input {
+        breaking: false,
+        max_parallelism: 2,
+    };
+    assert_eq!(run.description.inputs, [limited]);
+    assert_eq!(
+        outputs(&run.outputs),
+        [result(&[6, 6]), result(&[6, 7]), result(&[7, 7])]
+    );
+    assert!(pages.opened(), "two batches waited at once: {run:?}");
+    assert!(run.max_waiting <= 2, "a batch waits per local: {run:?}");
+    assert_eq!(worker.http().lock().unwrap().live(), 0, "every request was dropped");
+    pool.release().unwrap();
+}
+
+#[test]
+fn a_source_emits_every_row_once() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    let call = metadata("integers", Kind::Table, &[("count", 10)]);
+    let run = run(&worker, &pool, &GatedPages::new(0), &call, 3);
+    assert_eq!(run.description.columns, ["value"]);
+    let batches = outputs(&run.outputs);
+    assert!(batches.iter().all(|(name, _)| name == "value"), "{batches:?}");
+    let values: Vec<_> = batches.into_iter().flat_map(|(_, values)| values).collect();
+    assert_eq!(values, (0..10).map(Some).collect::<Vec<_>>());
+    assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 10);
+    pool.release().unwrap();
+}

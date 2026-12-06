@@ -41,7 +41,8 @@ pub fn metadata(name: &str, kind: Kind, settings: &[(&str, i64)]) -> Result<Vec<
     encode_metadata(name, kind, &one_row(settings)?, 0, None)
 }
 
-/// The same metadata with `inputs` table inputs, each with the schema of [`batch`].
+/// The same metadata with `inputs` table inputs, each with the schema of [`batch`]. A scalar function has one, the
+/// batches of its argument column.
 pub fn with_inputs(metadata: &[u8], inputs: usize) -> Result<Vec<u8>> {
     let metadata = fb::root_as_metadata(metadata).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
     let settings = metadata.settings().map(|s| s.bytes()).unwrap_or_default();
@@ -67,7 +68,8 @@ pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u
     )
 }
 
-/// The fields of `Metadata` that the test hosts use. The only arguments are table inputs.
+/// The fields of `Metadata` that the test hosts use. The arguments are table inputs, or the BigInt column of a scalar
+/// function.
 fn encode_metadata(
     name: &str,
     kind: fb::FunctionKind,
@@ -76,25 +78,37 @@ fn encode_metadata(
     plan_data: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     let mut builder = FlatBufferBuilder::new();
+    let scalar = kind == fb::FunctionKind::Scalar;
     let mut arguments = Vec::new();
     for input in 0..inputs {
-        let schema = builder.create_vector(&stream(&input_schema(), None)?);
-        let input = fb::TableInput::create(
-            &mut builder,
-            &fb::TableInputArgs {
+        let (data_type, data) = if scalar {
+            // A column of input 0; its type is field 0 of the scalar arguments
+            let argument = fb::ScalarArgumentArgs {
+                source: fb::ArgumentSource::Input,
+                ..Default::default()
+            };
+            let argument = fb::ScalarArgument::create(&mut builder, &argument);
+            (fb::ArgumentData::ScalarArgument, argument.as_union_value())
+        } else {
+            let schema = builder.create_vector(&stream(&input_schema(), None)?);
+            let input = fb::TableInputArgs {
                 input: input as u32,
                 schema: Some(schema),
                 ..Default::default()
-            },
-        );
+            };
+            let input = fb::TableInput::create(&mut builder, &input);
+            (fb::ArgumentData::TableInput, input.as_union_value())
+        };
+        let data = Some(data);
         arguments.push(fb::Argument::create(
             &mut builder,
-            &fb::ArgumentArgs {
-                data_type: fb::ArgumentData::TableInput,
-                data: Some(input.as_union_value()),
-            },
+            &fb::ArgumentArgs { data_type, data },
         ));
     }
+    let scalar_arguments = match scalar {
+        true => Some(builder.create_vector(&null_argument()?)),
+        false => None,
+    };
     let arguments = builder.create_vector(&arguments);
     let settings = builder.create_vector(settings);
     let name = builder.create_string(name);
@@ -105,6 +119,7 @@ fn encode_metadata(
             name: Some(name),
             kind,
             arguments: Some(arguments),
+            scalar_arguments,
             settings: Some(settings),
             plan_data,
             ..Default::default()
@@ -112,6 +127,32 @@ fn encode_metadata(
     );
     builder.finish(metadata, None);
     Ok(builder.finished_data().to_vec())
+}
+
+/// The scalar arguments of a function with one BigInt argument that is a column: its type, and no value.
+fn null_argument() -> Result<Vec<u8>> {
+    let schema = Schema::new(vec![Field::new("argument", DataType::Int64, true)]);
+    let column = Arc::new(Int64Array::from(vec![None])) as ArrayRef;
+    let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![column]).map_err(Error::other)?;
+    stream(&schema, Some(&batch))
+}
+
+/// The column name and the values of an output with one BigInt column.
+pub fn int64_output(output: &[u8]) -> Result<(String, Vec<Option<i64>>)> {
+    let mut reader = StreamReader::try_new(output, None).map_err(Error::other)?;
+    let batch = reader
+        .next()
+        .ok_or_else(|| Error::new("the output has no batch"))?
+        .map_err(Error::other)?;
+    let schema = batch.schema();
+    let (Some(field), Some(column)) = (schema.fields().first(), batch.columns().first()) else {
+        return Err(Error::new("the output has no column"));
+    };
+    let values = column
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .ok_or_else(|| Error::new("the output column is no BigInt"))?;
+    Ok((field.name().clone(), values.iter().collect()))
 }
 
 /// The schema of the table inputs in the tests: one BigInt column.
@@ -309,7 +350,16 @@ fn expect_done(status: Status, what: &str) -> Result<()> {
 
 pub async fn describe_call(host: Host<'_>, metadata: &[u8]) -> Result<Description> {
     let (_, payload, _) = host.complete(OP_DESCRIBE_CALL, 0, metadata).await?.done()?;
-    parse_description(&payload)
+    let mut description = parse_description(&payload)?;
+    let kind = fb::root_as_metadata(metadata).map_err(Error::other)?.kind();
+    if kind == fb::FunctionKind::Scalar && description.inputs.is_empty() {
+        // The input of a scalar function is pipelined, without a limit unless it describes one
+        description.inputs.push(Input {
+            breaking: false,
+            max_parallelism: 0,
+        });
+    }
+    Ok(description)
 }
 
 pub async fn prepare_query(host: Host<'_>, metadata: &[u8]) -> Result<u32> {

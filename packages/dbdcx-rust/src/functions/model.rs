@@ -222,13 +222,8 @@ pub struct Description {
 impl Description {
     /// A description with this output schema, without table inputs, metrics and plan data.
     pub fn from_schema(schema: &Schema) -> Result<Self, Error> {
-        let invalid = |e| Error::new(format!("cannot encode the output schema: {e}"));
-        let mut stream = Vec::new();
-        StreamWriter::try_new(&mut stream, schema)
-            .and_then(|mut writer| writer.finish())
-            .map_err(invalid)?;
         Ok(Self {
-            schema: stream,
+            schema: write_stream(schema, None)?,
             ..Self::default()
         })
     }
@@ -329,7 +324,7 @@ impl Metadata {
     /// The settings in effect for the call site: one row, one column per setting.
     pub fn settings(&self) -> Result<Option<RecordBatch>, Error> {
         match self.root().settings() {
-            Some(stream) => read_one_batch(stream.bytes()).map(Some),
+            Some(stream) => read_batch(stream.bytes()).map(Some),
             None => Ok(None),
         }
     }
@@ -345,14 +340,29 @@ impl Metadata {
     }
 }
 
-/// The first record batch of an Arrow IPC stream.
-pub(crate) fn read_one_batch(bytes: &[u8]) -> Result<RecordBatch, Error> {
+/// The record batch of an Arrow IPC stream with one batch, e.g. of the input of [`InputStep::consume`].
+///
+/// [`InputStep::consume`]: super::InputStep::consume
+pub fn read_batch(bytes: &[u8]) -> Result<RecordBatch, Error> {
     let mut reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(bytes), None)
         .map_err(|e| Error::new(format!("invalid Arrow stream: {e}")))?;
     reader
         .next()
         .ok_or_else(|| Error::new("the Arrow stream has no record batch"))?
         .map_err(|e| Error::new(format!("invalid Arrow batch: {e}")))
+}
+
+/// An Arrow IPC stream with one record batch, or only a schema.
+pub(crate) fn write_stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>, Error> {
+    let invalid = |e| Error::new(format!("cannot encode an Arrow stream: {e}"));
+    let mut stream = Vec::new();
+    let mut writer = StreamWriter::try_new(&mut stream, schema).map_err(invalid)?;
+    if let Some(batch) = batch {
+        writer.write(batch).map_err(invalid)?;
+    }
+    writer.finish().map_err(invalid)?;
+    drop(writer);
+    Ok(stream)
 }
 
 /// The first value of an integer column as i64.

@@ -7,6 +7,8 @@ export interface RunSummary {
     /// The output columns that describe-call returned
     columns: string[];
     outputs: string[];
+    /// The values of the outputs that are Arrow streams with a BigInt column
+    values: (number | null)[][];
     progress: number;
     metrics: Record<string, number>;
     steps: number;

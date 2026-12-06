@@ -228,6 +228,20 @@ fn summarize(run: &Run) -> Object {
         .map(|o| JsValue::from(String::from_utf8_lossy(o).into_owned()))
         .collect();
     set(&summary, "outputs", outputs);
+    let values: Array = run
+        .outputs
+        .iter()
+        .filter_map(|output| functions::int64_output(output).ok())
+        .map(|(_, values)| {
+            let values = values.into_iter();
+            JsValue::from(
+                values
+                    .map(|v| v.map_or(JsValue::NULL, |v| (v as f64).into()))
+                    .collect::<Array>(),
+            )
+        })
+        .collect();
+    set(&summary, "values", values);
     set(
         &summary,
         "progress",
@@ -302,10 +316,17 @@ fn input_batches(inputs: &Array) -> dbdcx_test_core::Result<Vec<Vec<Vec<u8>>>> {
         .collect()
 }
 
-/// Runs a table function with integer settings (`{name: value}`) and table inputs (arrays of batches, which are arrays
-/// of numbers) on the coroutine scheduler; resolves to a summary.
+/// Runs a scalar or table function with integer settings (`{name: value}`) and table inputs (arrays of batches, which
+/// are arrays of numbers) on the coroutine scheduler; resolves to a summary.
 #[wasm_bindgen(js_name = runCallSite)]
-pub fn run_call_site(js: JsEngine, name: String, settings: Object, locals: u32, inputs: Array) -> Promise {
+pub fn run_call_site(
+    js: JsEngine,
+    name: String,
+    scalar: bool,
+    settings: Object,
+    locals: u32,
+    inputs: Array,
+) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let mut values = Vec::new();
@@ -319,7 +340,8 @@ pub fn run_call_site(js: JsEngine, name: String, settings: Object, locals: u32, 
             values.push((key, value as i64));
         }
         let values: Vec<(&str, i64)> = values.iter().map(|(key, value)| (key.as_str(), *value)).collect();
-        let metadata = functions::metadata(&name, Kind::Table, &values).map_err(to_js)?;
+        let kind = if scalar { Kind::Scalar } else { Kind::Table };
+        let metadata = functions::metadata(&name, kind, &values).map_err(to_js)?;
         let transport = FetchTransport(js);
         let options = Options {
             locals: locals as usize,

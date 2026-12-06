@@ -1,15 +1,18 @@
 //! The functions capability: scalar and table functions as operators made of steps, worked on in parallel morsels
 //! (functions contract).
 //!
-//! Authors implement [`Function`] and register it with [`export!`](crate::export). Its steps are types of their own,
+//! Authors implement [`ScalarFunction`], [`SourceFunction`] or the general [`Function`] and register it with
+//! [`export!`](crate::export). The steps of a [`Function`] are types of their own,
 //! [`InputStep`] and [`WorkStep`]. State lives at three levels: the query (the function), a step (shared by its locals)
 //! and a local ([`WorkStep::LocalState`]). An operation on a local leases the local's state: the operation's task owns
 //! it while it runs or is suspended, and returns it when it completes or is canceled, so a local runs one morsel at a
 //! time. Destroying a level is dropping its state.
 
 mod model;
+mod simple;
 mod step;
 
+use arrow_array::RecordBatch;
 use dbdcx_schemas::functions as fb_ops;
 use std::any::Any;
 use std::future::Future;
@@ -18,8 +21,9 @@ use std::sync::Arc;
 
 pub use model::{
     Description, InputDescriptor, InputMode, LocalStepSetup, Metadata, MetricDescriptor, MetricKind, Morsel,
-    StepOptions, StepSetup, Unit,
+    StepOptions, StepSetup, Unit, read_batch,
 };
+pub use simple::{ScalarFunction, SourceFunction};
 pub use step::{BoxedInputStep, BoxedWorkStep, InputStep, WorkStep};
 
 use step::{AnyQuery, LocalOperation, Operation, Query, RunningStep};
@@ -49,7 +53,9 @@ pub enum Kind {
     Table,
 }
 
-/// A scalar or table function. `Self` is the query state of a call site, used by every running step at the same time.
+/// A table function in the general form: any number of inputs and steps. Scalar functions are a [`ScalarFunction`],
+/// simple sources a [`SourceFunction`]. `Self` is the query state of a call site, used by every running step at the same
+/// time.
 /// What the steps do is in types of their own: [`InputStep`] and [`WorkStep`].
 pub trait Function: Sized + Send + Sync + 'static {
     /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
@@ -140,6 +146,11 @@ impl Context {
     pub async fn emit(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         task::offer(stream).await
     }
+
+    /// Offers one record batch and waits until the host has taken it.
+    pub async fn emit_batch(&mut self, batch: &RecordBatch) -> Result<(), Error> {
+        self.emit(model::write_stream(&batch.schema(), Some(batch))?).await
+    }
 }
 
 impl Deref for Context {
@@ -159,7 +170,22 @@ pub struct Registration {
 }
 
 impl Registration {
-    pub const fn new<F: Function>(name: &'static str, kind: Kind) -> Self {
+    /// A table function.
+    pub const fn table<F: Function>(name: &'static str) -> Self {
+        Self::new::<F>(name, Kind::Table)
+    }
+
+    /// A table function without inputs and with one step.
+    pub const fn source<S: SourceFunction>(name: &'static str) -> Self {
+        Self::new::<simple::Source<S>>(name, Kind::Table)
+    }
+
+    /// A scalar function.
+    pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
+        Self::new::<simple::Scalar<S>>(name, Kind::Scalar)
+    }
+
+    const fn new<F: Function>(name: &'static str, kind: Kind) -> Self {
         Self {
             name,
             kind,
@@ -180,28 +206,25 @@ fn prepare_query<F: Function>(metadata: Metadata) -> Operation<Arc<dyn AnyQuery>
     })
 }
 
-/// Registers the functions of a worker: `dbdcx::export! { table "integers" => Integers, scalar "double" => Double }`.
+/// Registers the functions of a worker with their SQL kind and form:
+///
+/// ```ignore
+/// dbdcx::export! {
+///     scalar "double" => Double,     // ScalarFunction
+///     source "integers" => Integers, // SourceFunction
+///     table "enrich" => Enrich,      // Function
+/// }
+/// ```
 #[macro_export]
 macro_rules! export {
     ($($kind:ident $name:literal => $function:ty),* $(,)?) => {
         #[unsafe(no_mangle)]
         pub fn __dbdcx_functions() -> &'static [$crate::functions::Registration] {
             static REGISTRATIONS: &[$crate::functions::Registration] = &[
-                $($crate::functions::Registration::new::<$function>($name, $crate::__dbdcx_kind!($kind))),*
+                $($crate::functions::Registration::$kind::<$function>($name)),*
             ];
             REGISTRATIONS
         }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __dbdcx_kind {
-    (scalar) => {
-        $crate::functions::Kind::Scalar
-    };
-    (table) => {
-        $crate::functions::Kind::Table
     };
 }
 

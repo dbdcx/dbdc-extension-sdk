@@ -123,6 +123,34 @@ describe('the host module', () => {
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
+    it('evaluates a scalar function for every batch of its argument', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'double',
+            scalar: true,
+            settings: { drop_rows: 0 },
+            locals: 2,
+            inputs: [[[1, 2, 3], [4]]],
+        });
+        assertEqual(run.columns, ['result'], 'the output column of a scalar function');
+        assertEqual(run.values.sort(), [[2, 4, 6], [8]], 'one output per batch with one value per row');
+    });
+
+    it('runs a source function with Arrow output', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'integers',
+            settings: { count: 10 },
+            locals: 2,
+        });
+        const values = run.values.flat().sort((a, b) => Number(a) - Number(b));
+        assertEqual(values, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 'every row once');
+    });
+
     it('consumes a breaking input before work begins', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension,
