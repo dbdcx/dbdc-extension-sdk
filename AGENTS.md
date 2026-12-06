@@ -22,6 +22,8 @@ Guidance for coding agents. Paths are relative to `docs/` unless they start with
   `contract/functions/v0.1.0.md` (steps, morsels, metadata, Arrow); FlatBuffers schemas in `../spec/`
   (`worker/worker.fbs`: manifest, secrets, report layout; `functions/functions.fbs`); every type and value is Arrow
 - Design: `design/architecture.md` (layers, packages, the worker side of the SDKs, test hosts, CI, roadmap),
+  `design/concurrency.md` (instances on shared memory, why the thread attach, suspension, locks and preemption,
+  browsers, isolation),
   `design/flows.md` (diagrams: loading, attaching, steps and morsels, suspension, preemption, secrets, test hosts)
 - Reports: `reports/spike_threads.md` (Rust worker and thread attach on wasi-libc)
 

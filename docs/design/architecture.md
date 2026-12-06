@@ -76,10 +76,11 @@ Each SDK implements the worker side of the contracts:
 - **Target.** `wasm32-wasip1-threads`, linked with `--import-memory --shared-memory --max-memory=…` and the exports of
   the worker contract. The SDK build tooling sets the flags; the result is checked by `dbdcx validate`, not trusted
   from the target triple.
-- **Threads.** `dbdcx_thread_create` uses `pthread_create`, whose `thread-spawn` the host intercepts. `attach` sets
-  `__stack_pointer` and the TLS base from the pthread start arguments without running the thread function. Setting a
-  Wasm global needs assembly and depends on wasi-libc internals, so it lives in `dbdcx-wasi-threads` and is shared by C++
-  and Rust. Verified for Rust's wasi-libc in [the threads spike](../reports/spike_threads.md).
+- **Threads** (why, in [concurrency](concurrency.md)). `dbdcx_thread_create` uses `pthread_create`, whose
+  `thread-spawn` the host intercepts. `attach` sets `__stack_pointer` and the TLS base from the pthread start arguments
+  without running the thread function. Setting a Wasm global needs assembly and depends on wasi-libc internals, so it
+  lives in `dbdcx-wasi-threads` and is shared by C++ and Rust. Verified for Rust's wasi-libc in
+  [the threads spike](../reports/spike_threads.md).
 - **Shared state in the heap.** The allocator (wasi-libc's, thread-safe), the handle registry, the per-local report
   buffers and input buffers live in the shared heap. Wasm globals and TLS hold only per-instance data.
 - **Executor.** Every operation is a stackless task: a Rust future, a C++ coroutine. A step polls it once with a
