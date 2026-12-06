@@ -117,8 +117,30 @@ impl Drop for Started {
     }
 }
 
+/// A response whose body is read piece by piece, so it need not fit into the heap. Dropping it ends the request.
+pub struct ResponseStream {
+    pub status: u16,
+    /// Packed headers, like [`Response::headers`]
+    pub headers: Vec<u8>,
+    request: Started,
+}
+
 /// Sends a request and reads the whole response; every wait suspends the task with status -2.
 pub async fn send(request: Request) -> Result<Response, Error> {
+    let mut stream = open(request).await?;
+    let mut body = Vec::new();
+    while let Some(piece) = stream.next().await? {
+        body.extend_from_slice(&piece);
+    }
+    Ok(Response {
+        status: stream.status,
+        headers: std::mem::take(&mut stream.headers),
+        body,
+    })
+}
+
+/// Sends a request and waits for the status and the headers of the response.
+pub async fn open(request: Request) -> Result<ResponseStream, Error> {
     let Request {
         method,
         url,
@@ -188,33 +210,40 @@ pub async fn send(request: Request) -> Result<Response, Error> {
         return Err(Error::new("the HTTP response could not be taken"));
     }
     headers.truncate((headers_len as usize).min(CHUNK));
+    headers.shrink_to_fit();
+    // Waits subscribe to the body themselves
+    unsafe { imports::pollable_drop(body_pollable) };
+    Ok(ResponseStream {
+        status,
+        headers,
+        request,
+    })
+}
 
-    let mut body = Vec::new();
-    let mut chunk = vec![0u8; CHUNK];
-    loop {
-        match unsafe { imports::body_ready(request.id) } {
-            1 => {
-                let mut read = 0u32;
-                let code = unsafe {
-                    imports::read_body(
-                        request.id,
-                        chunk.as_mut_ptr() as usize as u32,
-                        CHUNK as u32,
-                        out_address(&mut read),
-                    )
-                };
-                match code {
-                    0 => body.extend_from_slice(&chunk[..(read as usize).min(CHUNK)]),
-                    2 => break,
-                    _ => return Err(Error::new("reading the HTTP body failed")),
-                }
+impl ResponseStream {
+    /// The next bytes of the body, at most 64 KiB; None at its end. Waits suspend the task with status -2.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let id = self.request.id;
+        // SAFETY (all imports below): the request is live and the out-pointers address locals of this task
+        loop {
+            match unsafe { imports::body_ready(id) } {
+                1 => break,
+                0 => wait(id, unsafe { imports::subscribe_body(id) }).await,
+                _ => return Err(Error::new("the HTTP body failed")),
             }
-            0 => wait(request.id, unsafe { imports::subscribe_body(request.id) }).await,
-            _ => return Err(Error::new("the HTTP body failed")),
+        }
+        let mut piece = vec![0u8; CHUNK];
+        let mut read = 0u32;
+        let destination = piece.as_mut_ptr() as usize as u32;
+        match unsafe { imports::read_body(id, destination, CHUNK as u32, out_address(&mut read)) } {
+            0 => {
+                piece.truncate(read as usize);
+                Ok(Some(piece))
+            }
+            2 => Ok(None),
+            _ => Err(Error::new("reading the HTTP body failed")),
         }
     }
-    unsafe { imports::pollable_drop(body_pollable) };
-    Ok(Response { status, headers, body })
 }
 
 /// Suspends with status -2 until the host resumes the task.

@@ -29,7 +29,7 @@ pub use step::{BoxedInputStep, BoxedWorkStep, InputStep, WorkStep};
 use step::{AnyQuery, LocalOperation, Operation, Query, RunningStep};
 
 use crate::worker::abi::{self, Error, Terminal, WorkerResult};
-use crate::worker::http::{self, Request, Response};
+use crate::worker::http::{self, Request, Response, ResponseStream};
 use crate::worker::registry::Registry;
 use crate::worker::{secrets, task};
 
@@ -98,6 +98,12 @@ impl HostContext {
     /// Sends an HTTP request through the host.
     pub async fn http(&self, request: Request) -> Result<Response, Error> {
         http::send(request).await
+    }
+
+    /// Sends an HTTP request and returns when the body of the response begins. For large bodies: the heap of the worker
+    /// is small, and the bodies of every morsel in flight are in it.
+    pub async fn http_stream(&self, request: Request) -> Result<ResponseStream, Error> {
+        http::open(request).await
     }
 
     /// Reads a field of a secret, e.g. for a login whose request body holds it; the type of the secret and the secret
