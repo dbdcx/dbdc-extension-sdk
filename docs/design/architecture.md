@@ -53,6 +53,19 @@ additionally carry the native manifests their users need (a `Cargo.toml` for the
 checked in CI to build the examples outside Bazel. People who use the SDK need `cargo add dbdcx` and
 `find_package(dbdcx)` to work, and crates.io needs plain Cargo.
 
+### Extensions in other repositories
+
+An extension in its own repository depends on the Bazel module `dbdcx`, e.g.
+[snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `rustfmt_test` and `clippy_test` from
+`@dbdcx//bazel:defs.bzl` and tests with `dbdcx-test-native`.
+
+- **From the root module only.** Bazel ignores the overrides of a dependency, and rules_rust its toolchains. The extension
+  repeats the Rust toolchain with `wasm32-wasip1-threads`, the patch of rules_rust and
+  `--experimental_isolated_extension_usages`.
+- **Crates.** The crate universe of the SDK needs its `cargo-bazel-lock.json`, because rules_rust does not resolve the
+  crates of a dependency. Extensions declare a universe for their own crates, but use the Arrow crates that `dbdcx`
+  re-exports: a `RecordBatch` of another copy of Arrow is another type.
+
 ## Extensions And Test Hosts
 
 An extension is one core module, the worker, with its manifest in a custom section. Hosts drive it directly through

@@ -7,8 +7,13 @@ transitions to the host platform a second time, which crashes Bazel 9.
 load("@rules_rust//rust:defs.bzl", "rust_clippy")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
+# Labels of this repository, also when another one calls the macros
+_RUSTFMT_TEST = Label("//bazel:rustfmt_test.sh")
+_CLIPPY_TEST = Label("//bazel:clippy_test.sh")
+_RUSTFMT = Label("@rules_rust//rust/toolchain:current_rustfmt_toolchain")
+
 def rustfmt_test(name = "rustfmt_test", srcs = None, **kwargs):
-    """Passes when rustfmt leaves the Rust files of the package unchanged.
+    """Passes when rustfmt leaves the Rust files of the package unchanged, with the rustfmt.toml at the root of its repository.
 
     Args:
         name: The name of the test
@@ -20,15 +25,15 @@ def rustfmt_test(name = "rustfmt_test", srcs = None, **kwargs):
     sh_test(
         name = name,
         size = "small",
-        srcs = ["//bazel:rustfmt_test.sh"],
+        srcs = [_RUSTFMT_TEST],
         tags = kwargs.pop("tags", []) + ["lint"],
         args = [
-            "$(rootpath @rules_rust//rust/toolchain:current_rustfmt_toolchain)",
+            "$(rootpath %s)" % _RUSTFMT,
             "$(rootpath //:rustfmt.toml)",
         ] + ["$(rootpath %s)" % src for src in srcs],
         data = [
             "//:rustfmt.toml",
-            "@rules_rust//rust/toolchain:current_rustfmt_toolchain",
+            _RUSTFMT,
         ] + srcs,
         **kwargs
     )
@@ -49,7 +54,7 @@ def clippy_test(name = "clippy_test", deps = [], **kwargs):
     sh_test(
         name = name,
         size = "small",
-        srcs = ["//bazel:clippy_test.sh"],
+        srcs = [_CLIPPY_TEST],
         tags = kwargs.pop("tags", []) + ["lint"],
         args = ["$(rootpaths :" + name + "_clippy)"],
         data = [":" + name + "_clippy"],

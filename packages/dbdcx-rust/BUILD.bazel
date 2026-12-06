@@ -10,6 +10,7 @@ rust_library(
     deps = [
         "//spec:schemas",
         "@crates//:arrow-array",
+        "@crates//:arrow-buffer",
         "@crates//:arrow-ipc",
         "@crates//:arrow-schema",
         "@crates//:flatbuffers",

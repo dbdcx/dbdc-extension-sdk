@@ -6,5 +6,8 @@
 pub mod functions;
 pub mod worker;
 
+// The Arrow crates of the API: extensions must use the same ones, also in other repositories
+pub use {arrow_array, arrow_buffer, arrow_ipc, arrow_schema};
+
 pub use dbdcx_schemas as schemas;
 pub use worker::Error;

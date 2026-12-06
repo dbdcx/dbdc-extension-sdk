@@ -60,6 +60,8 @@ crate.spec(package = "tokio", features = ["rt-multi-thread", "sync", "time", "ma
 crate.from_specs(
     name = "crates",
     cargo_lockfile = "//bazel/crates:lock/Cargo.lock",
+    # Extensions in other repositories cannot resolve the crates of the SDK: rules_rust requires this lockfile there
+    lockfile = "//bazel/crates:lock/cargo-bazel-lock.json",
     supported_platform_triples = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
