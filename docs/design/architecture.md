@@ -158,7 +158,7 @@ Scalar functions implement only `consume` on one batch and return one column; th
 - **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
   `dbdcx-test-core` with instances in parallel and HTTP on tokio, the yield flag, preemption with epoch interruption,
-  deadlines, a parked lock holder, HTTP waits around the morsels, and cancellation.
+  deadlines, a parked lock holder, table inputs, HTTP waits around the morsels, and cancellation.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
   instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake. Steps
@@ -184,8 +184,8 @@ publish the crates, the CLI binaries and the C++ package.
 2. The step ABI on the worker side of the Rust SDK (dispatch, executor, suspension, yield flag) and the async host tests (native
    I/O on tokio, resumption on other instances, yield flag, preemption, deadlines, a parked lock holder,
    cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
-   Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Next: `dbdcx-cli` (pack, validate); input steps;
-   Arrow; `double` passing.
+   Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Table inputs
+   in both: done. Next: `dbdcx-cli` (pack, validate); Arrow; `double` passing.
 3. Rust authoring API, Arrow and metadata, multiple instances and migration, all step shapes, reports.
 4. C++ SDK on `dbdcx-wasi-threads`.
 5. HTTP in both SDKs.
@@ -193,7 +193,7 @@ publish the crates, the CLI binaries and the C++ package.
 
 ## Open Questions
 
-- Input steps in the test hosts: they run only call sites without table input so far.
+- Breaking inputs in parallel in the test hosts: they consume one input after the other, which the contract allows.
 - Preparing locals in parallel in the test hosts: they prepare one after the other, so HTTP waits add up.
 - Wait-any for HTTP fan-out, and consuming several inputs at once with backpressure.
 - A component wrapper with Component Model native async, if a host ever needs one.

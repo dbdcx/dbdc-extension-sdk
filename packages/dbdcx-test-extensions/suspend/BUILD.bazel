@@ -1,13 +1,18 @@
 load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
 
-# Test extension of both test hosts, native and web: table functions that suspend on HTTP, emit, yield, spin and hold locks
+# Test extension of both test hosts, native and web: table functions that consume inputs, suspend on HTTP, emit, yield,
+# spin and hold locks
 dbdcx_rust(
     name = "suspend",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/**/*.rs"]),
     crate_name = "dbdcx_suspend",
     visibility = ["//visibility:public"],
-    deps = ["@crates//:arrow-schema"],
+    deps = [
+        "@crates//:arrow-array",
+        "@crates//:arrow-ipc",
+        "@crates//:arrow-schema",
+    ],
 )
 
 rustfmt_test()

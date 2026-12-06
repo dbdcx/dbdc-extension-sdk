@@ -123,6 +123,52 @@ describe('the host module', () => {
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
+    it('consumes a breaking input before work begins', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'sum_rows',
+            settings: { max_parallelism: 2, emit_early: 0 },
+            locals: 4,
+            inputs: [[[1, 2], [3], [4, 5, 6], [7]]],
+        });
+        assertEqual(run.outputs, ['sum 28, 7 rows, 4 batches, 2 locals'], 'two locals consumed the whole input');
+    });
+
+    it('finishes the build side and its tail before the probe side', async () => {
+        const probe = [[1, 2, 3], [4, 5], [6, 7, 8]];
+        const build = [[2, 4], [6, 9]];
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'enrich_rows',
+            settings: {},
+            locals: 2,
+            inputs: [probe, build],
+        });
+        assertEqual([...run.outputs].sort(), ['2', '4', '6'], 'the probe side emits the rows of the build side');
+    });
+
+    it('waits on HTTP while it consumes an input', async () => {
+        const locals = 4;
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 3,
+            name: 'fetch_rows',
+            settings: {},
+            locals,
+            gateRequests: locals,
+            inputs: [[[0, 1], [2, 3], [4, 5], [6, 7]]],
+        });
+        const expected = Array.from({ length: 8 }, (_, value) => `${value}: page ${value}`);
+        assertEqual([...run.outputs].sort(), expected, 'every row kept its value while it waited');
+        assert(run.gateOpened, `${locals} batches waited at once, on 3 instances`);
+        assertEqual(run.liveRequests, 0, 'the extension dropped every request');
+    });
+
     it('creates at most max_parallelism locals for a step', async () => {
         const locals = async (maxParallelism: number) => {
             const run = await host.run<RunSummary>('runCallSite', {

@@ -48,6 +48,9 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn free(this: &JsEngine, instance: u32, pointer: u32) -> Promise;
 
+    #[wasm_bindgen(method)]
+    fn input(this: &JsEngine, instance: u32, handle: u32, length: u32) -> Promise;
+
     /// Sends a request: resolves to `{status, body: Uint8Array}`.
     #[wasm_bindgen(method)]
     fn fetch(this: &JsEngine, method: &str, url: &str) -> Promise;
@@ -136,6 +139,11 @@ impl Engine for WebEngine {
     fn free(&self, instance: usize, pointer: u32) -> Call<'_, ()> {
         let promise = self.js.free(instance as u32, pointer);
         Box::pin(async move { number(promise).await.map(|_| ()) })
+    }
+
+    fn input(&self, instance: usize, handle: u32, length: u32) -> Call<'_, u32> {
+        let promise = self.js.input(instance as u32, handle, length);
+        Box::pin(async move { Ok(number(promise).await? as u32) })
     }
 }
 
@@ -279,9 +287,25 @@ pub fn memory_limits(module: &[u8]) -> Result<Vec<u32>, JsError> {
     Ok(vec![minimum, maximum])
 }
 
-/// Runs a table function with integer settings (`{name: value}`) on the coroutine scheduler; resolves to a summary.
+/// The batches of every table input from nested arrays: inputs, batches, values.
+fn input_batches(inputs: &Array) -> dbdcx_test_core::Result<Vec<Vec<Vec<u8>>>> {
+    let batch = |values: JsValue| {
+        let values: Option<Vec<i64>> = Array::from(&values)
+            .iter()
+            .map(|value| value.as_f64().map(|value| value as i64))
+            .collect();
+        functions::batch(&values.ok_or_else(|| Error::new("an input value is no number"))?)
+    };
+    inputs
+        .iter()
+        .map(|batches| Array::from(&batches).iter().map(batch).collect())
+        .collect()
+}
+
+/// Runs a table function with integer settings (`{name: value}`) and table inputs (arrays of batches, which are arrays
+/// of numbers) on the coroutine scheduler; resolves to a summary.
 #[wasm_bindgen(js_name = runCallSite)]
-pub fn run_call_site(js: JsEngine, name: String, settings: Object, locals: u32) -> Promise {
+pub fn run_call_site(js: JsEngine, name: String, settings: Object, locals: u32, inputs: Array) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let mut values = Vec::new();
@@ -299,6 +323,7 @@ pub fn run_call_site(js: JsEngine, name: String, settings: Object, locals: u32) 
         let transport = FetchTransport(js);
         let options = Options {
             locals: locals as usize,
+            inputs: input_batches(&inputs).map_err(to_js)?,
         };
         let run = coroutine::run_call_site(&engine, &HTTP, &transport, &metadata, &options)
             .await

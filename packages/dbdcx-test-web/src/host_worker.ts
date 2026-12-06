@@ -22,6 +22,13 @@ interface ExtensionArgs {
     yieldOnDispatch?: boolean;
 }
 
+interface CallSiteArgs extends ExtensionArgs {
+    name: string;
+    settings: Record<string, number>;
+    locals: number;
+    inputs?: number[][][];
+}
+
 async function withEngine<T>(args: ExtensionArgs, run: (engine: Engine) => Promise<T>): Promise<T> {
     const engine = await Engine.create(args.extension, host, args);
     try {
@@ -36,10 +43,16 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         return { crossOriginIsolated: self.crossOriginIsolated, sharedMemory: typeof SharedArrayBuffer === 'function' };
     },
 
-    /// A table function on the scheduler of the host module.
-    runCallSite(args: ExtensionArgs & { name: string; settings: Record<string, number>; locals: number }) {
+    /// A table function on the scheduler of the host module. Inputs are lists of batches, batches lists of values.
+    runCallSite(args: CallSiteArgs) {
         return withEngine(args, async engine => {
-            const summary = await host.runCallSite(engine, args.name, args.settings, args.locals);
+            const summary = await host.runCallSite(
+                engine,
+                args.name,
+                args.settings,
+                args.locals,
+                args.inputs ?? [],
+            );
             return { ...summary, gateOpened: engine.gateOpened };
         });
     },

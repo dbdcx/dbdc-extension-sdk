@@ -42,6 +42,7 @@ rust_test(
     )
     for test in [
         "cancellation",
+        "inputs",
         "lifecycle",
         "preemption",
         "scheduler",
@@ -53,6 +54,7 @@ rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))
 clippy_test(deps = [
     ":cancellation_test",
     ":dbdcx_test_native",
+    ":inputs_test",
     ":lifecycle_test",
     ":preemption_test",
     ":scheduler_test",

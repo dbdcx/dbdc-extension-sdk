@@ -173,6 +173,8 @@ must not give an extension that power runs it with the owner instance alone; the
   run at the same time), continuations resumed on another instance, waiting morsels that hold no instance.
 - `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: every prepare operation, `begin-work` and `finish-step`
   waits on HTTP and resumes on another instance.
+- `dbdcx-test-native/tests/inputs.rs` and the browser tests: breaking inputs and their tails finish before pipelined
+  ones, an input gets at most `max_parallelism` locals, and morsels wait on HTTP while they consume a batch.
 - `dbdcx-test-native/tests/cancellation.rs`: canceling a morsel at every kind of suspension, and every prepare
   operation, `begin-work` and `finish-step` while it waits; what a suspended operation uses cannot be destroyed.
 - `dbdcx-test-native/tests/preemption.rs`: parking a step that never yields, the deadline, and a parked lock holder

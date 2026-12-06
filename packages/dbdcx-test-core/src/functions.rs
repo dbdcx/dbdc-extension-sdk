@@ -38,24 +38,64 @@ pub fn metadata(name: &str, kind: Kind, settings: &[(&str, i64)]) -> Result<Vec<
         Kind::Scalar => fb::FunctionKind::Scalar,
         Kind::Table => fb::FunctionKind::Table,
     };
-    Ok(encode_metadata(name, kind, &one_row(settings)?, None))
+    encode_metadata(name, kind, &one_row(settings)?, 0, None)
+}
+
+/// The same metadata with `inputs` table inputs, each with the schema of [`batch`].
+pub fn with_inputs(metadata: &[u8], inputs: usize) -> Result<Vec<u8>> {
+    let metadata = fb::root_as_metadata(metadata).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
+    let settings = metadata.settings().map(|s| s.bytes()).unwrap_or_default();
+    encode_metadata(
+        metadata.name().unwrap_or_default(),
+        metadata.kind(),
+        settings,
+        inputs,
+        None,
+    )
 }
 
 /// The metadata for `prepare-query`: that of `describe-call` with the plan data of its description.
 pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u8>> {
     let metadata = fb::root_as_metadata(metadata).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
     let settings = metadata.settings().map(|s| s.bytes()).unwrap_or_default();
-    Ok(encode_metadata(
+    encode_metadata(
         metadata.name().unwrap_or_default(),
         metadata.kind(),
         settings,
+        metadata.arguments().map_or(0, |arguments| arguments.len()),
         plan_data,
-    ))
+    )
 }
 
-/// The fields of `Metadata` that the test hosts use.
-fn encode_metadata(name: &str, kind: fb::FunctionKind, settings: &[u8], plan_data: Option<&[u8]>) -> Vec<u8> {
+/// The fields of `Metadata` that the test hosts use. The only arguments are table inputs.
+fn encode_metadata(
+    name: &str,
+    kind: fb::FunctionKind,
+    settings: &[u8],
+    inputs: usize,
+    plan_data: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     let mut builder = FlatBufferBuilder::new();
+    let mut arguments = Vec::new();
+    for input in 0..inputs {
+        let schema = builder.create_vector(&stream(&input_schema(), None)?);
+        let input = fb::TableInput::create(
+            &mut builder,
+            &fb::TableInputArgs {
+                input: input as u32,
+                schema: Some(schema),
+                ..Default::default()
+            },
+        );
+        arguments.push(fb::Argument::create(
+            &mut builder,
+            &fb::ArgumentArgs {
+                data_type: fb::ArgumentData::TableInput,
+                data: Some(input.as_union_value()),
+            },
+        ));
+    }
+    let arguments = builder.create_vector(&arguments);
     let settings = builder.create_vector(settings);
     let name = builder.create_string(name);
     let plan_data = plan_data.map(|bytes| builder.create_vector(bytes));
@@ -64,13 +104,39 @@ fn encode_metadata(name: &str, kind: fb::FunctionKind, settings: &[u8], plan_dat
         &fb::MetadataArgs {
             name: Some(name),
             kind,
+            arguments: Some(arguments),
             settings: Some(settings),
             plan_data,
             ..Default::default()
         },
     );
     builder.finish(metadata, None);
-    builder.finished_data().to_vec()
+    Ok(builder.finished_data().to_vec())
+}
+
+/// The schema of the table inputs in the tests: one BigInt column.
+fn input_schema() -> Schema {
+    Schema::new(vec![Field::new("value", DataType::Int64, false)])
+}
+
+/// A batch of a table input: an Arrow IPC stream with one BigInt column.
+pub fn batch(values: &[i64]) -> Result<Vec<u8>> {
+    let schema = input_schema();
+    let column = Arc::new(Int64Array::from(values.to_vec())) as ArrayRef;
+    let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![column]).map_err(Error::other)?;
+    stream(&schema, Some(&batch))
+}
+
+/// An Arrow IPC stream with one batch, or only a schema.
+fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
+    let mut stream = Vec::new();
+    let mut writer = StreamWriter::try_new(&mut stream, schema).map_err(Error::other)?;
+    if let Some(batch) = batch {
+        writer.write(batch).map_err(Error::other)?;
+    }
+    writer.finish().map_err(Error::other)?;
+    drop(writer);
+    Ok(stream)
 }
 
 /// An Arrow IPC stream with one non-null BigInt column per value and one row.
@@ -87,12 +153,7 @@ pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
     // One row also without columns: a zero-column batch needs its row count
     let options = RecordBatchOptions::new().with_row_count(Some(1));
     let batch = RecordBatch::try_new_with_options(schema.clone(), columns, &options).map_err(Error::other)?;
-    let mut stream = Vec::new();
-    let mut writer = StreamWriter::try_new(&mut stream, &schema).map_err(Error::other)?;
-    writer.write(&batch).map_err(Error::other)?;
-    writer.finish().map_err(Error::other)?;
-    drop(writer);
-    Ok(stream)
+    stream(&schema, Some(&batch))
 }
 
 /// How a table input is consumed (`InputDescriptor`).
@@ -150,16 +211,14 @@ pub struct Step {
     pub estimated_total: Option<u64>,
 }
 
-impl Step {
-    /// The locals of the step if the host wants `wanted`: at least one, at most `max_parallelism`.
-    pub fn locals(&self, wanted: u32) -> u32 {
-        let limit = if self.max_parallelism == 0 {
-            u32::MAX
-        } else {
-            self.max_parallelism
-        };
-        wanted.clamp(1, limit)
-    }
+/// The locals of a step if the host wants `wanted`: at least one, at most `max_parallelism`, which is no limit if 0.
+pub fn locals(wanted: usize, max_parallelism: u32) -> u32 {
+    let limit = if max_parallelism == 0 {
+        u32::MAX
+    } else {
+        max_parallelism
+    };
+    u32::try_from(wanted).unwrap_or(u32::MAX).clamp(1, limit)
 }
 
 pub fn parse_step(bytes: &[u8]) -> Result<Step> {
@@ -297,12 +356,35 @@ pub async fn destroy_query(engine: &(impl EngineExt + ?Sized), instance: usize, 
     )
 }
 
-/// A work step started with `locals` locals: the step handle and the local handles.
-pub async fn prepare_work_step(host: Host<'_>, query: u32, step: &Step, locals: u32) -> Result<(u32, Vec<u32>)> {
-    let handle = prepare_step(host, query, &work_step_setup(step, locals)).await?;
+/// A step prepared with `locals` locals: the step handle and the local handles.
+pub async fn prepare_step_with_locals(
+    host: Host<'_>,
+    query: u32,
+    setup: &[u8],
+    locals: u32,
+) -> Result<(u32, Vec<u32>)> {
+    let handle = prepare_step(host, query, setup).await?;
     let mut handles = Vec::new();
     for index in 0..locals {
         handles.push(prepare_local_step_state(host, handle, index).await?);
     }
     Ok((handle, handles))
+}
+
+/// A work step prepared with `locals` locals: the step handle and the local handles.
+pub async fn prepare_work_step(host: Host<'_>, query: u32, step: &Step, locals: u32) -> Result<(u32, Vec<u32>)> {
+    prepare_step_with_locals(host, query, &work_step_setup(step, locals), locals).await
+}
+
+/// Starts to consume a batch: writes it into the input buffer of the local, which must be idle.
+pub async fn consume(engine: &(impl EngineExt + ?Sized), instance: usize, local: u32, batch: &[u8]) -> Result<Status> {
+    let length = u32::try_from(batch.len()).map_err(Error::other)?;
+    let pointer = engine.input(instance, local, length).await?;
+    if pointer == 0 {
+        return Err(Error::new(format!(
+            "local {local} has no input buffer of {length} bytes"
+        )));
+    }
+    engine.heap().write(pointer, batch)?;
+    engine.step_raw(instance, OP_CONSUME, local, pointer, length).await
 }

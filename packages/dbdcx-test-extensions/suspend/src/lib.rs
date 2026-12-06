@@ -5,6 +5,8 @@
 //! yield request, a partner morsel), so a correct host makes it finish and a broken one makes it hang, which the test
 //! timeout reports.
 
+mod inputs;
+
 use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -16,6 +18,8 @@ use dbdcx::functions::{
     StepSetup, Unit,
 };
 use dbdcx::worker::http::Request;
+
+pub use inputs::{EnrichRows, FetchRows, SumRows};
 
 /// Metric of wait_for_yield_request: how often it yielded.
 const YIELDS: u32 = 1;
@@ -629,6 +633,9 @@ dbdcx::export! {
     table "rendezvous" => Rendezvous,
     table "count_locals" => CountLocals,
     table "describe_inputs" => DescribeInputs,
+    table "sum_rows" => SumRows,
+    table "enrich_rows" => EnrichRows,
+    table "fetch_rows" => FetchRows,
     table "wait_for_yield_request" => WaitForYieldRequest,
     table "spin_until_flag" => SpinUntilFlag,
     table "lock_hold" => LockHold,

@@ -22,6 +22,8 @@ pub trait Engine {
     fn call_step(&self, instance: usize, operation: u32, handle: u32, input: u32, length: u32) -> Call<'_, i32>;
     fn alloc(&self, instance: usize, size: u32) -> Call<'_, u32>;
     fn free(&self, instance: usize, pointer: u32) -> Call<'_, ()>;
+    /// Calls `dbdcx_worker_input`: resolves with the input buffer of an idle handle, or 0.
+    fn input(&self, instance: usize, handle: u32, length: u32) -> Call<'_, u32>;
 }
 
 /// Steps with decoding, payload copies and frees, for every engine.

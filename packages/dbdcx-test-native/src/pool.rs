@@ -116,4 +116,10 @@ impl Engine for Pool<'_> {
     fn free(&self, instance: usize, pointer: u32) -> Call<'_, ()> {
         self.call(instance, move |i| i.call::<u32, ()>("dbdcx_worker_free", pointer))
     }
+
+    fn input(&self, instance: usize, handle: u32, length: u32) -> Call<'_, u32> {
+        self.call(instance, move |i| {
+            i.call::<(u32, u32), u32>("dbdcx_worker_input", (handle, length))
+        })
+    }
 }

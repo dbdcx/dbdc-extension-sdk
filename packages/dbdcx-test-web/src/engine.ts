@@ -186,6 +186,10 @@ export class Engine {
         return this.workers[instance].call('dbdcx_worker_free', [pointer]);
     }
 
+    async input(instance: number, handle: number, length: number): Promise<number> {
+        return (await this.workers[instance].call('dbdcx_worker_input', [handle, length])) >>> 0;
+    }
+
     /// Whether the request gate opened because enough requests were sent.
     get gateOpened(): boolean {
         return this.gate.opened;
