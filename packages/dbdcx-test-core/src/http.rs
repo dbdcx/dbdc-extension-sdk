@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::Heap;
+use crate::{Error, Heap, Result};
 
 /// `start` failed.
 pub const START_FAILED: u64 = u64::MAX;
@@ -18,6 +18,31 @@ pub struct HttpRequest {
     pub headers: Vec<u8>,
     pub body: Vec<u8>,
     pub secret: u32,
+}
+
+impl HttpRequest {
+    /// The names and values of the packed headers.
+    pub fn header_list(&self) -> Result<Vec<(String, String)>> {
+        fn take<'a>(rest: &mut &'a [u8], length: usize) -> Result<&'a [u8]> {
+            let (taken, remaining) = rest
+                .split_at_checked(length)
+                .ok_or_else(|| Error::new("the packed headers are too short"))?;
+            *rest = remaining;
+            Ok(taken)
+        }
+        fn length(rest: &mut &[u8]) -> Result<usize> {
+            let bytes = take(rest, 4)?.try_into().map_err(Error::other)?;
+            Ok(u32::from_le_bytes(bytes) as usize)
+        }
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(Error::other);
+        let mut rest = self.headers.as_slice();
+        let mut headers = Vec::new();
+        while !rest.is_empty() {
+            let (name, value) = (length(&mut rest)?, length(&mut rest)?);
+            headers.push((text(take(&mut rest, name)?)?, text(take(&mut rest, value)?)?));
+        }
+        Ok(headers)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

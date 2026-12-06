@@ -12,6 +12,7 @@ use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Extern, ExternType, Linker, MemoryType, Module, SharedMemory, Store, Val};
 use wasmtime::{Result, bail, ensure, format_err};
 
+pub mod client;
 pub mod functions;
 mod heap;
 pub mod http;

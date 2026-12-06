@@ -11,7 +11,18 @@ rust_library(
         "//packages/dbdcx-test-core:dbdcx_test_core",
         "@crates//:getrandom",
         "@crates//:tokio",
+        "@crates//:ureq",
         "@crates//:wasmtime",
+    ],
+)
+
+rust_test(
+    name = "client_test",
+    srcs = ["tests/client.rs"],
+    deps = [
+        ":dbdcx_test_native",
+        "//packages/dbdcx-test-core:dbdcx_test_core",
+        "@crates//:tokio",
     ],
 )
 
@@ -55,6 +66,7 @@ rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))
 
 clippy_test(deps = [
     ":cancellation_test",
+    ":client_test",
     ":dbdcx_test_native",
     ":inputs_test",
     ":lifecycle_test",

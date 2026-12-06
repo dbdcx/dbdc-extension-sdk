@@ -57,7 +57,8 @@ checked in CI to build the examples outside Bazel. People who use the SDK need `
 
 An extension in its own repository depends on the Bazel module `dbdcx`, e.g.
 [snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `rustfmt_test` and `clippy_test` from
-`@dbdcx//bazel:defs.bzl` and tests with `dbdcx-test-native`.
+`@dbdcx//bazel:defs.bzl` and tests with `dbdcx-test-native`, against scripted responses or, with its `HttpClient`, against
+emulators and services.
 
 - **From the root module only.** Bazel ignores the overrides of a dependency, and rules_rust its toolchains. The extension
   repeats the Rust toolchain with `wasm32-wasip1-threads`, the patch of rules_rust and

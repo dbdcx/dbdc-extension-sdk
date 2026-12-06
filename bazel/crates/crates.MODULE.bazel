@@ -57,6 +57,9 @@ crate.spec(package = "getrandom", version = "0.3")
 # Native I/O of the native test host (HTTP of workers)
 crate.spec(package = "tokio", features = ["rt-multi-thread", "sync", "time", "macros"], version = "1")
 
+# HTTP to real servers, for tests of extensions against emulators and services
+crate.spec(package = "ureq", default_features = False, features = ["rustls"], version = "3")
+
 crate.from_specs(
     name = "crates",
     cargo_lockfile = "//bazel/crates:lock/Cargo.lock",
