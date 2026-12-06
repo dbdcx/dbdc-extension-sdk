@@ -19,6 +19,7 @@ copy_to_directory(
 )
 
 exports_files([
+    "browser_test.sh",
     "clippy_test.sh",
     "rustfmt_test.sh",
 ])

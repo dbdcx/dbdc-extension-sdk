@@ -1,5 +1,6 @@
 load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@npm//:typescript/package_json.bzl", typescript_bin = "bin")
 load("@npm//:vite/package_json.bzl", vite_bin = "bin")
 load("//bazel:browser_test.bzl", "browser_test")
@@ -12,7 +13,7 @@ copy_to_bin(
         "src/**/*.ts",
         "test/**/*.ts",
     ]) + [
-        "driver.mjs",
+        "extension_tests.html",
         "index.html",
         "tsconfig.json",
         "vite.config.mjs",
@@ -87,12 +88,41 @@ vite_bin.vite(
     visibility = ["//visibility:public"],
 )
 
+# The page of dbdcx_browser_test, which loads the extension and its tests
+vite_bin.vite(
+    name = "extension_tests",
+    srcs = [
+        ":srcs",
+        ":wasm",
+        "//:node_modules/mocha",
+        "//:node_modules/vite",
+    ],
+    args = [
+        "build",
+        "--config",
+        "vite.config.mjs",
+        "--outDir",
+        "extension_tests",
+    ],
+    chdir = package_name(),
+    env = {"DBDCX_PAGE": "extension_tests.html"},
+    out_dirs = ["extension_tests"],
+    visibility = ["//visibility:public"],
+)
+
+# Opens a site in a browser; a program of its own, so that other repositories run it without npm
+js_binary(
+    name = "driver",
+    data = ["//:node_modules/playwright-core"],
+    entry_point = "driver.mjs",
+    visibility = ["//visibility:public"],
+)
+
 [
     browser_test(
         name = "test_" + browser,
         browser = browser,
-        bundle = ":site",
-        entry_point = "driver.mjs",
+        site = ":site",
     )
     for browser in [
         "chromium",

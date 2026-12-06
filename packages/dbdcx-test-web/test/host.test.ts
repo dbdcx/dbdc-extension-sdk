@@ -5,7 +5,7 @@
 // for a yield request, and a broken host makes a test fail or time out instead of passing by luck.
 
 import { type RunSummary, TestHost } from '../src/index';
-import { assert, assertEqual } from './assert';
+import { assert, assertEqual } from '../src/assert';
 
 const base = new URL('./', location.href).href;
 const extension = new URL('./suspend.wasm', location.href).href;

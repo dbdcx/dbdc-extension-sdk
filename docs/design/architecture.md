@@ -46,8 +46,9 @@ tests/conformance/               cases: metadata, Arrow inputs, expected outputs
 The repository builds with Bazel, like dashql: one build graph across languages and targets, with pinned toolchains
 (rules_rust with the wasm targets, wasi-sdk, flatc). `bazel/defs.bzl` holds the public rules. `dbdcx_rust` builds an
 extension `<name>.wasm` from Rust sources: for the platform `wasm32-wasip1-threads`, which it checks, and linked with
-the thread attach of `dbdcx-wasi-threads`. Host tests depend on the extensions as data. Planned are `dbdcx_cc`, the same
-for C++, and `dbdcx_test`, which runs the tests of an extension natively and in browsers. Crates come from isolated
+the thread attach of `dbdcx-wasi-threads`. Host tests depend on the extensions as data. `dbdcx_browser_test` runs the
+tests of an extension in browsers. Planned are `dbdcx_cc`, the same as `dbdcx_rust` for C++, and `dbdcx_test`, which runs
+one set of tests natively and in browsers. Crates come from isolated
 crate universes (`bazel/crates/*.MODULE.bazel`). rustfmt and clippy are tests tagged `lint`. The published packages
 additionally carry the native manifests their users need (a `Cargo.toml` for the `dbdcx` crate, CMake files for C++),
 checked in CI to build the examples outside Bazel. People who use the SDK need `cargo add dbdcx` and
@@ -56,13 +57,18 @@ checked in CI to build the examples outside Bazel. People who use the SDK need `
 ### Extensions in other repositories
 
 An extension in its own repository depends on the Bazel module `dbdcx`, e.g.
-[snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `rustfmt_test` and `clippy_test` from
-`@dbdcx//bazel:defs.bzl` and tests with `dbdcx-test-native`, against scripted responses or, with its `HttpClient`, against
-emulators and services.
+[snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `dbdcx_browser_test`, `rustfmt_test` and
+`clippy_test` from `@dbdcx//bazel:defs.bzl`. Natively it tests with `dbdcx-test-native`, against scripted responses or,
+with its `HttpClient`, against emulators and services.
+
+In browsers it tests with `dbdcx_browser_test`, which needs neither npm nor a bundler in that repository: the SDK builds
+the page (`extension_tests` of `dbdcx-test-web`) and the Playwright driver. The driver serves the extension and the tests,
+JavaScript modules, next to the page and starts the server that the tests talk to, e.g. an emulator. That server needs
+CORS, because the page has another origin.
 
 - **From the root module only.** Bazel ignores the overrides of a dependency, and rules_rust its toolchains. The extension
-  repeats the Rust toolchain with `wasm32-wasip1-threads`, the patch of rules_rust and
-  `--experimental_isolated_extension_usages`.
+  repeats the Rust toolchain with `wasm32-wasip1-threads`, and with `wasm32-unknown-unknown` for browser tests, the patch
+  of rules_rust and `--experimental_isolated_extension_usages`.
 - **Crates.** The crate universe of the SDK needs its `cargo-bazel-lock.json`, because rules_rust does not resolve the
   crates of a dependency. Extensions declare a universe for their own crates, but use the Arrow crates that `dbdcx`
   re-exports: a `RecordBatch` of another copy of Arrow is another type.

@@ -1,24 +1,62 @@
 // Runs the test site in a browser with Playwright: serves the bundle cross-origin isolated, opens it and waits for
 // the summary of the Mocha run in globalThis.__DBDCX_BROWSER_TESTS__. Adapted from the browser tests of dashql.
+//
+// For the tests of an extension (bazel/browser_test.bzl) it also serves the extension and the test modules, and runs the
+// server that they talk to: an executable that prints its port and ends when its stdin is closed.
+import { spawn } from 'node:child_process';
 import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
 import * as playwright from 'playwright-core';
 
 const root = resolve(process.argv[2]);
+const page = process.env.DBDCX_PAGE ?? 'index.html';
 const browserName = process.env.DBDCX_BROWSER ?? 'chromium';
 const executablePath = process.env.DBDCX_BROWSER_EXECUTABLE;
 const mimeTypes = {
     '.html': 'text/html',
     '.js': 'text/javascript',
+    '.mjs': 'text/javascript',
     '.css': 'text/css',
     '.wasm': 'application/wasm',
     '.txt': 'text/plain',
 };
+const isolation = {
+    'Cross-Origin-Embedder-Policy': 'require-corp',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+};
+// Files outside the bundle by their path in the site
+const files = new Map();
+if (process.env.DBDCX_EXTENSION) files.set('extension.wasm', process.env.DBDCX_EXTENSION);
+const tests = (process.env.DBDCX_TESTS ?? '').split(' ').filter(Boolean);
+tests.forEach((test, index) => files.set(`tests/${index}.mjs`, test));
+
+/// Starts the server of the tests: its process and its URL.
+async function startServer(executable) {
+    const child = spawn(executable, { stdio: ['pipe', 'pipe', 'inherit'] });
+    const failed = new Promise((_, reject) => child.once('error', reject));
+    const port = (async () => {
+        for await (const line of createInterface({ input: child.stdout })) {
+            if (/^\d+$/.test(line.trim())) return line.trim();
+        }
+        throw new Error('the server of the tests ended without printing its port');
+    })();
+    return { child, url: `http://127.0.0.1:${await Promise.race([port, failed])}` };
+}
+
+const testServer = process.env.DBDCX_SERVER ? await startServer(process.env.DBDCX_SERVER) : null;
 const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
-    const file = resolve(root, decodeURIComponent(pathname).replace(/^\//, '') || 'index.html');
-    if (!file.startsWith(`${root}${sep}`)) {
+    const name = decodeURIComponent(pathname).replace(/^\//, '') || page;
+    if (name === 'tests.json') {
+        response.writeHead(200, { 'Content-Type': 'application/json', ...isolation });
+        const modules = [...files.keys()].filter(file => file.startsWith('tests/'));
+        response.end(JSON.stringify({ tests: modules, server: testServer?.url ?? null }));
+        return;
+    }
+    const file = files.get(name) ?? resolve(root, name);
+    if (!files.has(name) && !file.startsWith(`${root}${sep}`)) {
         response.writeHead(403).end('Forbidden');
         return;
     }
@@ -26,8 +64,7 @@ const server = createServer((request, response) => {
         if (!statSync(file).isFile()) throw new Error('Not a file');
         response.writeHead(200, {
             'Content-Type': mimeTypes[extname(file)] ?? 'application/octet-stream',
-            'Cross-Origin-Embedder-Policy': 'require-corp',
-            'Cross-Origin-Opener-Policy': 'same-origin',
+            ...isolation,
         });
         createReadStream(file).pipe(response);
     } catch {
@@ -42,17 +79,17 @@ let browser;
 const errors = [];
 try {
     browser = await playwright[browserName].launch({ executablePath: realpathSync(executablePath), headless: true });
-    const page = await browser.newPage();
-    page.on('console', message => {
+    const tab = await browser.newPage();
+    tab.on('console', message => {
         if (message.type() === 'error') errors.push(message.text());
     });
-    page.on('pageerror', error => errors.push(`${error.message}\n${error.stack ?? ''}`));
-    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => ['passed', 'failed'].includes(globalThis.__DBDCX_BROWSER_TESTS__?.status), null, {
+    tab.on('pageerror', error => errors.push(`${error.message}\n${error.stack ?? ''}`));
+    await tab.goto(`http://127.0.0.1:${server.address().port}/${page}`, { waitUntil: 'domcontentloaded' });
+    await tab.waitForFunction(() => ['passed', 'failed'].includes(globalThis.__DBDCX_BROWSER_TESTS__?.status), null, {
         polling: 100,
         timeout: Number.parseInt(process.env.DBDCX_BROWSER_TEST_TIMEOUT ?? '300000', 10),
     });
-    const summary = await page.evaluate(() => globalThis.__DBDCX_BROWSER_TESTS__);
+    const summary = await tab.evaluate(() => globalThis.__DBDCX_BROWSER_TESTS__);
     console.log(`${browserName}: ${summary.passed} passed, ${summary.failed} failed`);
     for (const { title, ms } of summary.durations ?? []) console.log(`  ${ms} ms  ${title}`);
     for (const failure of summary.failures) console.error(`${failure.title}\n${failure.error}`);
@@ -64,6 +101,11 @@ try {
     await browser?.close();
     server.closeAllConnections();
     await new Promise(resolveClosed => server.close(resolveClosed));
+    if (testServer) {
+        const exited = new Promise(resolveExited => testServer.child.once('exit', resolveExited));
+        testServer.child.stdin.end();
+        if (testServer.child.exitCode === null) await exited;
+    }
 }
 if (errors.length > 0) {
     console.error(errors.join('\n'));

@@ -1,22 +1,29 @@
-"""The browser tests: a driver of Playwright that runs a bundle in Chromium, Firefox or WebKit."""
+"""The browser tests: a driver of Playwright that runs a site in Chromium, Firefox or WebKit."""
 
-load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(":playwright.bzl", "FIREFOX_EXECUTABLES", "WEBKIT_EXECUTABLE")
 
-_FIREFOX = "//bazel:playwright_firefox"
-_WEBKIT = "//bazel:playwright_webkit"
+# Labels of this repository, also when another one calls the macros
+_TEST = Label("//bazel:browser_test.sh")
+_DRIVER = Label("//packages/dbdcx-test-web:driver")
+_EXTENSION_TESTS = Label("//packages/dbdcx-test-web:extension_tests")
+_CHROMIUM = Label("@playwright_chromium//:chromium")
+_CHROMIUM_RUNTIME = Label("@playwright_chromium//:runtime")
+_FIREFOX = Label("//bazel:playwright_firefox")
+_WEBKIT = Label("//bazel:playwright_webkit")
+_MACOS = Label("@platforms//os:macos")
 
 # The files of a browser, the path of its executable per OS and the variables that it needs
 _BROWSERS = {
     "chromium": struct(
-        files = ["@playwright_chromium//:chromium", "@playwright_chromium//:runtime"],
-        executable = {"//conditions:default": "$(rootpath @playwright_chromium//:chromium)"},
+        files = [_CHROMIUM, _CHROMIUM_RUNTIME],
+        executable = {"//conditions:default": "$(rootpath {})".format(_CHROMIUM)},
         env = {},
     ),
     "firefox": struct(
         files = [_FIREFOX],
         executable = {
-            "@platforms//os:macos": "$(rootpath {})/{}".format(_FIREFOX, FIREFOX_EXECUTABLES["darwin"]),
+            _MACOS: "$(rootpath {})/{}".format(_FIREFOX, FIREFOX_EXECUTABLES["darwin"]),
             "//conditions:default": "$(rootpath {})/{}".format(_FIREFOX, FIREFOX_EXECUTABLES["linux"]),
         },
         env = {"MOZ_DISABLE_CONTENT_SANDBOX": "1"},
@@ -28,35 +35,68 @@ _BROWSERS = {
     ),
 }
 
-def browser_test(name, browser, bundle, entry_point, env = {}, data = [], tags = []):
-    """A test that runs the driver entry_point on the bundle in a browser.
-
-    The driver reads the browser from DBDCX_BROWSER and its executable from DBDCX_BROWSER_EXECUTABLE.
+def browser_test(name, browser, site, paths = {}, env = {}, data = [], tags = []):
+    """A test that opens a site in a browser; its page runs Mocha (packages/dbdcx-test-web/src/mocha.ts).
 
     Args:
         name: The name of the test
         browser: chromium, firefox or webkit
-        bundle: The bundle that the driver serves, its first argument
-        entry_point: The driver
-        env: More variables of the test
+        site: The folder that the driver serves
+        paths: More variables of the driver, whose values are paths of files in data
+        env: More variables of the driver
         data: More files of the driver
         tags: The tags of the test, the browser is one too (`--test_tag_filters=-webkit`)
     """
     spec = _BROWSERS[browser]
-    test_env = {"DBDCX_BROWSER": browser}
-    test_env.update(spec.env)
-    test_env.update(env)
-    js_test(
+    all_paths = dict(
+        paths,
+        DBDCX_DRIVER = "$(rootpath {})".format(_DRIVER),
+        DBDCX_SITE = "$(rootpath {})".format(site),
+    )
+    test_env = dict(
+        DBDCX_BROWSER = browser,
+        DBDCX_PATHS = " ".join(sorted(all_paths) + ["DBDCX_BROWSER_EXECUTABLE"]),
+    )
+    for variables in [spec.env, env, all_paths]:
+        test_env.update(variables)
+    sh_test(
         name = name,
         size = "large",
-        args = ["$(rootpath {})".format(bundle)],
-        data = [bundle, "//:node_modules/playwright-core"] + data + spec.files,
-        entry_point = entry_point,
+        srcs = [_TEST],
+        data = [_DRIVER, site] + data + spec.files,
         env = select({
             condition: dict(test_env, DBDCX_BROWSER_EXECUTABLE = executable)
             for condition, executable in spec.executable.items()
         }),
-        no_copy_to_bin = spec.files,
         tags = tags + [browser],
-        visibility = ["//visibility:public"],
     )
+
+def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromium", "firefox", "webkit"], tags = []):
+    """Tests of an extension on the browser test host, one test `<name>_<browser>` per browser.
+
+    Args:
+        name: The prefix of the names of the tests
+        extension: The extension, e.g. of `dbdcx_rust`
+        srcs: The tests: JavaScript modules whose default export gets the `TestContext` of
+            packages/dbdcx-test-web/src/extension_tests.ts and defines tests with Mocha
+        server: An executable that the tests talk to. It prints its port as a line, serves on 127.0.0.1, with CORS because
+            the page has another origin, and ends when its stdin is closed
+        browsers: The browsers: chromium, firefox, webkit
+        tags: The tags of the tests
+    """
+    paths = {
+        "DBDCX_EXTENSION": "$(rootpath {})".format(extension),
+        "DBDCX_TESTS": " ".join(["$(rootpath {})".format(src) for src in srcs]),
+    }
+    if server:
+        paths["DBDCX_SERVER"] = "$(rootpath {})".format(server)
+    for browser in browsers:
+        browser_test(
+            name = name + "_" + browser,
+            browser = browser,
+            site = _EXTENSION_TESTS,
+            paths = paths,
+            env = {"DBDCX_PAGE": "extension_tests.html"},
+            data = [extension] + srcs + ([server] if server else []),
+            tags = tags,
+        )
