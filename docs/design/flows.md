@@ -27,7 +27,7 @@ sequenceDiagram
     W->>M: query state, registered under a handle
     W-->>H: 0, record.value = query handle
     H->>W: dbdcx_worker_free(metadata)
-    H->>W: step(first-work-step, query)
+    H->>W: step(begin-work, query)
     W->>M: Step FlatBuffer as terminal payload (or none)
     W-->>H: 0, record = {payload, length}
     H->>M: copy Step
@@ -40,9 +40,9 @@ sequenceDiagram
 
 ## An Input Morsel With Output
 
-A batch goes into the local's input buffer, the guest decodes it in place, builds an output stream in its own memory
-and offers it. The host copies the output before it resumes; the guest frees it afterwards. The report closes the
-morsel.
+The input's pipeline calls `consume` when a batch arrives. The batch goes into the local's input buffer, the guest
+decodes it in place, builds an output stream in its own memory and offers it. The host copies the output before it
+resumes; the guest frees it afterwards. The report closes the morsel.
 
 ```mermaid
 sequenceDiagram
@@ -89,10 +89,10 @@ sequenceDiagram
 
 ## A Call Site: Steps And Morsels
 
-A function is an operator made of steps, each parallel inside. The host runs the input steps of its plan; each step's
-`finish-step` names at most one next work step; `first-work-step` begins the final chain once every input is done.
-`finish-*` runs on the success path, `destroy-*` always. Everything in the diagram may suspend, except `first-work-step`
-and `destroy-*`.
+A function is an operator made of steps, each parallel inside. The input steps belong to the pipelines of the plan,
+whose threads call `consume` as batches arrive; each step's `finish-step` names at most one next work step; `begin-work`
+begins the final chain once every input is done. `finish-*` runs on the success path, `destroy-*` always. Everything in
+the diagram may suspend, except `destroy-*`.
 
 ```mermaid
 flowchart TD
@@ -100,7 +100,7 @@ flowchart TD
     subgraph inputs [input steps, planned by the host]
         breaking[breaking inputs, possibly in parallel] --> pipelined[pipelined input]
     end
-    inputs --> first[first-work-step → step?]
+    inputs --> first[begin-work → step?]
     first -- step --> preparestep
     subgraph one [one step]
         preparestep[prepare-step] --> locals[prepare-local-step-state × n]
@@ -122,9 +122,9 @@ flowchart TD
 ## An Operation That Suspends
 
 Every suspension returns from the step: the instance is free, the operation's state is a future in the heap, and the
-continuation resumes on any instance. The diagram shows a morsel. The prepare operations and `finish-step` have the same
-states without Output, and end with a handle or the next step instead of a report. The functions contract has the full
-sequence of a table function.
+continuation resumes on any instance. The diagram shows a morsel. The prepare operations, `begin-work` and `finish-step`
+have the same states without Output, and end with a handle or the next step instead of a report. The functions contract
+has the full sequence of a table function.
 
 ```mermaid
 stateDiagram-v2

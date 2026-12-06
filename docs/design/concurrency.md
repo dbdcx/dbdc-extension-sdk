@@ -105,9 +105,9 @@ from that call: the instance's stack is empty again, and the morsel's state is a
 C++ coroutine frame) in the heap. So a suspended morsel holds no instance, no stack and no thread, and its continuation
 can resume on any instance. Many morsels can wait on HTTP while a few instances run.
 
-The operations around the morsels work the same way: preparing a query, step or local state and finishing a step may
-wait on HTTP or yield, but not offer output. A suspended one keeps the states it uses alive, so the host finishes or
-cancels it before it destroys them.
+The operations around the morsels work the same way: preparing a query, step or local state, beginning work and
+finishing a step may wait on HTTP or yield, but not offer output. A suspended one keeps the states it uses alive, so the
+host finishes or cancels it before it destroys them.
 
 Two rules follow, and the SDKs enforce them:
 
@@ -167,9 +167,9 @@ must not give an extension that power runs it with the owner instance alone; the
   kept across attaching, `thread-spawn` refused outside a reservation, concurrent allocation, exit and join.
 - `dbdcx-test-native/tests/scheduler.rs` and the browser tests: steps in parallel (two morsels that meet only if they
   run at the same time), continuations resumed on another instance, waiting morsels that hold no instance.
-- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: every prepare operation and `finish-step` waits on
-  HTTP and resumes on another instance.
-- `dbdcx-test-native/tests/cancellation.rs`: canceling a morsel at every kind of suspension, and every prepare operation
-  and `finish-step` while it waits; what a suspended operation uses cannot be destroyed.
+- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: every prepare operation, `begin-work` and `finish-step`
+  waits on HTTP and resumes on another instance.
+- `dbdcx-test-native/tests/cancellation.rs`: canceling a morsel at every kind of suspension, and every prepare
+  operation, `begin-work` and `finish-step` while it waits; what a suspended operation uses cannot be destroyed.
 - `dbdcx-test-native/tests/preemption.rs`: parking a step that never yields, the deadline, and a parked lock holder
   resumed while another instance waits for its lock.

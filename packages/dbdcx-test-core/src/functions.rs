@@ -14,7 +14,7 @@ use crate::{EngineExt, Error, Host, Result, Status};
 // The operation numbers come from the schema (functions.fbs, Operation)
 pub const OP_DESCRIBE: u32 = fb_ops::Operation::Describe.0 as u32;
 pub const OP_PREPARE_QUERY: u32 = fb_ops::Operation::PrepareQuery.0 as u32;
-pub const OP_FIRST_WORK_STEP: u32 = fb_ops::Operation::FirstWorkStep.0 as u32;
+pub const OP_BEGIN_WORK: u32 = fb_ops::Operation::BeginWork.0 as u32;
 pub const OP_PREPARE_STEP: u32 = fb_ops::Operation::PrepareStep.0 as u32;
 pub const OP_PREPARE_LOCAL_STEP_STATE: u32 = fb_ops::Operation::PrepareLocalStepState.0 as u32;
 pub const OP_CONSUME: u32 = fb_ops::Operation::Consume.0 as u32;
@@ -76,7 +76,7 @@ pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
     Ok(stream)
 }
 
-/// A work step returned by `first-work-step` or `finish-step`.
+/// A work step returned by `begin-work` or `finish-step`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: u32,
@@ -176,8 +176,8 @@ pub async fn prepare_query(host: Host<'_>, metadata: &[u8]) -> Result<u32> {
     expect_handle(host.complete(OP_PREPARE_QUERY, 0, metadata).await?, "prepare-query")
 }
 
-pub async fn first_work_step(engine: &(impl EngineExt + ?Sized), instance: usize, query: u32) -> Result<Option<Step>> {
-    let (_, payload, _) = engine.step(instance, OP_FIRST_WORK_STEP, query, &[]).await?.done()?;
+pub async fn begin_work(host: Host<'_>, query: u32) -> Result<Option<Step>> {
+    let (_, payload, _) = host.complete(OP_BEGIN_WORK, query, &[]).await?.done()?;
     parse_next_step(&payload)
 }
 

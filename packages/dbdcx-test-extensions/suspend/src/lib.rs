@@ -58,7 +58,7 @@ impl Function for FetchPages {
         })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok(Some(
             Step::new(1, "fetch")
                 .emits()
@@ -111,7 +111,7 @@ impl Function for Rendezvous {
         Ok(Self { parties })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "rendezvous").emits()))
     }
 
@@ -161,7 +161,7 @@ impl Function for WaitForYieldRequest {
         })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "wait for a yield request").emits()))
     }
 
@@ -205,7 +205,7 @@ impl Function for SpinUntilFlag {
         })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "spin until the flag").emits()))
     }
 
@@ -227,7 +227,7 @@ impl Function for SpinUntilFlag {
     }
 }
 
-/// A chain of `steps` work steps: `first_work_step` returns step 1, each `finish_step` the next. Every step has one
+/// A chain of `steps` work steps: `begin_work` returns step 1, each `finish_step` the next. Every step has one
 /// morsel, which emits `step <id>`; the step state holds the id that the host passed to `prepare_step`. Setting:
 /// `steps`.
 pub struct Chain {
@@ -257,7 +257,7 @@ impl Function for Chain {
         Ok(Self { steps })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok((self.steps > 0).then(|| chain_step(1)))
     }
 
@@ -297,11 +297,13 @@ async fn fetch_page(cx: &HostContext, page: u32) -> Result<String, Error> {
     String::from_utf8(response.body).map_err(|_| Error::new(format!("page {page} is not UTF-8")))
 }
 
-/// Waits on HTTP in every prepare operation and in `finish_step`, which then also yields. Page 0 is the query state,
-/// pages 1 and 2 belong to the steps with these ids, page 3 to each local. Step 1 finishes with page 4. Each step has
-/// one morsel, which emits the pages it got from the query, its step, its local and the step before it.
+/// Waits on HTTP in every prepare operation, in `begin_work` and in `finish_step`, which then also yields. Page 0 is
+/// the query state, pages 1 and 2 belong to the steps with these ids, page 3 to each local. Step 1 finishes with page
+/// 4, work begins with page 5. Each step has one morsel, which emits the pages it got from the query, `begin_work`,
+/// its step, its local and the step before it.
 pub struct FetchInLifecycle {
     page: String,
+    begun: OnceLock<String>,
     finished: OnceLock<String>,
 }
 
@@ -323,11 +325,14 @@ impl Function for FetchInLifecycle {
     async fn prepare_query(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             page: fetch_page(cx, 0).await?,
+            begun: OnceLock::new(),
             finished: OnceLock::new(),
         })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, cx: &HostContext) -> Result<Option<Step>, Error> {
+        let page = fetch_page(cx, 5).await?;
+        self.begun.set(page).map_err(|_| Error::new("work began twice"))?;
         Ok(Some(Step::new(1, "first").emits()))
     }
 
@@ -355,8 +360,9 @@ impl Function for FetchInLifecycle {
         if step.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
+        let begun = self.begun.get().map_or("none", String::as_str);
         let finished = self.finished.get().map_or("none", String::as_str);
-        let output = format!("{}, {}, {local}, {finished}", self.page, step.page);
+        let output = format!("{}, {begun}, {}, {local}, {finished}", self.page, step.page);
         cx.emit(output.into_bytes()).await?;
         Ok(Morsel::More)
     }
@@ -399,7 +405,7 @@ impl Function for LockHold {
         })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "lock hold").emits()))
     }
 
@@ -449,7 +455,7 @@ impl Function for LockTouch {
         })
     }
 
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "lock touch").emits()))
     }
 

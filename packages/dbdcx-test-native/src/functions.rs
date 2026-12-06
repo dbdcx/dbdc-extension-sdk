@@ -2,9 +2,9 @@
 //! (`dbdcx_test_core::functions`).
 
 pub use dbdcx_test_core::functions::{
-    Kind, OP_CONSUME, OP_DESCRIBE, OP_DESTROY_LOCAL_STEP_STATE, OP_DESTROY_QUERY, OP_DESTROY_STEP,
-    OP_FINISH_LOCAL_STEP_STATE, OP_FINISH_STEP, OP_FIRST_WORK_STEP, OP_PREPARE_LOCAL_STEP_STATE, OP_PREPARE_QUERY,
-    OP_PREPARE_STEP, OP_WORK, Step, local_step_setup, parse_step, work_step_setup,
+    Kind, OP_BEGIN_WORK, OP_CONSUME, OP_DESCRIBE, OP_DESTROY_LOCAL_STEP_STATE, OP_DESTROY_QUERY, OP_DESTROY_STEP,
+    OP_FINISH_LOCAL_STEP_STATE, OP_FINISH_STEP, OP_PREPARE_LOCAL_STEP_STATE, OP_PREPARE_QUERY, OP_PREPARE_STEP,
+    OP_WORK, Step, local_step_setup, parse_step, work_step_setup,
 };
 use wasmtime::{Result, bail};
 
@@ -50,8 +50,8 @@ impl Instance {
         expect_handle(self.step(OP_PREPARE_QUERY, 0, metadata)?, "prepare-query")
     }
 
-    pub fn first_work_step(&mut self, query: u32) -> Result<Option<Step>> {
-        next_step(self.step(OP_FIRST_WORK_STEP, query, &[])?, "first-work-step")
+    pub fn begin_work(&mut self, query: u32) -> Result<Option<Step>> {
+        next_step(self.step(OP_BEGIN_WORK, query, &[])?, "begin-work")
     }
 
     /// Starts a work step with the given number of planned locals.
@@ -91,7 +91,7 @@ impl Instance {
     /// Sets up a query, its first work step and one local of it.
     pub fn call_site(&mut self, metadata: &[u8]) -> Result<CallSite> {
         let query = self.prepare_query(metadata)?;
-        let Some(first) = self.first_work_step(query)? else {
+        let Some(first) = self.begin_work(query)? else {
             bail!("the function has no work step");
         };
         let step = self.prepare_step(query, &first, 1)?;

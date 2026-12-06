@@ -4,5 +4,5 @@ The extensions under test, built once for `wasm32-wasip1-threads`. Both test hos
 native host (`dbdcx-test-native`) loads it from Bazel, the browser site (`dbdcx-test-web`) serves a copy of it.
 
 - `probe`: stack, TLS and shared-state probes of the thread handshake
-- `suspend`: table functions that suspend on HTTP (in morsels, and while preparing and finishing), emit, yield, chain
-  steps, spin and hold locks
+- `suspend`: table functions that suspend on HTTP (in morsels and around them), emit, yield, chain steps, spin and hold
+  locks

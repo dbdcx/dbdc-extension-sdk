@@ -17,7 +17,7 @@ enum Operation : ushort {
     /// 0x0100
     Describe = 256,
     PrepareQuery,
-    FirstWorkStep,
+    BeginWork,
     PrepareStep,
     PrepareLocalStepState,
     Consume,
@@ -176,7 +176,7 @@ enum ProgressUnit : ubyte {
     Items,
 }
 
-/// A work step, returned by `first-work-step` and `finish-step`: morsels that the extension claims, without input.
+/// A work step, returned by `begin-work` and `finish-step`: morsels that the extension claims, without input.
 table Step {
     /// Chosen by the extension; the same step may run again.
     id: uint;

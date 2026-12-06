@@ -94,7 +94,7 @@ describe('the host module', () => {
         assertEqual(run.outputs, ['step 1', 'step 2', 'step 3'], 'the steps ran in chain order');
     });
 
-    it('waits on HTTP while preparing and finishing', async () => {
+    it('waits on HTTP while preparing, beginning work and finishing', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension,
             base,
@@ -103,8 +103,8 @@ describe('the host module', () => {
             settings: {},
             locals: 1,
         });
-        const expected = ['page 0, page 1, page 3, none', 'page 0, page 2, page 3, page 4'];
-        assertEqual(run.outputs, expected, 'the morsels see what the prepare operations and finish-step fetched');
+        const expected = ['page 0, page 5, page 1, page 3, none', 'page 0, page 5, page 2, page 3, page 4'];
+        assertEqual(run.outputs, expected, 'the morsels see what the operations around them fetched');
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 

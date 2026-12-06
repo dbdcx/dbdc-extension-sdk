@@ -57,13 +57,13 @@ An extension is one core module, the worker, with its manifest in a custom secti
 the step ABI; there is no component wrapper, because a wrapper would only forward calls and would make every
 suspended call hold a parked call of its own. `dbdcx pack` embeds the manifest, `dbdcx validate` checks the module.
 
-The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the
-host side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it decodes steps, keeps
-the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP `Transport`. Between the morsels,
-`Host::complete` runs a prepare operation or `finish-step` to its end, through HTTP waits and yields. Engine calls are
-asynchronous: the coroutine keeps every idle instance busy, so steps on different instances run in parallel. It runs
-natively on wasmtime, each instance called on a blocking thread, and, compiled to wasm32, in browsers, each instance
-in a Web Worker. Both test hosts run the same extension module output (`dbdcx-test-extensions`).
+The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
+side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it decodes steps, keeps the HTTP
+table and schedules morsels as one coroutine, on any `Engine` and HTTP `Transport`. Between the morsels,
+`Host::complete` runs a prepare operation, `begin-work` or `finish-step` to its end, through HTTP waits and yields.
+Engine calls are asynchronous: the coroutine keeps every idle instance busy, so steps on different instances run in
+parallel. It runs natively on wasmtime, each instance called on a blocking thread, and, compiled to wasm32, in browsers,
+each instance in a Web Worker. Both test hosts run the same extension module output (`dbdcx-test-extensions`).
 
 The wasmtime test host runs Wasmtime synchronously: a step is a short call on one of its threads, every suspension
 (`-1`, `-2`, `-3`) returns from it, and suspended operations live in the shared heap. Native I/O (HTTP) runs on an async
@@ -110,7 +110,7 @@ impl Function for Integers {
 
     fn describe(meta: &Metadata) -> Result<Description> { Description::from_result_columns(meta) }
     async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
-    fn first_work_step(&self) -> Result<Option<Step>> {
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>> {
         Ok(Some(Step::new(1, "integers").emits().unit(Unit::Rows).estimate(self.stop as u64)))
     }
     async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<()> { Ok(()) }
@@ -131,8 +131,8 @@ impl Function for Integers {
 dbdcx::export! { table "integers" => Integers }
 ```
 
-The prepare hooks and `finish_step` are asynchronous too. They get a `HostContext` (HTTP and yielding) instead of the
-`Context` of a morsel, which can also emit and report, so emitting outside a morsel does not compile.
+The prepare hooks, `begin_work` and `finish_step` are asynchronous too. They get a `HostContext` (HTTP and yielding)
+instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not compile.
 
 C++ follows the same shape with `dbdcx::functions::Task<Result<T>>` coroutines and `DBDCX_TABLE("integers", Integers)`.
 Scalar functions implement only `consume` on one batch and return one column; the SDK supplies the step.
@@ -152,7 +152,7 @@ Scalar functions implement only `consume` on one batch and return one column; th
 - **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example and on its extracted worker.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
   `dbdcx-test-core` with instances in parallel and HTTP on tokio, the yield flag, preemption with epoch interruption,
-  deadlines, a parked lock holder, HTTP waits while preparing and finishing, and cancellation.
+  deadlines, a parked lock holder, HTTP waits around the morsels, and cancellation.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
   instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake. Steps

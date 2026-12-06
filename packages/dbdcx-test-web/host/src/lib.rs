@@ -250,7 +250,7 @@ async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Resu
         transport: &transport,
     };
     let query = functions::prepare_query(host, metadata).await?;
-    let first = functions::first_work_step(engine, 0, query)
+    let first = functions::begin_work(host, query)
         .await?
         .ok_or_else(|| Error::new("no work step"))?;
     let (step, locals) = functions::prepare_work_step(host, query, &first, 1).await?;

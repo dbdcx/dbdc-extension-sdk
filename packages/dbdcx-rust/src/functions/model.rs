@@ -25,7 +25,7 @@ pub enum Unit {
     Items,
 }
 
-/// A work step, returned by `first_work_step` and `finish_step`: morsels that the extension claims, without input.
+/// A work step, returned by `begin_work` and `finish_step`: morsels that the extension claims, without input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: u32,

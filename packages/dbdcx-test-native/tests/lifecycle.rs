@@ -1,5 +1,5 @@
-//! The lifecycle of a call site (functions contract, Lifecycle): chains of work steps that each step names, prepare and
-//! finish operations that wait on HTTP, and state at three levels that is destroyed children first.
+//! The lifecycle of a call site (functions contract, Lifecycle): chains of work steps that each step names,
+//! operations around the morsels that wait on HTTP, and state at three levels that is destroyed children first.
 
 mod common;
 
@@ -34,7 +34,7 @@ fn each_step_names_the_next_one() {
 }
 
 #[test]
-fn prepare_and_finish_wait_on_http() {
+fn prepare_begin_and_finish_wait_on_http() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
     let run = run(
@@ -51,8 +51,11 @@ fn prepare_and_finish_wait_on_http() {
         .collect();
     assert_eq!(
         outputs,
-        ["page 0, page 1, page 3, none", "page 0, page 2, page 3, page 4"],
-        "the morsels see what the prepare operations and finish-step fetched"
+        [
+            "page 0, page 5, page 1, page 3, none",
+            "page 0, page 5, page 2, page 3, page 4"
+        ],
+        "the morsels see what the operations around them fetched"
     );
     assert_eq!(worker.http().lock().unwrap().live(), 0, "every request was dropped");
     pool.release().unwrap();

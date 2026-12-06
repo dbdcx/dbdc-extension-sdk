@@ -30,7 +30,7 @@ use crate::worker::task;
 // The operation numbers come from the schema (functions.fbs, Operation)
 pub const OP_DESCRIBE: u32 = fb_ops::Operation::Describe.0 as u32;
 pub const OP_PREPARE_QUERY: u32 = fb_ops::Operation::PrepareQuery.0 as u32;
-pub const OP_FIRST_WORK_STEP: u32 = fb_ops::Operation::FirstWorkStep.0 as u32;
+pub const OP_BEGIN_WORK: u32 = fb_ops::Operation::BeginWork.0 as u32;
 pub const OP_PREPARE_STEP: u32 = fb_ops::Operation::PrepareStep.0 as u32;
 pub const OP_PREPARE_LOCAL_STEP_STATE: u32 = fb_ops::Operation::PrepareLocalStepState.0 as u32;
 pub const OP_CONSUME: u32 = fb_ops::Operation::Consume.0 as u32;
@@ -59,9 +59,10 @@ pub trait Function: Sized + Send + Sync + 'static {
     /// The query state. Load here what every step needs, e.g. a model over HTTP.
     fn prepare_query(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>>;
 
-    /// The first work step once every input step and its tail are done, or none; `finish_step` names the next ones.
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
-        Ok(None)
+    /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_query`.
+    /// Returns the first work step, or none; `finish_step` names the next ones.
+    fn begin_work(&self, _cx: &HostContext) -> impl Future<Output = Result<Option<Step>, Error>> {
+        async { Ok(None) }
     }
 
     fn prepare_step(&self, setup: &StepSetup, cx: &HostContext)
@@ -115,8 +116,8 @@ pub trait Function: Sized + Send + Sync + 'static {
     }
 }
 
-/// What every asynchronous operation can ask of the host: HTTP and yielding. The prepare operations and `finish_step`
-/// get only this: they neither emit nor report.
+/// What every asynchronous operation can ask of the host: HTTP and yielding. The prepare operations, `begin_work` and
+/// `finish_step` get only this: they neither emit nor report.
 #[derive(Debug, Default)]
 pub struct HostContext(());
 
@@ -279,7 +280,7 @@ type StepState = Arc<dyn Any + Send + Sync>;
 
 /// The query state of a call site, with its function's type erased.
 trait Erased: Send + Sync {
-    fn first_work_step(&self) -> Result<Option<Step>, Error>;
+    fn begin_work(self: Arc<Self>) -> Operation<Option<Step>>;
     fn prepare_step(self: Arc<Self>, setup: StepSetup) -> Operation<StepState>;
     fn prepare_local_step_state(
         self: Arc<Self>,
@@ -298,8 +299,8 @@ fn step_of<F: Function>(step: &StepState) -> Result<&F::StepState, Error> {
 }
 
 impl<F: Function> Erased for Implementation<F> {
-    fn first_work_step(&self) -> Result<Option<Step>, Error> {
-        self.0.first_work_step()
+    fn begin_work(self: Arc<Self>) -> Operation<Option<Step>> {
+        Box::pin(async move { self.0.begin_work(&HostContext::default()).await })
     }
 
     fn prepare_step(self: Arc<Self>, setup: StepSetup) -> Operation<StepState> {
@@ -516,7 +517,10 @@ pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, res
             });
             return run(operation, result);
         }
-        OP_FIRST_WORK_STEP => query(handle).and_then(|query| next_step(query.first_work_step()?)),
+        OP_BEGIN_WORK => {
+            let operation = query(handle).map(|query| async move { next_step(query.begin_work().await?) });
+            return run(operation, result);
+        }
         OP_PREPARE_STEP => {
             let operation = query(handle).and_then(|query| {
                 let setup = StepSetup::decode(&input_bytes(input, length))?;

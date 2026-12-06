@@ -1,4 +1,4 @@
-//! Operations outside the morsels that may suspend: the prepare operations and `finish-step`.
+//! Operations outside the morsels that may suspend: the prepare operations, `begin-work` and `finish-step`.
 
 use std::future::Future;
 use std::pin::Pin;

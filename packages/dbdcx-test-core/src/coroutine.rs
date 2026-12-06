@@ -84,7 +84,7 @@ enum Event {
     Response(u32, HttpResponse),
 }
 
-/// Runs a call site without table input to completion: the chain of work steps from `first_work_step`, each step with
+/// Runs a call site without table input to completion: the chain of work steps from `begin-work`, each step with
 /// `locals` locals, then destroys the query. Input steps belong to hosts that feed table input.
 pub async fn run_call_site(
     engine: &dyn Engine,
@@ -99,7 +99,7 @@ pub async fn run_call_site(
         transport,
     };
     let query = functions::prepare_query(host, metadata).await?;
-    let mut next = functions::first_work_step(engine, 0, query).await?;
+    let mut next = functions::begin_work(host, query).await?;
     let mut run = Run::default();
     while let Some(step) = next {
         next = run_work_step(host, query, &step, options, &mut run).await?;

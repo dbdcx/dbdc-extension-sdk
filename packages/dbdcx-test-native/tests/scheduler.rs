@@ -83,10 +83,7 @@ fn a_continuation_resumes_on_another_instance() {
     runtime.block_on(async {
         let metadata = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
         let query = functions::prepare_query(host, &metadata).await.unwrap();
-        let first = functions::first_work_step(&pool, 0, query)
-            .await
-            .unwrap()
-            .expect("a work step");
+        let first = functions::begin_work(host, query).await.unwrap().expect("a work step");
         let (step, locals) = functions::prepare_work_step(host, query, &first, 1).await.unwrap();
         let local = locals[0];
 
