@@ -28,6 +28,12 @@ export type FromInstance =
     | { type: 'failed'; id: number; error: string }
     | { type: 'import'; name: string; args: number[] };
 
+/// A secret that the extension can read, for URLs that start with the scope.
+export interface Secret {
+    scope: string;
+    fields: Record<string, string>;
+}
+
 export interface HostRequest {
     id: number;
     scenario: string;

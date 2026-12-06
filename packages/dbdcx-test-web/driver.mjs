@@ -46,7 +46,7 @@ try {
     page.on('console', message => {
         if (message.type() === 'error') errors.push(message.text());
     });
-    page.on('pageerror', error => errors.push(error.stack ?? error.message));
+    page.on('pageerror', error => errors.push(`${error.message}\n${error.stack ?? ''}`));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => ['passed', 'failed'].includes(globalThis.__DBDCX_BROWSER_TESTS__?.status), null, {
         polling: 100,

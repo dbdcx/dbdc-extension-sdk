@@ -10,6 +10,8 @@ crate.spec(package = "flatbuffers", version = "=25.12.19")
 # Types and values: Arrow IPC streams (settings, arguments, input, output), in workers and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-buffer", default_features = False, version = "=60.1.0")
+# Only for results as text in the browser test host
+crate.spec(package = "arrow-cast", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-ipc", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-schema", default_features = False, version = "=60.1.0")
 

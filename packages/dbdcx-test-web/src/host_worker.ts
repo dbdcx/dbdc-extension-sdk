@@ -3,7 +3,8 @@
 
 import * as host from '../wasm/dbdcx_test_web';
 import { Engine } from './engine';
-import type { HostRequest, HostResponse, WorkerScope } from './protocol';
+import { errorText } from './errors';
+import type { HostRequest, HostResponse, Secret, WorkerScope } from './protocol';
 
 const scope = self as unknown as WorkerScope<HostRequest, HostResponse>;
 const ready = load();
@@ -29,6 +30,14 @@ interface CallSiteArgs extends ExtensionArgs {
     settings: Record<string, number>;
     locals: number;
     inputs?: number[][][];
+}
+
+interface TableCallArgs extends ExtensionArgs {
+    name: string;
+    arguments: string[];
+    settings: Record<string, string>;
+    secrets: Record<string, Secret>;
+    locals: number;
 }
 
 async function withEngine<T>(args: ExtensionArgs, run: (engine: Engine) => Promise<T>): Promise<T> {
@@ -60,6 +69,14 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         });
     },
 
+    /// A table function with string arguments and settings and with secrets; returns the rows as text.
+    runTableCall(args: TableCallArgs) {
+        return withEngine(args, async engine => {
+            const { name, arguments: values, settings, secrets, locals } = args;
+            return await host.runTableCall(engine, name, values, settings, secrets, locals);
+        });
+    },
+
     cancelHttpWait(args: ExtensionArgs) {
         return withEngine(args, engine => host.cancelHttpWait(engine));
     },
@@ -76,6 +93,6 @@ scope.onmessage = async ({ data: { id, scenario, args } }) => {
         if (!run) throw new Error(`unknown scenario ${scenario}`);
         scope.postMessage({ id, result: await run(args) });
     } catch (error) {
-        scope.postMessage({ id, error: String((error as Error)?.stack ?? error) });
+        scope.postMessage({ id, error: errorText(error) });
     }
 };

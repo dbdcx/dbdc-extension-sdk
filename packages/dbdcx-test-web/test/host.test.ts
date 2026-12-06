@@ -82,6 +82,33 @@ describe('the host module', () => {
         assertEqual(run.metrics['1'], 1, 'the yields metric counts the yield');
     });
 
+    it('passes the errors of the extension on', async () => {
+        const call = { extension, base, instances: 1, name: 'no_such_function', settings: {}, locals: 1 };
+        const error = await host.run('runCallSite', call).then(
+            () => null,
+            (reason: Error) => reason.message,
+        );
+        assert(error?.includes('no Table function named'), `the error is ${error}`);
+    });
+
+    it('runs a call with strings and secrets and returns rows', async () => {
+        const call = (url: string) =>
+            host.run<{ columns: string[]; rows: (string | null)[][] }>('runTableCall', {
+                extension,
+                base,
+                instances: 2,
+                name: 'read_secret',
+                arguments: ['token', url],
+                settings: {},
+                secrets: { credentials: { scope: 'https://example.com/', fields: { token: 'secret' } } },
+                locals: 1,
+            });
+        const result = await call('https://example.com/login');
+        assertEqual([result.columns, result.rows], [['value'], [['secret'], [null]]], 'the field and a NULL');
+        const refused = await call('https://example.org/login').catch((error: Error) => error.message);
+        assert(String(refused).includes('cannot be read'), `outside the scope: ${refused}`);
+    });
+
     it('runs a chain of steps in which each step names the next one', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension,

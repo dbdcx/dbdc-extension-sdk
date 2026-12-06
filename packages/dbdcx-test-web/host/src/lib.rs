@@ -9,8 +9,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::TimestampMicrosecondType;
+use arrow_array::{Array as _, ArrayRef};
+use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::coroutine::{self, Options, Run};
 use dbdcx_test_core::functions::{self, Kind, OP_WORK};
 use dbdcx_test_core::{
@@ -51,9 +56,9 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn input(this: &JsEngine, instance: u32, handle: u32, length: u32) -> Promise;
 
-    /// Sends a request: resolves to `{status, body: Uint8Array}`.
+    /// Sends a request with `[name, value]` headers: resolves to `{status, headers, body: Uint8Array}`.
     #[wasm_bindgen(method)]
-    fn fetch(this: &JsEngine, method: &str, url: &str) -> Promise;
+    fn fetch(this: &JsEngine, method: &str, url: &str, headers: Array, body: Uint8Array) -> Promise;
 }
 
 fn js_error(error: JsValue) -> Error {
@@ -147,37 +152,52 @@ impl Engine for WebEngine {
     }
 }
 
-/// HTTP through the engine's `fetch`.
+/// HTTP through the engine's `fetch`. It applies no secrets. A request that cannot be sent gets the status 599 with the
+/// reason as its body, like in the native test host.
 struct FetchTransport(JsEngine);
+
+async fn fetch(engine: JsEngine, request: HttpRequest) -> dbdcx_test_core::Result<HttpResponse> {
+    if request.secret != 0 {
+        return Err(Error::new("the HTTP client of the test host applies no secrets"));
+    }
+    let pair = |(name, value): (String, String)| Array::of2(&name.into(), &value.into());
+    let headers: Array = request.header_list()?.into_iter().map(pair).collect();
+    let body = Uint8Array::from(request.body.as_slice());
+    let response = JsFuture::from(engine.fetch(&request.method, &request.url, headers, body))
+        .await
+        .map_err(js_error)?;
+    let get = |key: &str| Reflect::get(&response, &key.into()).map_err(js_error);
+    let headers = Array::from(&get("headers")?);
+    let headers = headers.iter().map(|header| {
+        let header = Array::from(&header);
+        let text = |index| header.get(index).as_string().unwrap_or_default();
+        (text(0), text(1))
+    });
+    Ok(HttpResponse {
+        status: get("status")?.as_f64().unwrap_or(599.0) as u16,
+        headers: headers.collect(),
+        body: Uint8Array::new(&get("body")?).to_vec(),
+    })
+}
 
 impl Transport for FetchTransport {
     fn send(&self, request: HttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse>>> {
-        let promise = self.0.fetch(&request.method, &request.url);
+        let response = fetch(self.0.clone(), request);
         Box::pin(async move {
-            let Ok(response) = JsFuture::from(promise).await else {
-                return HttpResponse {
-                    status: 599,
-                    ..HttpResponse::default()
-                };
-            };
-            let status = Reflect::get(&response, &"status".into())
-                .ok()
-                .and_then(|s| s.as_f64())
-                .unwrap_or(599.0);
-            let body = Reflect::get(&response, &"body".into())
-                .map(|b| Uint8Array::new(&b).to_vec())
-                .unwrap_or_default();
-            HttpResponse {
-                status: status as u16,
+            response.await.unwrap_or_else(|error| HttpResponse {
+                status: 599,
                 headers: vec![],
-                body,
-            }
+                body: error.0.into_bytes(),
+            })
         })
     }
 }
 
 /// The requests of the extension under test; reset by every run.
 static HTTP: LazyLock<Mutex<HttpTable>> = LazyLock::new(Mutex::default);
+
+/// The secrets that the extension under test can read; reset by every run.
+static SECRETS: LazyLock<Mutex<SecretTable>> = LazyLock::new(Mutex::default);
 
 thread_local! {
     /// The heap that the HTTP imports read and write.
@@ -191,10 +211,13 @@ fn with_table<R>(f: impl FnOnce(&mut HttpTable, &dyn Heap) -> R, default: R) -> 
     })
 }
 
-/// Prepares a run: a fresh HTTP table and the heap of its engine.
+/// Prepares a run: fresh tables and the heap of its engine.
 fn begin(js: &JsEngine) -> WebEngine {
     if let Ok(mut table) = HTTP.lock() {
         *table = HttpTable::default();
+    }
+    if let Ok(mut table) = SECRETS.lock() {
+        *table = SecretTable::default();
     }
     IMPORT_HEAP.set(Some(JsHeap(js.memory())));
     WebEngine {
@@ -354,6 +377,111 @@ pub fn run_call_site(
     })
 }
 
+/// The entries of an object whose values are strings.
+fn string_entries(object: &Object) -> dbdcx_test_core::Result<Vec<(String, String)>> {
+    let entries = Object::entries(object);
+    let entries = entries.iter().map(|entry| {
+        let entry = Array::from(&entry);
+        let (key, value) = (entry.get(0).as_string(), entry.get(1).as_string());
+        key.zip(value)
+            .ok_or_else(|| Error::new("a setting or a field of a secret is no string"))
+    });
+    entries.collect()
+}
+
+fn borrowed(entries: &[(String, String)]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect()
+}
+
+/// The rows of an output as text, e.g. `-1.50`, `2020-01-01T00:00:00.500Z`, `00ff` for bytes; NULL is null.
+fn text_rows(output: &[u8]) -> dbdcx_test_core::Result<Vec<Array>> {
+    let mut rows = Vec::new();
+    for batch in StreamReader::try_new(output, None).map_err(Error::other)? {
+        let batch = batch.map_err(Error::other)?;
+        // The contract calls the time zone `Utc`, the formatter knows only offsets
+        let columns: Vec<ArrayRef> = batch
+            .columns()
+            .iter()
+            .map(|column| match column.as_primitive_opt::<TimestampMicrosecondType>() {
+                Some(instants) if instants.timezone().is_some() => Arc::new(instants.clone().with_timezone("+00:00")),
+                _ => column.clone(),
+            })
+            .collect();
+        let options = FormatOptions::default();
+        let formatters = columns
+            .iter()
+            .map(|column| ArrayFormatter::try_new(column.as_ref(), &options));
+        let formatters = formatters.collect::<Result<Vec<_>, _>>().map_err(Error::other)?;
+        for row in 0..batch.num_rows() {
+            let value = |(column, formatter): (&ArrayRef, &ArrayFormatter)| match column.is_null(row) {
+                true => Ok(JsValue::NULL),
+                false => Ok(formatter.value(row).try_to_string().map_err(Error::other)?.into()),
+            };
+            rows.push(
+                columns
+                    .iter()
+                    .zip(&formatters)
+                    .map(value)
+                    .collect::<dbdcx_test_core::Result<_>>()?,
+            );
+        }
+    }
+    Ok(rows)
+}
+
+/// Runs a table function with string arguments, string settings (`{name: value}`) and secrets that it can read
+/// (`{type: {scope, fields}}`) on the coroutine scheduler; resolves to a summary with the `rows` of the result as text.
+#[wasm_bindgen(js_name = runTableCall)]
+pub fn run_table_call(
+    js: JsEngine,
+    name: String,
+    arguments: Vec<String>,
+    settings: Object,
+    secrets: Object,
+    locals: u32,
+) -> Promise {
+    future_to_promise(async move {
+        let engine = begin(&js);
+        let run = async {
+            let settings = string_entries(&settings)?;
+            let mut bindings = Vec::new();
+            for (binding, entry) in (1..).zip(Object::entries(&secrets).iter()) {
+                let entry = Array::from(&entry);
+                let get = |key: &str| Reflect::get(&entry.get(1), &key.into()).map_err(js_error);
+                let scope = get("scope")?.as_string().unwrap_or_default();
+                let fields = string_entries(&Object::from(get("fields")?))?;
+                let mut table = SECRETS.lock().map_err(|_| Error::new("the secrets are poisoned"))?;
+                table.bind(binding, &scope, &borrowed(&fields));
+                bindings.push((entry.get(0).as_string().unwrap_or_default(), binding));
+            }
+            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            let bindings: Vec<(&str, u32)> = bindings
+                .iter()
+                .map(|(name, binding)| (name.as_str(), *binding))
+                .collect();
+            let metadata = functions::table_metadata(&name, &arguments, &borrowed(&settings), &bindings)?;
+            let options = Options {
+                locals: locals as usize,
+                ..Options::default()
+            };
+            coroutine::run_call_site(&engine, &HTTP, &FetchTransport(js), &metadata, &options).await
+        };
+        let run = run.await.map_err(to_js)?;
+        let rows = Array::new();
+        for output in &run.outputs {
+            for row in text_rows(output).map_err(to_js)? {
+                rows.push(&row);
+            }
+        }
+        let summary = summarize(&run);
+        set(&summary, "rows", rows);
+        Ok(summary.into())
+    })
+}
+
 /// Suspends a morsel on HTTP, cancels it on another instance and drops its local; resolves to the request counts.
 #[wasm_bindgen(js_name = cancelHttpWait)]
 pub fn cancel_http_wait(js: JsEngine) -> Promise {
@@ -459,7 +587,7 @@ pub fn http_drop(request: u32) {
     with_table(|table, _| table.drop_request(request), ())
 }
 
-/// The import of `dbdcx:worker/secrets`. No browser test creates a secret, so there is none to read.
+/// The import of `dbdcx:worker/secrets`.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn secrets_read(
@@ -472,9 +600,8 @@ pub fn secrets_read(
     capacity: u32,
     value_len: u32,
 ) -> i32 {
-    let secrets = SecretTable::default();
-    let read = |_: &mut HttpTable, heap: &dyn Heap| {
-        secrets.read(heap, binding, (fp, fl), (up, ul), value, capacity, value_len)
-    };
-    with_table(read, -1)
+    IMPORT_HEAP.with_borrow(|heap| match (heap, SECRETS.lock()) {
+        (Some(heap), Ok(secrets)) => secrets.read(heap, binding, (fp, fl), (up, ul), value, capacity, value_len),
+        _ => -1,
+    })
 }

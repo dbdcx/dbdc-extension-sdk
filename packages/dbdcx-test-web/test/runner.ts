@@ -3,6 +3,7 @@
 
 import mochaUrl from 'mocha/mocha.js?url';
 import 'mocha/mocha.css';
+import { errorText } from '../src/errors';
 
 interface Summary {
     status: 'running' | 'passed' | 'failed';
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
     runner.on('test end', test => summary.durations.push({ title: test.fullTitle(), ms: test.duration ?? 0 }));
     runner.on('fail', (test, error) => {
         summary.failed++;
-        summary.failures.push({ title: test.fullTitle(), error: String(error?.stack ?? error) });
+        summary.failures.push({ title: test.fullTitle(), error: errorText(error) });
     });
     runner.on('end', () => {
         summary.status = summary.failed === 0 && summary.passed > 0 ? 'passed' : 'failed';
@@ -38,6 +39,6 @@ async function main(): Promise<void> {
 }
 
 main().catch(error => {
-    summary.failures.push({ title: 'setup', error: String(error?.stack ?? error) });
+    summary.failures.push({ title: 'setup', error: errorText(error) });
     summary.status = 'failed';
 });

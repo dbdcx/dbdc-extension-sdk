@@ -1,5 +1,5 @@
 {
-  "checksum": "13adf9ebe3aa53cc4642ea748d9f86280fccd7fa41251cf7b77e9fd4fcd91084",
+  "checksum": "669df63127249dba1ccb43c749ef9989e0e4776b895d72bc27d1585b97ec77a2",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -578,6 +578,88 @@
       ],
       "version": "60.1.0"
     },
+    "arrow-cast 60.1.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "arrow-array 60.1.0",
+            "target": "arrow_array"
+          },
+          {
+            "id": "arrow-buffer 60.1.0",
+            "target": "arrow_buffer"
+          },
+          {
+            "id": "arrow-data 60.1.0",
+            "target": "arrow_data"
+          },
+          {
+            "id": "arrow-ord 60.1.0",
+            "target": "arrow_ord"
+          },
+          {
+            "id": "arrow-schema 60.1.0",
+            "target": "arrow_schema"
+          },
+          {
+            "id": "arrow-select 60.1.0",
+            "target": "arrow_select"
+          },
+          {
+            "id": "atoi 3.1.1",
+            "target": "atoi"
+          },
+          {
+            "id": "base64 0.23.1",
+            "target": "base64"
+          },
+          {
+            "id": "chrono 0.4.45",
+            "target": "chrono"
+          },
+          {
+            "id": "half 2.7.1",
+            "target": "half"
+          },
+          {
+            "id": "lexical-core 1.0.6",
+            "target": "lexical_core"
+          },
+          {
+            "id": "num-traits 0.2.19",
+            "target": "num_traits"
+          },
+          {
+            "id": "ryu 1.0.23",
+            "target": "ryu"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "arrow_cast",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE.txt",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "arrow-cast",
+      "package_url": "https://github.com/apache/arrow-rs",
+      "repository": {
+        "Http": {
+          "sha256": "baa83a0752814a1922d5ee75032524ca9bbfb7f60ee35a67ed4ab8b275260aaf",
+          "url": "https://static.crates.io/crates/arrow-cast/60.1.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "arrow_cast",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "60.1.0"
+    },
     "arrow-cmp 60.1.0": {
       "common_attrs": {
         "deps": [
@@ -724,6 +806,60 @@
       ],
       "version": "60.1.0"
     },
+    "arrow-ord 60.1.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "arrow-array 60.1.0",
+            "target": "arrow_array"
+          },
+          {
+            "id": "arrow-buffer 60.1.0",
+            "target": "arrow_buffer"
+          },
+          {
+            "id": "arrow-cmp 60.1.0",
+            "target": "arrow_cmp"
+          },
+          {
+            "id": "arrow-data 60.1.0",
+            "target": "arrow_data"
+          },
+          {
+            "id": "arrow-schema 60.1.0",
+            "target": "arrow_schema"
+          },
+          {
+            "id": "arrow-select 60.1.0",
+            "target": "arrow_select"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "arrow_ord",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE.txt",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "arrow-ord",
+      "package_url": "https://github.com/apache/arrow-rs",
+      "repository": {
+        "Http": {
+          "sha256": "4c58f2ae6dd1480fc413f7320a547e39dcc499c23d4f36ca19572b685811e6e4",
+          "url": "https://static.crates.io/crates/arrow-ord/60.1.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "arrow_ord",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "60.1.0"
+    },
     "arrow-schema 60.1.0": {
       "common_attrs": {
         "edition": "2024"
@@ -852,6 +988,44 @@
         }
       ],
       "version": "0.1.92"
+    },
+    "atoi 3.1.1": {
+      "common_attrs": {
+        "crate_features": [
+          "default",
+          "std"
+        ],
+        "deps": [
+          {
+            "id": "num-traits 0.2.19",
+            "target": "num_traits"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "atoi",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "atoi",
+      "package_url": "https://github.com/pacman82/atoi-rs",
+      "repository": {
+        "Http": {
+          "sha256": "d12c37257553c19e9aee6cba77814fdc9e07844abfc8b3a2c377cd920ee5a993",
+          "url": "https://static.crates.io/crates/atoi/3.1.1/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "atoi",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "3.1.1"
     },
     "autocfg 1.5.1": {
       "common_attrs": {
@@ -1056,6 +1230,8 @@
       "common_attrs": {
         "crate_features": [
           "alloc",
+          "default",
+          "simd-unsafe",
           "std"
         ],
         "edition": "2021"
@@ -2734,6 +2910,10 @@
           {
             "id": "arrow-buffer 60.1.0",
             "target": "arrow_buffer"
+          },
+          {
+            "id": "arrow-cast 60.1.0",
+            "target": "arrow_cast"
           },
           {
             "id": "arrow-ipc 60.1.0",
@@ -4978,6 +5158,250 @@
       ],
       "version": "0.1.0"
     },
+    "lexical-core 1.0.6": {
+      "common_attrs": {
+        "crate_features": [
+          "lexical-parse-float",
+          "lexical-parse-integer",
+          "lexical-write-float",
+          "lexical-write-integer",
+          "parse-floats",
+          "parse-integers",
+          "write-floats",
+          "write-integers"
+        ],
+        "deps": [
+          {
+            "id": "lexical-parse-float 1.0.6",
+            "target": "lexical_parse_float"
+          },
+          {
+            "id": "lexical-parse-integer 1.0.6",
+            "target": "lexical_parse_integer"
+          },
+          {
+            "id": "lexical-util 1.0.7",
+            "target": "lexical_util"
+          },
+          {
+            "id": "lexical-write-float 1.0.6",
+            "target": "lexical_write_float"
+          },
+          {
+            "id": "lexical-write-integer 1.0.6",
+            "target": "lexical_write_integer"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "lexical_core",
+      "license": "MIT/Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "lexical-core",
+      "package_url": "https://github.com/Alexhuszagh/rust-lexical",
+      "repository": {
+        "Http": {
+          "sha256": "7d8d125a277f807e55a77304455eb7b1cb52f2b18c143b60e766c120bd64a594",
+          "url": "https://static.crates.io/crates/lexical-core/1.0.6/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "lexical_core",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.6"
+    },
+    "lexical-parse-float 1.0.6": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "lexical-parse-integer 1.0.6",
+            "target": "lexical_parse_integer"
+          },
+          {
+            "id": "lexical-util 1.0.7",
+            "target": "lexical_util"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "lexical_parse_float",
+      "license": "MIT/Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "lexical-parse-float",
+      "package_url": "https://github.com/Alexhuszagh/rust-lexical",
+      "repository": {
+        "Http": {
+          "sha256": "52a9f232fbd6f550bc0137dcb5f99ab674071ac2d690ac69704593cb4abbea56",
+          "url": "https://static.crates.io/crates/lexical-parse-float/1.0.6/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "lexical_parse_float",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.6"
+    },
+    "lexical-parse-integer 1.0.6": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "lexical-util 1.0.7",
+            "target": "lexical_util"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "lexical_parse_integer",
+      "license": "MIT/Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "lexical-parse-integer",
+      "package_url": "https://github.com/Alexhuszagh/rust-lexical",
+      "repository": {
+        "Http": {
+          "sha256": "9a7a039f8fb9c19c996cd7b2fcce303c1b2874fe1aca544edc85c4a5f8489b34",
+          "url": "https://static.crates.io/crates/lexical-parse-integer/1.0.6/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "lexical_parse_integer",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.6"
+    },
+    "lexical-util 1.0.7": {
+      "common_attrs": {
+        "crate_features": [
+          "parse-floats",
+          "parse-integers",
+          "write-floats",
+          "write-integers"
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "lexical_util",
+      "license": "MIT/Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "lexical-util",
+      "package_url": "https://github.com/Alexhuszagh/rust-lexical",
+      "repository": {
+        "Http": {
+          "sha256": "2604dd126bb14f13fb5d1bd6a66155079cb9fa655b37f875b3a742c705dbed17",
+          "url": "https://static.crates.io/crates/lexical-util/1.0.7/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "lexical_util",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.7"
+    },
+    "lexical-write-float 1.0.6": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "lexical-util 1.0.7",
+            "target": "lexical_util"
+          },
+          {
+            "id": "lexical-write-integer 1.0.6",
+            "target": "lexical_write_integer"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "lexical_write_float",
+      "license": "MIT/Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "lexical-write-float",
+      "package_url": "https://github.com/Alexhuszagh/rust-lexical",
+      "repository": {
+        "Http": {
+          "sha256": "50c438c87c013188d415fbabbb1dceb44249ab81664efbd31b14ae55dabb6361",
+          "url": "https://static.crates.io/crates/lexical-write-float/1.0.6/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "lexical_write_float",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.6"
+    },
+    "lexical-write-integer 1.0.6": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "lexical-util 1.0.7",
+            "target": "lexical_util"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "lexical_write_integer",
+      "license": "MIT/Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "lexical-write-integer",
+      "package_url": "https://github.com/Alexhuszagh/rust-lexical",
+      "repository": {
+        "Http": {
+          "sha256": "409851a618475d2d5796377cad353802345cba92c867d9fbcde9cf4eac4e14df",
+          "url": "https://static.crates.io/crates/lexical-write-integer/1.0.6/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "lexical_write_integer",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.6"
+    },
     "libc 0.2.191": {
       "build_script_attrs": {},
       "common_attrs": {
@@ -6771,6 +7195,35 @@
           "BuildScript": {
             "crate_name": "build_script_build",
             "crate_root": "build/build.rs"
+          }
+        }
+      ],
+      "version": "1.0.23"
+    },
+    "ryu 1.0.23": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "ryu",
+      "license": "Apache-2.0 OR BSL-1.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "BSL-1.0"
+      ],
+      "name": "ryu",
+      "package_url": "https://github.com/dtolnay/ryu",
+      "repository": {
+        "Http": {
+          "sha256": "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f",
+          "url": "https://static.crates.io/crates/ryu/1.0.23/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "ryu",
+            "crate_root": "src/lib.rs"
           }
         }
       ],
@@ -11803,6 +12256,7 @@
   "direct_deps": [
     "arrow-array 60.1.0",
     "arrow-buffer 60.1.0",
+    "arrow-cast 60.1.0",
     "arrow-ipc 60.1.0",
     "arrow-schema 60.1.0",
     "flatbuffers 25.12.19",

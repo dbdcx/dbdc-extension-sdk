@@ -2,6 +2,7 @@
 // initializes the heap and reserves threads; an attached instance attaches to one. The host worker then calls its
 // exports, one call at a time.
 
+import { errorText } from './errors';
 import { preview1 } from './preview1';
 import type { FromInstance, ToInstance, WorkerScope } from './protocol';
 
@@ -91,6 +92,6 @@ async function handle(message: ToInstance): Promise<void> {
 scope.onmessage = ({ data }) => {
     handle(data).catch(error => {
         const id = 'id' in data ? data.id : -1;
-        scope.postMessage({ type: 'failed', id, error: String(error?.stack ?? error) });
+        scope.postMessage({ type: 'failed', id, error: errorText(error) });
     });
 };

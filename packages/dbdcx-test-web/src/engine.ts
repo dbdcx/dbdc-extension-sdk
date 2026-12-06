@@ -196,12 +196,29 @@ export class Engine {
     }
 
     /// Sends a request of the extension through the request gate; mock pages come from the static pages of the site.
-    async fetch(method: string, url: string): Promise<{ status: number; body: Uint8Array }> {
+    /// Without credentials and redirects (worker contract, HTTP).
+    async fetch(
+        method: string,
+        url: string,
+        headers: [string, string][],
+        body: Uint8Array<ArrayBuffer>,
+    ): Promise<{ status: number; headers: [string, string][]; body: Uint8Array }> {
         await this.gate.pass();
         const page = /^http:\/\/mock\/pages\/(\d+)$/.exec(url);
         const target = page ? new URL(`pages/${page[1]}.txt`, this.base) : new URL(url);
-        const response = await fetch(target, { method });
-        return { status: response.status, body: new Uint8Array(await response.arrayBuffer()) };
+        const response = await fetch(target, {
+            method,
+            headers,
+            // Not even an empty body is allowed in a GET
+            body: body.length > 0 ? body : undefined,
+            credentials: 'omit',
+            redirect: 'error',
+        });
+        return {
+            status: response.status,
+            headers: [...response.headers],
+            body: new Uint8Array(await response.arrayBuffer()),
+        };
     }
 
     /// Runs the exit path of every reserved thread, joins it and terminates the workers.

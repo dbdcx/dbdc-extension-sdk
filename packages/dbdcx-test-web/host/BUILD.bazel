@@ -6,6 +6,9 @@ load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 # The TypeScript of ../src passes the instance workers in as an engine; this module drives them with its scheduler.
 DEPS = [
     "//packages/dbdcx-test-core:dbdcx_test_core",
+    "@crates//:arrow-array",
+    "@crates//:arrow-cast",
+    "@crates//:arrow-ipc",
     "@crates//:js-sys",
     "@crates//:wasm-bindgen",
     "@crates//:wasm-bindgen-futures",

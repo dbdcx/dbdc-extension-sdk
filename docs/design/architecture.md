@@ -226,7 +226,7 @@ C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines 
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
   instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake. Steps
   are messages to the instance workers and run in parallel; the extension's HTTP imports reach the host worker as
-  synchronous calls (a message and `Atomics.wait`); HTTP goes through `fetch` to static pages. The tests (`test/`,
+  synchronous calls (a message and `Atomics.wait`); HTTP goes through `fetch`, in the tests of the host to static pages. The tests (`test/`,
   Mocha with its HTML reporter) are a static Vite site with relative paths that Playwright opens in Chromium, Firefox
   and WebKit; `tsc` type checks the package. The same site can be published on GitHub
   Pages; Pages cannot send the cross-origin isolation headers that shared memory needs, so a published site needs a
