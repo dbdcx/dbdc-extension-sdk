@@ -14,6 +14,11 @@ export interface HostModule {
 type Pending = { resolve: (message: FromInstance) => void; reject: (error: Error) => void };
 type Request = ToInstance extends infer M ? (M extends { id: number } ? Omit<M, 'id'> : never) : never;
 
+/// The instance workers that are not terminated. While the host awaits an answer, the awaiting code is reachable only
+/// through the worker's own message handler. Firefox collects such a cycle together with the worker, and the answer
+/// never arrives; this set keeps the workers reachable.
+const liveWorkers = new Set<InstanceWorker>();
+
 class InstanceWorker {
     readonly worker = new Worker(new URL('./instance_worker.ts', import.meta.url), { type: 'module' });
     readonly channel = new SharedArrayBuffer(CHANNEL_BYTES);
@@ -24,6 +29,7 @@ class InstanceWorker {
     private lastId = 0;
 
     constructor(private readonly host: HostModule) {
+        liveWorkers.add(this);
         this.worker.onmessage = ({ data }: MessageEvent<FromInstance>) => this.receive(data);
         this.worker.onerror = event => this.fail(new Error(event.message));
     }
@@ -76,6 +82,11 @@ class InstanceWorker {
     async call(name: string, args: number[]): Promise<number> {
         const message = await this.request({ type: 'call', name, args });
         return message.type === 'done' ? message.value : 0;
+    }
+
+    terminate(): void {
+        this.worker.terminate();
+        liveWorkers.delete(this);
     }
 }
 
@@ -201,6 +212,6 @@ export class Engine {
             });
             if ((await owner.call('dbdcx_thread_join', [thread.handle])) !== 0) throw new Error('joining failed');
         }
-        for (const worker of this.workers) worker.worker.terminate();
+        for (const worker of this.workers) worker.terminate();
     }
 }

@@ -145,6 +145,8 @@ The browser test host maps the same model onto workers:
 - The extension's imports are synchronous, but the HTTP table is in the host worker: the instance worker posts the
   call and waits with `Atomics.wait` on a small shared channel until the host worker answers. Waiting is allowed in
   workers, never on the page's main thread.
+- The host worker keeps a reference to every instance worker until it terminates it. Firefox may collect a worker that
+  only its own pending calls refer to, and those calls then never complete.
 - Shared memory needs cross-origin isolation (COOP and COEP headers).
 - There is no preemption: the yield flag and short steps are all a browser host has. Browsers also throttle timers in
   workers (WebKit heavily), so nothing may depend on them.
