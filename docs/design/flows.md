@@ -3,12 +3,36 @@
 Representative data flows during execution, from the contracts ([worker](../contract/worker/v0.1.0.md),
 [functions](../contract/functions/v0.1.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
 
+## A Call Is Planned
+
+While the database plans the query, `describe-call` returns the output schema of the call. A function that infers its
+schema from the data waits on HTTP here. The plan data travels with the plan, as bytes, to `prepare-query`, possibly in
+another worker.
+
+```mermaid
+sequenceDiagram
+    participant P as Planner of the host
+    participant W as Worker
+    participant E as Execution of the host
+    P->>W: step(describe-call, input = Metadata)
+    opt the schema depends on the data, e.g. a file header
+        W-->>P: -2, record = {request, continuation}
+        Note over P: sends the request, keeps the metadata
+        P->>W: step(resume, continuation), on any instance
+    end
+    W-->>P: 0, Description {schema, inputs, metrics, plan_data}
+    P->>P: plan the query with the schema and the input modes
+    P->>E: plan, with plan_data
+    E->>W: step(prepare-query, input = Metadata + plan_data)
+    W-->>E: 0, query handle
+```
+
 ## A Call Site Starts
 
-The metadata travels once, to `prepare-query`; the guest copies what it keeps, the host frees the input when the
-operation ended. Handles and steps come back through the result record; the host tells each step and local what it knows
-in `StepSetup` and `LocalStepSetup`. Every prepare operation may wait on HTTP or yield before it returns its handle; the
-diagram shows it once, for the query state.
+The metadata travels once more, to `prepare-query`, now with the plan data; the guest copies what it keeps, the host
+frees the input when the operation ended. Handles and steps come back through the result record; the host tells each
+step and local what it knows in `StepSetup` and `LocalStepSetup`. Every prepare operation may wait on HTTP or yield
+before it returns its handle; the diagram shows it once, for the query state.
 
 ```mermaid
 sequenceDiagram
@@ -122,9 +146,9 @@ flowchart TD
 ## An Operation That Suspends
 
 Every suspension returns from the step: the instance is free, the operation's state is a future in the heap, and the
-continuation resumes on any instance. The diagram shows a morsel. The prepare operations, `begin-work` and `finish-step`
-have the same states without Output, and end with a handle or the next step instead of a report. The functions contract
-has the full sequence of a table function.
+continuation resumes on any instance. The diagram shows a morsel. `describe-call`, the prepare operations, `begin-work`
+and `finish-step` have the same states without Output, and end with a description, a handle or the next step instead of
+a report. The functions contract has the full sequence of a table function.
 
 ```mermaid
 stateDiagram-v2

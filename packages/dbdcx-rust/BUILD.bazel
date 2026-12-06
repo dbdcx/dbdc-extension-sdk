@@ -11,6 +11,7 @@ rust_library(
         "//spec:schemas",
         "@crates//:arrow-array",
         "@crates//:arrow-ipc",
+        "@crates//:arrow-schema",
         "@crates//:flatbuffers",
     ],
 )

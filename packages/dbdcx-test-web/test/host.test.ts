@@ -94,6 +94,21 @@ describe('the host module', () => {
         assertEqual(run.outputs, ['step 1', 'step 2', 'step 3'], 'the steps ran in chain order');
     });
 
+    it('infers the schema of a call over HTTP and hands plan data to the execution', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'infer_schema',
+            settings: {},
+            locals: 1,
+        });
+        assertEqual(run.columns, ['page 0'], 'the schema comes from the response');
+        assertEqual(run.outputs, ['planned page 0'], 'the execution got the plan data');
+        assertEqual(run.droppedRequests, 1, 'only planning sent a request');
+        assertEqual(run.liveRequests, 0, 'the extension dropped every request');
+    });
+
     it('waits on HTTP while preparing, beginning work and finishing', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension,

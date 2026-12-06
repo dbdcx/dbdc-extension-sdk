@@ -207,6 +207,13 @@ fn requests(summary: &Object) {
 
 fn summarize(run: &Run) -> Object {
     let summary = Object::new();
+    let columns: Array = run
+        .description
+        .columns
+        .iter()
+        .map(|c| JsValue::from(c.as_str()))
+        .collect();
+    set(&summary, "columns", columns);
     let outputs: Array = run
         .outputs
         .iter()

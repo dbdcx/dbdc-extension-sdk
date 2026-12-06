@@ -28,7 +28,7 @@ use crate::worker::registry::Registry;
 use crate::worker::task;
 
 // The operation numbers come from the schema (functions.fbs, Operation)
-pub const OP_DESCRIBE: u32 = fb_ops::Operation::Describe.0 as u32;
+pub const OP_DESCRIBE_CALL: u32 = fb_ops::Operation::DescribeCall.0 as u32;
 pub const OP_PREPARE_QUERY: u32 = fb_ops::Operation::PrepareQuery.0 as u32;
 pub const OP_BEGIN_WORK: u32 = fb_ops::Operation::BeginWork.0 as u32;
 pub const OP_PREPARE_STEP: u32 = fb_ops::Operation::PrepareStep.0 as u32;
@@ -54,9 +54,12 @@ pub trait Function: Sized + Send + Sync + 'static {
     /// The state of one local: one morsel at a time.
     type LocalStepState: Send + 'static;
 
-    /// Planning: the output schema, how each table input is consumed, and the metrics.
-    fn describe(metadata: &Metadata) -> Result<Description, Error>;
-    /// The query state. Load here what every step needs, e.g. a model over HTTP.
+    /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
+    /// `prepare_query`. May infer the schema over HTTP, e.g. from the header of a remote file.
+    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
+
+    /// The query state. Load here what every step needs, e.g. a model over HTTP. `Metadata::plan_data` holds what
+    /// `describe_call` left for the execution.
     fn prepare_query(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>>;
 
     /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_query`.
@@ -116,8 +119,8 @@ pub trait Function: Sized + Send + Sync + 'static {
     }
 }
 
-/// What every asynchronous operation can ask of the host: HTTP and yielding. The prepare operations, `begin_work` and
-/// `finish_step` get only this: they neither emit nor report.
+/// What every asynchronous operation can ask of the host: HTTP and yielding. `describe_call`, the prepare operations,
+/// `begin_work` and `finish_step` get only this: they neither emit nor report.
 #[derive(Debug, Default)]
 pub struct HostContext(());
 
@@ -200,7 +203,7 @@ type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
 pub struct Registration {
     name: &'static str,
     kind: Kind,
-    describe: fn(&Metadata) -> Result<Description, Error>,
+    describe_call: fn(Metadata) -> Operation<Description>,
     prepare: fn(Metadata) -> Operation<Arc<dyn Erased>>,
 }
 
@@ -209,10 +212,14 @@ impl Registration {
         Self {
             name,
             kind,
-            describe: F::describe,
+            describe_call: describe_call::<F>,
             prepare: prepare_query::<F>,
         }
     }
+}
+
+fn describe_call<F: Function>(metadata: Metadata) -> Operation<Description> {
+    Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
 }
 
 fn prepare_query<F: Function>(metadata: Metadata) -> Operation<Arc<dyn Erased>> {
@@ -503,10 +510,16 @@ fn run(
 
 pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, result: &mut WorkerResult) -> i32 {
     let outcome = match operation {
-        OP_DESCRIBE => Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
-            let description = (registration(&metadata)?.describe)(&metadata)?;
-            Terminal::payload(&description.encode())
-        }),
+        OP_DESCRIBE_CALL => {
+            let operation = Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
+                let registration = registration(&metadata)?;
+                Ok(async move {
+                    let description = (registration.describe_call)(metadata).await?;
+                    Terminal::payload(&description.encode())
+                })
+            });
+            return run(operation, result);
+        }
         OP_PREPARE_QUERY => {
             let operation = Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
                 let registration = registration(&metadata)?;

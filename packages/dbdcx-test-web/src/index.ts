@@ -4,6 +4,8 @@ import type { HostRequest, HostResponse } from './protocol';
 
 /// The summary of a run of a call site.
 export interface RunSummary {
+    /// The output columns that describe-call returned
+    columns: string[];
     outputs: string[];
     progress: number;
     metrics: Record<string, number>;

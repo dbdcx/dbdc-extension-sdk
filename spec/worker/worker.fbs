@@ -105,7 +105,7 @@ root_type Manifest;
 table SecretBinding {
     /// The secret type, without the extension prefix.
     type: string;
-    /// Nonzero id, valid for the call site.
+    /// Nonzero id, valid for the planning operation or the execution whose metadata holds it.
     binding: uint;
     /// Set when the user named a secret for the call; otherwise the host resolves one per request.
     explicit: bool;

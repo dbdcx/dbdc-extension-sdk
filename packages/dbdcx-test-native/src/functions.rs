@@ -2,9 +2,9 @@
 //! (`dbdcx_test_core::functions`).
 
 pub use dbdcx_test_core::functions::{
-    Kind, OP_BEGIN_WORK, OP_CONSUME, OP_DESCRIBE, OP_DESTROY_LOCAL_STEP_STATE, OP_DESTROY_QUERY, OP_DESTROY_STEP,
+    Kind, OP_BEGIN_WORK, OP_CONSUME, OP_DESCRIBE_CALL, OP_DESTROY_LOCAL_STEP_STATE, OP_DESTROY_QUERY, OP_DESTROY_STEP,
     OP_FINISH_LOCAL_STEP_STATE, OP_FINISH_STEP, OP_PREPARE_LOCAL_STEP_STATE, OP_PREPARE_QUERY, OP_PREPARE_STEP,
-    OP_WORK, Step, local_step_setup, parse_step, work_step_setup,
+    OP_WORK, Step, local_step_setup, parse_step, with_plan_data, work_step_setup,
 };
 use wasmtime::{Result, bail};
 

@@ -1,6 +1,8 @@
 //! Steps, step and local setups, descriptions and metadata, and their FlatBuffers (spec/functions/functions.fbs).
 
 use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch};
+use arrow_ipc::writer::StreamWriter;
+use arrow_schema::Schema;
 use dbdcx_schemas::functions as fb;
 use flatbuffers::FlatBufferBuilder;
 
@@ -189,7 +191,7 @@ pub enum InputMode {
     Pipelined,
 }
 
-/// The result of planning: the output schema, whether the operator breaks each input, and the metrics.
+/// The result of planning a call: the output schema, whether the operator breaks each input, the metrics and plan data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
     /// Schema-only Arrow IPC stream of the output.
@@ -197,9 +199,25 @@ pub struct Description {
     /// One mode per table input, in input order.
     pub inputs: Vec<InputMode>,
     pub metrics: Vec<MetricDescriptor>,
+    /// Bytes for `prepare_query` ([`Metadata::plan_data`]). They may be cached with the plan and used in other workers:
+    /// no handles, addresses, secret bindings or secret values.
+    pub plan_data: Option<Vec<u8>>,
 }
 
 impl Description {
+    /// A description with this output schema, without table inputs, metrics and plan data.
+    pub fn from_schema(schema: &Schema) -> Result<Self, Error> {
+        let invalid = |e| Error::new(format!("cannot encode the output schema: {e}"));
+        let mut stream = Vec::new();
+        StreamWriter::try_new(&mut stream, schema)
+            .and_then(|mut writer| writer.finish())
+            .map_err(invalid)?;
+        Ok(Self {
+            schema: stream,
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut builder = FlatBufferBuilder::new();
         let schema = builder.create_vector(&self.schema);
@@ -235,12 +253,14 @@ impl Description {
             })
             .collect();
         let metrics = builder.create_vector(&metrics);
+        let plan_data = self.plan_data.as_ref().map(|bytes| builder.create_vector(bytes));
         let description = fb::Description::create(
             &mut builder,
             &fb::DescriptionArgs {
                 schema: Some(schema),
                 inputs: Some(inputs),
                 metrics: Some(metrics),
+                plan_data,
             },
         );
         builder.finish(description, None);
@@ -280,6 +300,11 @@ impl Metadata {
             fb::FunctionKind::Table => Ok(Kind::Table),
             other => Err(Error::new(format!("unknown function kind {}", other.0))),
         }
+    }
+
+    /// In `prepare_query`: the plan data that `describe_call` returned for this call, if any.
+    pub fn plan_data(&self) -> Option<&[u8]> {
+        self.root().plan_data().map(|bytes| bytes.bytes())
     }
 
     /// The settings in effect for the call site: one row, one column per setting.

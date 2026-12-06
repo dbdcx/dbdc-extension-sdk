@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::functions::{self, OP_FINISH_LOCAL_STEP_STATE, OP_WORK, Step};
+use crate::functions::{self, Description, OP_FINISH_LOCAL_STEP_STATE, OP_WORK, Step};
 use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Result, Status, Transport};
 
 #[derive(Clone, Debug)]
@@ -28,6 +28,8 @@ pub struct Options {
 /// What happened while running a call site.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Run {
+    /// What `describe-call` returned
+    pub description: Description,
     pub outputs: Vec<Vec<u8>>,
     pub reports: Vec<Report>,
     pub steps: usize,
@@ -84,8 +86,9 @@ enum Event {
     Response(u32, HttpResponse),
 }
 
-/// Runs a call site without table input to completion: the chain of work steps from `begin-work`, each step with
-/// `locals` locals, then destroys the query. Input steps belong to hosts that feed table input.
+/// Plans a call site without table input and runs it to completion: `describe-call`, `prepare-query` with its plan
+/// data, the chain of work steps from `begin-work`, each step with `locals` locals, then destroys the query. Input
+/// steps belong to hosts that feed table input.
 pub async fn run_call_site(
     engine: &dyn Engine,
     http: &Mutex<HttpTable>,
@@ -98,9 +101,14 @@ pub async fn run_call_site(
         http,
         transport,
     };
-    let query = functions::prepare_query(host, metadata).await?;
+    let description = functions::describe_call(host, metadata).await?;
+    let metadata = functions::with_plan_data(metadata, description.plan_data.as_deref())?;
+    let query = functions::prepare_query(host, &metadata).await?;
     let mut next = functions::begin_work(host, query).await?;
-    let mut run = Run::default();
+    let mut run = Run {
+        description,
+        ..Run::default()
+    };
     while let Some(step) = next {
         next = run_work_step(host, query, &step, options, &mut run).await?;
     }

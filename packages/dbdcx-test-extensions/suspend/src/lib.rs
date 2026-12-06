@@ -9,6 +9,7 @@ use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
     Context, Description, Function, HostContext, LocalStepSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit,
@@ -18,8 +19,9 @@ use dbdcx::worker::http::Request;
 /// Metric of wait_for_yield_request: how often it yielded.
 const YIELDS: u32 = 1;
 
-fn describe() -> Result<Description, Error> {
-    Ok(Description::default())
+/// The description of the functions whose output is plain bytes for the tests, not Arrow.
+fn no_columns() -> Result<Description, Error> {
+    Description::from_schema(&Schema::empty())
 }
 
 fn setting(metadata: &Metadata, name: &str) -> Result<u64, Error> {
@@ -46,8 +48,8 @@ impl Function for FetchPages {
     type StepState = ();
     type LocalStepState = ();
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -102,8 +104,8 @@ impl Function for Rendezvous {
     /// Whether this local's morsel met the others
     type LocalStepState = bool;
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -151,8 +153,8 @@ impl Function for WaitForYieldRequest {
     type StepState = ();
     type LocalStepState = ();
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -195,8 +197,8 @@ impl Function for SpinUntilFlag {
     type StepState = ();
     type LocalStepState = ();
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -248,8 +250,8 @@ impl Function for Chain {
     type StepState = ChainStep;
     type LocalStepState = ();
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -318,8 +320,8 @@ impl Function for FetchInLifecycle {
     type StepState = FetchedStep;
     type LocalStepState = String;
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
@@ -380,6 +382,58 @@ impl Function for FetchInLifecycle {
     }
 }
 
+/// Infers its schema: `describe_call` fetches page 0, yields, names the output column after the page and leaves the
+/// page to the execution as plan data. The execution fetches nothing; its one morsel emits `planned <page>`.
+pub struct InferSchema {
+    page: String,
+    claimed: AtomicBool,
+}
+
+impl Function for InferSchema {
+    type StepState = ();
+    type LocalStepState = ();
+
+    async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
+        let page = fetch_page(cx, 0).await?;
+        cx.yield_now().await;
+        let schema = Schema::new(vec![Field::new(&page, DataType::Utf8, false)]);
+        Ok(Description {
+            plan_data: Some(page.into_bytes()),
+            ..Description::from_schema(&schema)?
+        })
+    }
+
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        let page = metadata
+            .plan_data()
+            .ok_or_else(|| Error::new("the plan data is missing"))?;
+        Ok(Self {
+            page: String::from_utf8(page.to_vec()).map_err(|_| Error::new("the plan data is not UTF-8"))?,
+            claimed: AtomicBool::new(false),
+        })
+    }
+
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "emit the plan data").emits()))
+    }
+
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
+            return Ok(Morsel::Done);
+        }
+        cx.emit(format!("planned {}", self.page).into_bytes()).await?;
+        Ok(Morsel::More)
+    }
+}
+
 /// A lock in the shared heap, held by lock_hold and taken by lock_touch.
 static LOCK: Mutex<u64> = Mutex::new(0);
 /// 1 while lock_hold holds LOCK; the host reads it at the address that lock_hold emits first.
@@ -395,8 +449,8 @@ impl Function for LockHold {
     type StepState = ();
     type LocalStepState = ();
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -445,8 +499,8 @@ impl Function for LockTouch {
     type StepState = ();
     type LocalStepState = ();
 
-    fn describe(_: &Metadata) -> Result<Description, Error> {
-        describe()
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
@@ -486,4 +540,5 @@ dbdcx::export! {
     table "lock_touch" => LockTouch,
     table "chain" => Chain,
     table "fetch_in_lifecycle" => FetchInLifecycle,
+    table "infer_schema" => InferSchema,
 }

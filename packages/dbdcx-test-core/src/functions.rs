@@ -4,6 +4,7 @@ use dbdcx_schemas::functions as fb_ops;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::functions as fb;
@@ -12,7 +13,7 @@ use flatbuffers::FlatBufferBuilder;
 use crate::{EngineExt, Error, Host, Result, Status};
 
 // The operation numbers come from the schema (functions.fbs, Operation)
-pub const OP_DESCRIBE: u32 = fb_ops::Operation::Describe.0 as u32;
+pub const OP_DESCRIBE_CALL: u32 = fb_ops::Operation::DescribeCall.0 as u32;
 pub const OP_PREPARE_QUERY: u32 = fb_ops::Operation::PrepareQuery.0 as u32;
 pub const OP_BEGIN_WORK: u32 = fb_ops::Operation::BeginWork.0 as u32;
 pub const OP_PREPARE_STEP: u32 = fb_ops::Operation::PrepareStep.0 as u32;
@@ -33,25 +34,43 @@ pub enum Kind {
 
 /// The metadata of a call site: the selector, the kind and integer settings.
 pub fn metadata(name: &str, kind: Kind, settings: &[(&str, i64)]) -> Result<Vec<u8>> {
-    let mut builder = FlatBufferBuilder::new();
-    let settings = one_row(settings)?;
-    let settings = builder.create_vector(&settings);
-    let name = builder.create_string(name);
     let kind = match kind {
         Kind::Scalar => fb::FunctionKind::Scalar,
         Kind::Table => fb::FunctionKind::Table,
     };
+    Ok(encode_metadata(name, kind, &one_row(settings)?, None))
+}
+
+/// The metadata for `prepare-query`: that of `describe-call` with the plan data of its description.
+pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u8>> {
+    let metadata = fb::root_as_metadata(metadata).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
+    let settings = metadata.settings().map(|s| s.bytes()).unwrap_or_default();
+    Ok(encode_metadata(
+        metadata.name().unwrap_or_default(),
+        metadata.kind(),
+        settings,
+        plan_data,
+    ))
+}
+
+/// The fields of `Metadata` that the test hosts use.
+fn encode_metadata(name: &str, kind: fb::FunctionKind, settings: &[u8], plan_data: Option<&[u8]>) -> Vec<u8> {
+    let mut builder = FlatBufferBuilder::new();
+    let settings = builder.create_vector(settings);
+    let name = builder.create_string(name);
+    let plan_data = plan_data.map(|bytes| builder.create_vector(bytes));
     let metadata = fb::Metadata::create(
         &mut builder,
         &fb::MetadataArgs {
             name: Some(name),
             kind,
             settings: Some(settings),
+            plan_data,
             ..Default::default()
         },
     );
     builder.finish(metadata, None);
-    Ok(builder.finished_data().to_vec())
+    builder.finished_data().to_vec()
 }
 
 /// An Arrow IPC stream with one non-null BigInt column per value and one row.
@@ -74,6 +93,25 @@ pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
     writer.finish().map_err(Error::other)?;
     drop(writer);
     Ok(stream)
+}
+
+/// What the test hosts use of the `Description` that `describe-call` returns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Description {
+    /// The names of the output columns
+    pub columns: Vec<String>,
+    pub plan_data: Option<Vec<u8>>,
+}
+
+pub fn parse_description(bytes: &[u8]) -> Result<Description> {
+    let description =
+        flatbuffers::root::<fb::Description>(bytes).map_err(|e| Error::new(format!("invalid description: {e}")))?;
+    let schema = description.schema().map(|s| s.bytes()).unwrap_or_default();
+    let reader = StreamReader::try_new(schema, None).map_err(|e| Error::new(format!("invalid output schema: {e}")))?;
+    Ok(Description {
+        columns: reader.schema().fields().iter().map(|f| f.name().clone()).collect(),
+        plan_data: description.plan_data().map(|bytes| bytes.bytes().to_vec()),
+    })
 }
 
 /// A work step returned by `begin-work` or `finish-step`.
@@ -170,6 +208,11 @@ fn expect_done(status: Status, what: &str) -> Result<()> {
         Status::Done { .. } => Ok(()),
         other => Err(Error::new(format!("{what}: {other:?}"))),
     }
+}
+
+pub async fn describe_call(host: Host<'_>, metadata: &[u8]) -> Result<Description> {
+    let (_, payload, _) = host.complete(OP_DESCRIBE_CALL, 0, metadata).await?.done()?;
+    parse_description(&payload)
 }
 
 pub async fn prepare_query(host: Host<'_>, metadata: &[u8]) -> Result<u32> {

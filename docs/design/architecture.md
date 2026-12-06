@@ -60,10 +60,10 @@ suspended call hold a parked call of its own. `dbdcx pack` embeds the manifest, 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
 side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it decodes steps, keeps the HTTP
 table and schedules morsels as one coroutine, on any `Engine` and HTTP `Transport`. Between the morsels,
-`Host::complete` runs a prepare operation, `begin-work` or `finish-step` to its end, through HTTP waits and yields.
-Engine calls are asynchronous: the coroutine keeps every idle instance busy, so steps on different instances run in
-parallel. It runs natively on wasmtime, each instance called on a blocking thread, and, compiled to wasm32, in browsers,
-each instance in a Web Worker. Both test hosts run the same extension module output (`dbdcx-test-extensions`).
+`Host::complete` runs `describe-call`, a prepare operation, `begin-work` or `finish-step` to its end, through HTTP waits
+and yields. Engine calls are asynchronous: the coroutine keeps every idle instance busy, so steps on different instances
+run in parallel. It runs natively on wasmtime, each instance called on a blocking thread, and, compiled to wasm32, in
+browsers, each instance in a Web Worker. Both test hosts run the same extension module output (`dbdcx-test-extensions`).
 
 The wasmtime test host runs Wasmtime synchronously: a step is a short call on one of its threads, every suspension
 (`-1`, `-2`, `-3`) returns from it, and suspended operations live in the shared heap. Native I/O (HTTP) runs on an async
@@ -108,7 +108,9 @@ impl Function for Integers {
     type StepState = ();
     type LocalStepState = ();
 
-    fn describe(meta: &Metadata) -> Result<Description> { Description::from_result_columns(meta) }
+    async fn describe_call(meta: &Metadata, _: &HostContext) -> Result<Description> {
+        Description::from_result_columns(meta)
+    }
     async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
     async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>> {
         Ok(Some(Step::new(1, "integers").emits().unit(Unit::Rows).estimate(self.stop as u64)))
@@ -131,8 +133,10 @@ impl Function for Integers {
 dbdcx::export! { table "integers" => Integers }
 ```
 
-The prepare hooks, `begin_work` and `finish_step` are asynchronous too. They get a `HostContext` (HTTP and yielding)
-instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not compile.
+`describe_call`, the prepare hooks, `begin_work` and `finish_step` are asynchronous too. They get a `HostContext` (HTTP
+and yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does
+not compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which
+`prepare_query` reads with `Metadata::plan_data`.
 
 C++ follows the same shape with `dbdcx::functions::Task<Result<T>>` coroutines and `DBDCX_TABLE("integers", Integers)`.
 Scalar functions implement only `consume` on one batch and return one column; the SDK supplies the step.

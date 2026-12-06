@@ -9,7 +9,7 @@ pub const OP_RESUME: u32 = worker::WorkerOperation::Resume.0 as u32;
 /// Cancel a suspended operation.
 pub const OP_CANCEL: u32 = worker::WorkerOperation::Cancel.0 as u32;
 /// The capability number of functions: the high byte of its operations.
-pub const CAPABILITY_FUNCTIONS: u32 = functions::Operation::Describe.0 as u32 >> 8;
+pub const CAPABILITY_FUNCTIONS: u32 = functions::Operation::DescribeCall.0 as u32 >> 8;
 
 pub const STATUS_OK: i32 = worker::StepStatus::Ok.0;
 pub const STATUS_ERROR: i32 = worker::StepStatus::Error.0;

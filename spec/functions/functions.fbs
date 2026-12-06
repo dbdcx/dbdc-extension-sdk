@@ -15,7 +15,7 @@ namespace dbdcx.functions;
 
 enum Operation : ushort {
     /// 0x0100
-    Describe = 256,
+    DescribeCall = 256,
     PrepareQuery,
     BeginWork,
     PrepareStep,
@@ -129,6 +129,8 @@ table Metadata {
     settings: [ubyte];
     /// The secret types the call site may use.
     secrets: [dbdcx.worker.SecretBinding];
+    /// PrepareQuery only: `Description.plan_data` of the call, unchanged. Absent if it had none.
+    plan_data: [ubyte];
 }
 
 root_type Metadata;
@@ -161,12 +163,16 @@ enum InputMode : ubyte {
     Pipelined,
 }
 
+/// The result of DescribeCall: what the host needs to plan one call of a function.
 table Description {
     /// Schema-only Arrow IPC stream of the output.
     schema: [ubyte];
     /// One mode per table input, in input order.
     inputs: [InputMode];
     metrics: [MetricDescriptor];
+    /// Bytes that only the extension interprets; the host passes them to PrepareQuery. They may be cached with the plan
+    /// and used in other workers: no handles, addresses, secret bindings or secret values.
+    plan_data: [ubyte];
 }
 
 enum ProgressUnit : ubyte {

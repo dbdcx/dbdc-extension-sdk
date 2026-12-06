@@ -1,12 +1,14 @@
-//! Cancellation (worker contract, Status): canceling at -1, -2 and -3 releases the suspended morsel with its output
-//! and requests, and gives its local back. Canceling a suspended prepare operation leaves nothing to destroy.
+//! Cancellation (worker contract, Status): canceling at -1, -2 and -3 releases the suspended morsel with its output and
+//! requests, and gives its local back. Canceling a suspended `describe-call` or prepare operation leaves nothing to
+//! destroy.
 
 mod common;
 
 use dbdcx_test_core::HttpResponse;
 use dbdcx_test_native::functions::{
-    Kind, OP_BEGIN_WORK, OP_DESTROY_QUERY, OP_DESTROY_STEP, OP_FINISH_STEP, OP_PREPARE_LOCAL_STEP_STATE,
-    OP_PREPARE_QUERY, OP_PREPARE_STEP, OP_WORK, local_step_setup, metadata, parse_step, work_step_setup,
+    Kind, OP_BEGIN_WORK, OP_DESCRIBE_CALL, OP_DESTROY_QUERY, OP_DESTROY_STEP, OP_FINISH_STEP,
+    OP_PREPARE_LOCAL_STEP_STATE, OP_PREPARE_QUERY, OP_PREPARE_STEP, OP_WORK, local_step_setup, metadata, parse_step,
+    work_step_setup,
 };
 use dbdcx_test_native::{Instance, Status, Worker, WorkerOptions};
 
@@ -57,7 +59,7 @@ fn cancellation_releases_every_kind_of_suspension() {
     owner.destroy_call_site(site).unwrap();
 }
 
-/// Starts an operation of fetch_in_lifecycle, which waits on HTTP, and cancels it. While it waits, `parent` (a destroy
+/// Starts an operation that waits on HTTP and cancels it. While it waits, `parent` (a destroy
 /// operation and its handle) must be refused.
 fn cancel_while_waiting(
     worker: &Worker,
@@ -108,6 +110,9 @@ fn complete(worker: &Worker, owner: &mut Instance, (operation, handle, input): (
 fn cancellation_releases_suspended_operations_around_the_morsels() {
     let worker = suspend_worker(WorkerOptions::default());
     let mut owner = worker.owner().unwrap();
+
+    let infer = metadata("infer_schema", Kind::Table, &[]);
+    cancel_while_waiting(&worker, &mut owner, (OP_DESCRIBE_CALL, 0, infer.as_slice()), None);
 
     let metadata = metadata("fetch_in_lifecycle", Kind::Table, &[]);
     let prepare_query = (OP_PREPARE_QUERY, 0, metadata.as_slice());

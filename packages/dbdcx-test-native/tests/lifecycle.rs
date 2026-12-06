@@ -1,9 +1,10 @@
-//! The lifecycle of a call site (functions contract, Lifecycle): chains of work steps that each step names,
-//! operations around the morsels that wait on HTTP, and state at three levels that is destroyed children first.
+//! Planning and the lifecycle of a call site (functions contract, Planning, Lifecycle): inferred schemas, chains of
+//! work steps that each step names, operations around the morsels that wait on HTTP, and state at three levels that is
+//! destroyed children first.
 
 mod common;
 
-use dbdcx_test_native::functions::{Kind, metadata};
+use dbdcx_test_native::functions::{Kind, OP_WORK, metadata, with_plan_data};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Status, WorkerOptions};
 
@@ -59,6 +60,41 @@ fn prepare_begin_and_finish_wait_on_http() {
     );
     assert_eq!(worker.http().lock().unwrap().live(), 0, "every request was dropped");
     pool.release().unwrap();
+}
+
+#[test]
+fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
+    let infer = metadata("infer_schema", Kind::Table, &[]);
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    let run = run(&worker, &pool, &GatedPages::new(0), &infer, 1);
+    assert_eq!(
+        run.description.columns,
+        ["page 0"],
+        "the schema comes from the response"
+    );
+    assert_eq!(run.outputs, [b"planned page 0"], "the execution got the plan data");
+    {
+        let table = worker.http().lock().unwrap();
+        assert_eq!(
+            (table.live(), table.dropped()),
+            (0, 1),
+            "only planning sent a request, and dropped it"
+        );
+    }
+    pool.release().unwrap();
+
+    // Plan data are bytes: a worker that never planned the call executes the plan
+    let other = suspend_worker(WorkerOptions::default());
+    let mut owner = other.owner().unwrap();
+    let planned = with_plan_data(&infer, run.description.plan_data.as_deref()).unwrap();
+    let site = owner.call_site(&planned).unwrap();
+    let Status::Output { continuation, output } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
+        panic!("expected output");
+    };
+    assert_eq!(output, b"planned page 0");
+    assert!(matches!(owner.resume(continuation).unwrap(), Status::Done { .. }));
+    owner.destroy_call_site(site).unwrap();
 }
 
 #[test]
