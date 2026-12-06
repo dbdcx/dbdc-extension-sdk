@@ -3,12 +3,12 @@
 Representative data flows during execution, from the contracts ([worker](../contract/worker/v0.1.0.md),
 [functions](../contract/functions/v0.1.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
 
-
 ## A Call Site Starts
 
-The metadata travels once, to `prepare-query`; the guest copies what it keeps, the host frees the input when the step
-returns. Handles and steps come back through the result record; the host tells each step and local what it knows in
-`StepSetup` and `LocalStepSetup`.
+The metadata travels once, to `prepare-query`; the guest copies what it keeps, the host frees the input when the
+operation ended. Handles and steps come back through the result record; the host tells each step and local what it knows
+in `StepSetup` and `LocalStepSetup`. Every prepare operation may wait on HTTP or yield before it returns its handle; the
+diagram shows it once, for the query state.
 
 ```mermaid
 sequenceDiagram
@@ -19,6 +19,11 @@ sequenceDiagram
     H->>M: write Metadata (name, kind, arguments) and Arrow parts (scalar arguments, settings, schemas)
     H->>W: step(prepare-query, input = metadata)
     W->>M: parse Metadata, decode Arrow settings and constants
+    opt the function loads something, e.g. a model
+        W-->>H: -2, record = {request, continuation}
+        Note over H: sends the request, keeps the metadata
+        H->>W: step(resume, continuation), on any instance
+    end
     W->>M: query state, registered under a handle
     W-->>H: 0, record.value = query handle
     H->>W: dbdcx_worker_free(metadata)
@@ -85,8 +90,9 @@ sequenceDiagram
 ## A Call Site: Steps And Morsels
 
 A function is an operator made of steps, each parallel inside. The host runs the input steps of its plan; each step's
-`finish-step` names at most one next work step; `first-work-step` begins the final chain once every input is
-done. `finish-*` runs on the success path, `destroy-*` always.
+`finish-step` names at most one next work step; `first-work-step` begins the final chain once every input is done.
+`finish-*` runs on the success path, `destroy-*` always. Everything in the diagram may suspend, except `first-work-step`
+and `destroy-*`.
 
 ```mermaid
 flowchart TD
@@ -113,10 +119,12 @@ flowchart TD
     first -- none --> destroy
 ```
 
-## A Morsel That Suspends
+## An Operation That Suspends
 
-Every suspension returns from the step: the instance is free, the morsel's state is a future in the heap, and the
-continuation resumes on any instance. The functions contract has the full sequence of a table function.
+Every suspension returns from the step: the instance is free, the operation's state is a future in the heap, and the
+continuation resumes on any instance. The diagram shows a morsel. The prepare operations and `finish-step` have the same
+states without Output, and end with a handle or the next step instead of a report. The functions contract has the full
+sequence of a table function.
 
 ```mermaid
 stateDiagram-v2

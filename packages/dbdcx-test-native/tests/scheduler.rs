@@ -3,7 +3,7 @@
 
 mod common;
 
-use dbdcx_test_core::{EngineExt, HttpResponse, Status, functions};
+use dbdcx_test_core::{EngineExt, Host, HttpResponse, Status, functions};
 use dbdcx_test_native::WorkerOptions;
 use dbdcx_test_native::functions::{Kind, OP_WORK, metadata};
 use dbdcx_test_native::pool::Pool;
@@ -74,14 +74,20 @@ fn a_continuation_resumes_on_another_instance() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let pages = GatedPages::new(0);
+    let host = Host {
+        engine: &pool,
+        http: worker.http(),
+        transport: &pages,
+    };
     runtime.block_on(async {
         let metadata = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
-        let query = functions::prepare_query(&pool, 0, &metadata).await.unwrap();
+        let query = functions::prepare_query(host, &metadata).await.unwrap();
         let first = functions::first_work_step(&pool, 0, query)
             .await
             .unwrap()
             .expect("a work step");
-        let (step, locals) = functions::prepare_work_step(&pool, query, &first, 1).await.unwrap();
+        let (step, locals) = functions::prepare_work_step(host, query, &first, 1).await.unwrap();
         let local = locals[0];
 
         // Suspends on instance 0 ...

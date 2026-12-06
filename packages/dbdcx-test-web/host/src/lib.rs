@@ -11,9 +11,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{LazyLock, Mutex};
 
-use dbdcx_test_core::coroutine::{self, Options, Run, Transport};
+use dbdcx_test_core::coroutine::{self, Options, Run};
 use dbdcx_test_core::functions::{self, Kind, OP_WORK};
-use dbdcx_test_core::{Call, Engine, EngineExt, Error, Heap, HttpRequest, HttpResponse, HttpTable, Status};
+use dbdcx_test_core::{
+    Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, Status, Transport,
+};
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -239,18 +241,24 @@ fn to_js(error: Error) -> JsValue {
     JsError::new(&error.0).into()
 }
 
-/// Sets up a query, its first work step and one local of it, on instance 0.
+/// Prepares a query, its first work step and one local of it.
 async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<(u32, u32, u32)> {
-    let query = functions::prepare_query(engine, 0, metadata).await?;
+    let transport = FetchTransport(engine.js.clone());
+    let host = Host {
+        engine,
+        http: &HTTP,
+        transport: &transport,
+    };
+    let query = functions::prepare_query(host, metadata).await?;
     let first = functions::first_work_step(engine, 0, query)
         .await?
         .ok_or_else(|| Error::new("no work step"))?;
-    let (step, locals) = functions::prepare_work_step(engine, query, &first, 1).await?;
+    let (step, locals) = functions::prepare_work_step(host, query, &first, 1).await?;
     let local = locals.first().copied().ok_or_else(|| Error::new("no local"))?;
     Ok((query, step, local))
 }
 
-/// Destroys what `call_site` set up, children first.
+/// Destroys what `call_site` prepared, children first.
 async fn destroy_call_site(engine: &WebEngine, query: u32, step: u32, local: u32) -> dbdcx_test_core::Result<()> {
     functions::destroy_local_step_state(engine, 0, local).await?;
     functions::destroy_step(engine, 0, step).await?;

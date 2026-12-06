@@ -17,12 +17,7 @@ use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
 use crate::functions::{self, OP_FINISH_LOCAL_STEP_STATE, OP_WORK, Step};
-use crate::{Engine, EngineExt, Error, HttpRequest, HttpResponse, HttpTable, Report, Result, Status};
-
-/// Sends HTTP requests: a mock natively, `fetch` in a browser.
-pub trait Transport {
-    fn send(&self, request: HttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse>>>;
-}
+use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Result, Status, Transport};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -98,11 +93,16 @@ pub async fn run_call_site(
     metadata: &[u8],
     options: &Options,
 ) -> Result<Run> {
-    let query = functions::prepare_query(engine, 0, metadata).await?;
+    let host = Host {
+        engine,
+        http,
+        transport,
+    };
+    let query = functions::prepare_query(host, metadata).await?;
     let mut next = functions::first_work_step(engine, 0, query).await?;
     let mut run = Run::default();
     while let Some(step) = next {
-        next = run_work_step(engine, http, transport, query, &step, options, &mut run).await?;
+        next = run_work_step(host, query, &step, options, &mut run).await?;
     }
     functions::destroy_query(engine, 0, query).await?;
     Ok(run)
@@ -125,17 +125,16 @@ async fn run_job(engine: &dyn Engine, instance: usize, job: Job) -> Finished {
 
 /// Runs one work step to its barrier and destroys it; returns the next step of the chain.
 async fn run_work_step(
-    engine: &dyn Engine,
-    http: &Mutex<HttpTable>,
-    transport: &dyn Transport,
+    host: Host<'_>,
     query: u32,
     step: &Step,
     options: &Options,
     run: &mut Run,
 ) -> Result<Option<Step>> {
-    let lock = || http.lock().map_err(|_| Error::new("the HTTP table is poisoned"));
+    let (engine, transport) = (host.engine, host.transport);
+    let lock = || host.requests();
     let locals = options.locals.max(1) as u32;
-    let (handle, locals) = functions::prepare_work_step(engine, query, step, locals).await?;
+    let (handle, locals) = functions::prepare_work_step(host, query, step, locals).await?;
     let mut ready: VecDeque<Job> = locals.into_iter().map(|local| Job::Work { local }).collect();
     let mut active = ready.len();
     let mut idle: VecDeque<usize> = (0..engine.instances()).collect();
@@ -238,7 +237,7 @@ async fn run_work_step(
             }
         }
     }
-    let next = functions::finish_step(engine, 0, handle).await?;
+    let next = functions::finish_step(host, handle).await?;
     functions::destroy_step(engine, 0, handle).await?;
     Ok(next)
 }

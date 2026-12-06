@@ -6,12 +6,12 @@
 //! timeout reports.
 
 use std::hint::spin_loop;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use dbdcx::Error;
 use dbdcx::functions::{
-    Context, Description, Function, LocalStepSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit,
+    Context, Description, Function, HostContext, LocalStepSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit,
 };
 use dbdcx::worker::http::Request;
 
@@ -50,7 +50,7 @@ impl Function for FetchPages {
         describe()
     }
 
-    fn prepare_query(metadata: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
         Ok(Self {
             next: AtomicU32::new(0),
@@ -67,11 +67,11 @@ impl Function for FetchPages {
         ))
     }
 
-    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
@@ -106,7 +106,7 @@ impl Function for Rendezvous {
         describe()
     }
 
-    fn prepare_query(metadata: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let parties = u32::try_from(setting(metadata, "parties")?).map_err(|_| Error::new("too many parties"))?;
         Ok(Self { parties })
     }
@@ -115,11 +115,16 @@ impl Function for Rendezvous {
         Ok(Some(Step::new(1, "rendezvous").emits()))
     }
 
-    fn prepare_step(&self, _: &StepSetup) -> Result<AtomicU32, Error> {
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<AtomicU32, Error> {
         Ok(AtomicU32::new(0))
     }
 
-    fn prepare_local_step_state(&self, _: &AtomicU32, _: &LocalStepSetup) -> Result<bool, Error> {
+    async fn prepare_local_step_state(
+        &self,
+        _: &AtomicU32,
+        _: &LocalStepSetup,
+        _: &HostContext,
+    ) -> Result<bool, Error> {
         Ok(false)
     }
 
@@ -150,7 +155,7 @@ impl Function for WaitForYieldRequest {
         describe()
     }
 
-    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
@@ -160,11 +165,11 @@ impl Function for WaitForYieldRequest {
         Ok(Some(Step::new(1, "wait for a yield request").emits()))
     }
 
-    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
@@ -194,7 +199,7 @@ impl Function for SpinUntilFlag {
         describe()
     }
 
-    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
@@ -204,11 +209,11 @@ impl Function for SpinUntilFlag {
         Ok(Some(Step::new(1, "spin until the flag").emits()))
     }
 
-    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
@@ -222,8 +227,9 @@ impl Function for SpinUntilFlag {
     }
 }
 
-/// A chain of `steps` work steps: `first_work_step` returns step 1, each `finish_step` the next. Every step has one morsel, which
-/// emits `step <id>`; the step state holds the id that the host passed to `prepare_step`. Setting: `steps`.
+/// A chain of `steps` work steps: `first_work_step` returns step 1, each `finish_step` the next. Every step has one
+/// morsel, which emits `step <id>`; the step state holds the id that the host passed to `prepare_step`. Setting:
+/// `steps`.
 pub struct Chain {
     steps: u32,
 }
@@ -246,7 +252,7 @@ impl Function for Chain {
         describe()
     }
 
-    fn prepare_query(metadata: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let steps = u32::try_from(setting(metadata, "steps")?).map_err(|_| Error::new("too many steps"))?;
         Ok(Self { steps })
     }
@@ -255,7 +261,7 @@ impl Function for Chain {
         Ok((self.steps > 0).then(|| chain_step(1)))
     }
 
-    fn prepare_step(&self, setup: &StepSetup) -> Result<ChainStep, Error> {
+    async fn prepare_step(&self, setup: &StepSetup, _: &HostContext) -> Result<ChainStep, Error> {
         match &setup.kind {
             StepKind::Work(step) => Ok(ChainStep {
                 id: step.id,
@@ -265,7 +271,7 @@ impl Function for Chain {
         }
     }
 
-    fn prepare_local_step_state(&self, _: &ChainStep, _: &LocalStepSetup) -> Result<(), Error> {
+    async fn prepare_local_step_state(&self, _: &ChainStep, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
@@ -277,8 +283,94 @@ impl Function for Chain {
         Ok(Morsel::More)
     }
 
-    fn finish_step(&self, step: &ChainStep) -> Result<Option<Step>, Error> {
+    async fn finish_step(&self, step: &ChainStep, _: &HostContext) -> Result<Option<Step>, Error> {
         Ok((step.id < self.steps).then(|| chain_step(step.id + 1)))
+    }
+}
+
+/// Fetches a page between morsels.
+async fn fetch_page(cx: &HostContext, page: u32) -> Result<String, Error> {
+    let response = cx.http(Request::get(format!("http://mock/pages/{page}"))).await?;
+    if response.status != 200 {
+        return Err(Error::new(format!("page {page}: HTTP {}", response.status)));
+    }
+    String::from_utf8(response.body).map_err(|_| Error::new(format!("page {page} is not UTF-8")))
+}
+
+/// Waits on HTTP in every prepare operation and in `finish_step`, which then also yields. Page 0 is the query state,
+/// pages 1 and 2 belong to the steps with these ids, page 3 to each local. Step 1 finishes with page 4. Each step has
+/// one morsel, which emits the pages it got from the query, its step, its local and the step before it.
+pub struct FetchInLifecycle {
+    page: String,
+    finished: OnceLock<String>,
+}
+
+/// The step state of fetch_in_lifecycle.
+pub struct FetchedStep {
+    id: u32,
+    page: String,
+    claimed: AtomicBool,
+}
+
+impl Function for FetchInLifecycle {
+    type StepState = FetchedStep;
+    type LocalStepState = String;
+
+    fn describe(_: &Metadata) -> Result<Description, Error> {
+        describe()
+    }
+
+    async fn prepare_query(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+        Ok(Self {
+            page: fetch_page(cx, 0).await?,
+            finished: OnceLock::new(),
+        })
+    }
+
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "first").emits()))
+    }
+
+    async fn prepare_step(&self, setup: &StepSetup, cx: &HostContext) -> Result<FetchedStep, Error> {
+        let StepKind::Work(step) = &setup.kind else {
+            return Err(Error::new("fetch_in_lifecycle consumes no input"));
+        };
+        Ok(FetchedStep {
+            id: step.id,
+            page: fetch_page(cx, step.id).await?,
+            claimed: AtomicBool::new(false),
+        })
+    }
+
+    async fn prepare_local_step_state(
+        &self,
+        _: &FetchedStep,
+        _: &LocalStepSetup,
+        cx: &HostContext,
+    ) -> Result<String, Error> {
+        fetch_page(cx, 3).await
+    }
+
+    async fn work(&self, step: &FetchedStep, local: &mut String, cx: &mut Context) -> Result<Morsel, Error> {
+        if step.claimed.swap(true, Ordering::Relaxed) {
+            return Ok(Morsel::Done);
+        }
+        let finished = self.finished.get().map_or("none", String::as_str);
+        let output = format!("{}, {}, {local}, {finished}", self.page, step.page);
+        cx.emit(output.into_bytes()).await?;
+        Ok(Morsel::More)
+    }
+
+    async fn finish_step(&self, step: &FetchedStep, cx: &HostContext) -> Result<Option<Step>, Error> {
+        if step.id != 1 {
+            return Ok(None);
+        }
+        let page = fetch_page(cx, 4).await?;
+        cx.yield_now().await;
+        self.finished
+            .set(page)
+            .map_err(|_| Error::new("step 1 finished twice"))?;
+        Ok(Some(Step::new(2, "second").emits()))
     }
 }
 
@@ -301,7 +393,7 @@ impl Function for LockHold {
         describe()
     }
 
-    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
@@ -311,11 +403,11 @@ impl Function for LockHold {
         Ok(Some(Step::new(1, "lock hold").emits()))
     }
 
-    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
@@ -351,7 +443,7 @@ impl Function for LockTouch {
         describe()
     }
 
-    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
@@ -361,11 +453,11 @@ impl Function for LockTouch {
         Ok(Some(Step::new(1, "lock touch").emits()))
     }
 
-    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
@@ -387,4 +479,5 @@ dbdcx::export! {
     table "lock_hold" => LockHold,
     table "lock_touch" => LockTouch,
     table "chain" => Chain,
+    table "fetch_in_lifecycle" => FetchInLifecycle,
 }

@@ -9,7 +9,7 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::functions as fb;
 use flatbuffers::FlatBufferBuilder;
 
-use crate::{EngineExt, Error, Result, Status};
+use crate::{EngineExt, Error, Host, Result, Status};
 
 // The operation numbers come from the schema (functions.fbs, Operation)
 pub const OP_DESCRIBE: u32 = fb_ops::Operation::Describe.0 as u32;
@@ -76,7 +76,7 @@ pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
     Ok(stream)
 }
 
-/// A work step returned by `first_work_step` or `finish-step`.
+/// A work step returned by `first-work-step` or `finish-step`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: u32,
@@ -172,11 +172,8 @@ fn expect_done(status: Status, what: &str) -> Result<()> {
     }
 }
 
-pub async fn prepare_query(engine: &(impl EngineExt + ?Sized), instance: usize, metadata: &[u8]) -> Result<u32> {
-    expect_handle(
-        engine.step(instance, OP_PREPARE_QUERY, 0, metadata).await?,
-        "prepare-query",
-    )
+pub async fn prepare_query(host: Host<'_>, metadata: &[u8]) -> Result<u32> {
+    expect_handle(host.complete(OP_PREPARE_QUERY, 0, metadata).await?, "prepare-query")
 }
 
 pub async fn first_work_step(engine: &(impl EngineExt + ?Sized), instance: usize, query: u32) -> Result<Option<Step>> {
@@ -184,27 +181,13 @@ pub async fn first_work_step(engine: &(impl EngineExt + ?Sized), instance: usize
     parse_next_step(&payload)
 }
 
-pub async fn prepare_step(
-    engine: &(impl EngineExt + ?Sized),
-    instance: usize,
-    query: u32,
-    setup: &[u8],
-) -> Result<u32> {
-    expect_handle(
-        engine.step(instance, OP_PREPARE_STEP, query, setup).await?,
-        "prepare-step",
-    )
+pub async fn prepare_step(host: Host<'_>, query: u32, setup: &[u8]) -> Result<u32> {
+    expect_handle(host.complete(OP_PREPARE_STEP, query, setup).await?, "prepare-step")
 }
 
-pub async fn prepare_local_step_state(
-    engine: &(impl EngineExt + ?Sized),
-    instance: usize,
-    step: u32,
-    index: u32,
-) -> Result<u32> {
+pub async fn prepare_local_step_state(host: Host<'_>, step: u32, index: u32) -> Result<u32> {
     expect_handle(
-        engine
-            .step(instance, OP_PREPARE_LOCAL_STEP_STATE, step, &local_step_setup(index))
+        host.complete(OP_PREPARE_LOCAL_STEP_STATE, step, &local_step_setup(index))
             .await?,
         "prepare-local-step-state",
     )
@@ -217,8 +200,8 @@ pub async fn destroy_local_step_state(engine: &(impl EngineExt + ?Sized), instan
     )
 }
 
-pub async fn finish_step(engine: &(impl EngineExt + ?Sized), instance: usize, step: u32) -> Result<Option<Step>> {
-    let (_, payload, _) = engine.step(instance, OP_FINISH_STEP, step, &[]).await?.done()?;
+pub async fn finish_step(host: Host<'_>, step: u32) -> Result<Option<Step>> {
+    let (_, payload, _) = host.complete(OP_FINISH_STEP, step, &[]).await?.done()?;
     parse_next_step(&payload)
 }
 
@@ -233,17 +216,12 @@ pub async fn destroy_query(engine: &(impl EngineExt + ?Sized), instance: usize, 
     )
 }
 
-/// A work step started on instance 0 with `locals` locals: the step handle and the local handles.
-pub async fn prepare_work_step(
-    engine: &(impl EngineExt + ?Sized),
-    query: u32,
-    step: &Step,
-    locals: u32,
-) -> Result<(u32, Vec<u32>)> {
-    let handle = prepare_step(engine, 0, query, &work_step_setup(step, locals)).await?;
+/// A work step started with `locals` locals: the step handle and the local handles.
+pub async fn prepare_work_step(host: Host<'_>, query: u32, step: &Step, locals: u32) -> Result<(u32, Vec<u32>)> {
+    let handle = prepare_step(host, query, &work_step_setup(step, locals)).await?;
     let mut handles = Vec::new();
     for index in 0..locals {
-        handles.push(prepare_local_step_state(engine, 0, handle, index).await?);
+        handles.push(prepare_local_step_state(host, handle, index).await?);
     }
     Ok((handle, handles))
 }

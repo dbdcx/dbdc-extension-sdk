@@ -7,8 +7,8 @@ use wasmtime::{Result, ensure};
 use crate::{Instance, Status};
 
 impl Instance {
-    /// Copies an operation input into an allocation of the guest.
-    fn put_input(&mut self, input: &[u8]) -> Result<(u32, u32)> {
+    /// Copies an operation input into an allocation of the guest, which the caller frees when the operation ended.
+    pub fn put_input(&mut self, input: &[u8]) -> Result<(u32, u32)> {
         if input.is_empty() {
             return Ok((0, 0));
         }
@@ -26,8 +26,8 @@ impl Instance {
         Ok(())
     }
 
-    /// Runs one operation whose input is copied into the heap for the call. Operations with such inputs (metadata)
-    /// must not suspend: the input is freed when the step returns.
+    /// Runs one operation whose input is copied into the heap for the call. An operation with an input must not
+    /// suspend here, because the input is freed when the step returns; use `put_input` and `step_raw` for those.
     pub fn step(&mut self, operation: u32, handle: u32, input: &[u8]) -> Result<Status> {
         let (pointer, length) = self.put_input(input)?;
         let status = self.step_raw(operation, handle, pointer, length);

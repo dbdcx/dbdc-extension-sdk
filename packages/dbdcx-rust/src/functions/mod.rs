@@ -3,8 +3,9 @@
 //!
 //! Authors implement [`Function`] and register it with [`export!`](crate::export). State lives at three levels: the
 //! query (`Self`), a started step ([`Function::StepState`], shared by the step's locals) and a local
-//! ([`Function::LocalStepState`]). An operation on a local leases the local's state: the operation's task owns it while it
-//! runs or is suspended, and returns it when it completes or is canceled, so a local runs one morsel at a time.
+//! ([`Function::LocalStepState`]). An operation on a local leases the local's state: the operation's task owns it
+//! while it runs or is suspended, and returns it when it completes or is canceled, so a local runs one morsel at a
+//! time.
 //! Destroying a level is dropping its state.
 
 mod model;
@@ -12,6 +13,7 @@ mod model;
 use dbdcx_schemas::functions as fb_ops;
 use std::any::Any;
 use std::future::Future;
+use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -54,19 +56,23 @@ pub trait Function: Sized + Send + Sync + 'static {
 
     /// Planning: the output schema, how each table input is consumed, and the metrics.
     fn describe(metadata: &Metadata) -> Result<Description, Error>;
-    fn prepare_query(metadata: &Metadata) -> Result<Self, Error>;
+    /// The query state. Load here what every step needs, e.g. a model over HTTP.
+    fn prepare_query(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>>;
 
     /// The first work step once every input step and its tail are done, or none; `finish_step` names the next ones.
     fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(None)
     }
 
-    fn prepare_step(&self, setup: &StepSetup) -> Result<Self::StepState, Error>;
+    fn prepare_step(&self, setup: &StepSetup, cx: &HostContext)
+    -> impl Future<Output = Result<Self::StepState, Error>>;
+
     fn prepare_local_step_state(
         &self,
         step: &Self::StepState,
         setup: &LocalStepSetup,
-    ) -> Result<Self::LocalStepState, Error>;
+        cx: &HostContext,
+    ) -> impl Future<Output = Result<Self::LocalStepState, Error>>;
 
     /// One input morsel of an input step: an Arrow IPC stream.
     fn consume(
@@ -100,14 +106,41 @@ pub trait Function: Sized + Send + Sync + 'static {
     }
 
     /// The barrier of a step on the success path, after every local finished: the next work step, or none.
-    fn finish_step(&self, _step: &Self::StepState) -> Result<Option<Step>, Error> {
-        Ok(None)
+    fn finish_step(
+        &self,
+        _step: &Self::StepState,
+        _cx: &HostContext,
+    ) -> impl Future<Output = Result<Option<Step>, Error>> {
+        async { Ok(None) }
     }
 }
 
-/// What a morsel reports and how it reaches the host: output, HTTP, yielding.
+/// What every asynchronous operation can ask of the host: HTTP and yielding. The prepare operations and `finish_step`
+/// get only this: they neither emit nor report.
+#[derive(Debug, Default)]
+pub struct HostContext(());
+
+impl HostContext {
+    /// Whether the host wants this instance back; check it in long computations.
+    pub fn should_yield(&self) -> bool {
+        task::should_yield()
+    }
+
+    /// Hands the instance back to the host; the operation continues when the host resumes it.
+    pub async fn yield_now(&self) {
+        task::yield_now().await
+    }
+
+    /// Sends an HTTP request through the host.
+    pub async fn http(&self, request: Request) -> Result<Response, Error> {
+        http::send(request).await
+    }
+}
+
+/// What a morsel reports and how it reaches the host: output, and HTTP and yielding through [`HostContext`].
 #[derive(Debug, Default)]
 pub struct Context {
+    host: HostContext,
     progress: u64,
     estimated_total: Option<u64>,
     metrics: Vec<(u32, u64)>,
@@ -145,33 +178,29 @@ impl Context {
         self.status = Some(status.into());
     }
 
-    /// Whether the host wants this instance back; check it in long computations.
-    pub fn should_yield(&self) -> bool {
-        task::should_yield()
-    }
-
-    /// Hands the instance back to the host; the morsel continues when the host resumes it.
-    pub async fn yield_now(&self) {
-        task::yield_now().await
-    }
-
     /// Offers one output stream and waits until the host has taken it.
     pub async fn emit(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         task::offer(stream).await
     }
+}
 
-    /// Sends an HTTP request through the host.
-    pub async fn http(&self, request: Request) -> Result<Response, Error> {
-        http::send(request).await
+impl Deref for Context {
+    type Target = HostContext;
+
+    fn deref(&self) -> &HostContext {
+        &self.host
     }
 }
+
+/// An operation that may suspend. It owns what it uses, so its parents stay until it completes or is canceled.
+type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
 
 /// A function registered with [`export!`](crate::export).
 pub struct Registration {
     name: &'static str,
     kind: Kind,
     describe: fn(&Metadata) -> Result<Description, Error>,
-    setup: fn(&Metadata) -> Result<Arc<dyn Erased>, Error>,
+    prepare: fn(Metadata) -> Operation<Arc<dyn Erased>>,
 }
 
 impl Registration {
@@ -180,13 +209,16 @@ impl Registration {
             name,
             kind,
             describe: F::describe,
-            setup: prepare_query::<F>,
+            prepare: prepare_query::<F>,
         }
     }
 }
 
-fn prepare_query<F: Function>(metadata: &Metadata) -> Result<Arc<dyn Erased>, Error> {
-    Ok(Arc::new(Implementation(F::prepare_query(metadata)?)))
+fn prepare_query<F: Function>(metadata: Metadata) -> Operation<Arc<dyn Erased>> {
+    Box::pin(async move {
+        let query = F::prepare_query(&metadata, &HostContext::default()).await?;
+        Ok(Arc::new(Implementation(query)) as Arc<dyn Erased>)
+    })
 }
 
 /// Registers the functions of a worker: `dbdcx::export! { table "integers" => Integers, scalar "double" => Double }`.
@@ -248,15 +280,14 @@ type StepState = Arc<dyn Any + Send + Sync>;
 /// The query state of a call site, with its function's type erased.
 trait Erased: Send + Sync {
     fn first_work_step(&self) -> Result<Option<Step>, Error>;
-    fn prepare_step(&self, setup: &StepSetup) -> Result<StepState, Error>;
-    fn prepare_local_step_state(&self, step: &StepState, setup: &LocalStepSetup) -> Result<Box<dyn Any + Send>, Error>;
-    fn finish_step(&self, step: &StepState) -> Result<Option<Step>, Error>;
-    fn operate(
+    fn prepare_step(self: Arc<Self>, setup: StepSetup) -> Operation<StepState>;
+    fn prepare_local_step_state(
         self: Arc<Self>,
-        operation: LocalOperation,
         step: StepState,
-        lease: Lease,
-    ) -> Pin<Box<dyn Future<Output = Result<Terminal, Error>>>>;
+        setup: LocalStepSetup,
+    ) -> Operation<Box<dyn Any + Send>>;
+    fn finish_step(self: Arc<Self>, step: StepState) -> Operation<Option<Step>>;
+    fn operate(self: Arc<Self>, operation: LocalOperation, step: StepState, lease: Lease) -> Operation<Terminal>;
 }
 
 struct Implementation<F>(F);
@@ -271,24 +302,30 @@ impl<F: Function> Erased for Implementation<F> {
         self.0.first_work_step()
     }
 
-    fn prepare_step(&self, setup: &StepSetup) -> Result<StepState, Error> {
-        Ok(Arc::new(self.0.prepare_step(setup)?))
+    fn prepare_step(self: Arc<Self>, setup: StepSetup) -> Operation<StepState> {
+        Box::pin(async move {
+            let state = self.0.prepare_step(&setup, &HostContext::default()).await?;
+            Ok(Arc::new(state) as StepState)
+        })
     }
 
-    fn prepare_local_step_state(&self, step: &StepState, setup: &LocalStepSetup) -> Result<Box<dyn Any + Send>, Error> {
-        Ok(Box::new(self.0.prepare_local_step_state(step_of::<F>(step)?, setup)?))
-    }
-
-    fn finish_step(&self, step: &StepState) -> Result<Option<Step>, Error> {
-        self.0.finish_step(step_of::<F>(step)?)
-    }
-
-    fn operate(
+    fn prepare_local_step_state(
         self: Arc<Self>,
-        operation: LocalOperation,
         step: StepState,
-        mut lease: Lease,
-    ) -> Pin<Box<dyn Future<Output = Result<Terminal, Error>>>> {
+        setup: LocalStepSetup,
+    ) -> Operation<Box<dyn Any + Send>> {
+        Box::pin(async move {
+            let (step, cx) = (step_of::<F>(&step)?, HostContext::default());
+            let state = self.0.prepare_local_step_state(step, &setup, &cx).await?;
+            Ok(Box::new(state) as Box<dyn Any + Send>)
+        })
+    }
+
+    fn finish_step(self: Arc<Self>, step: StepState) -> Operation<Option<Step>> {
+        Box::pin(async move { self.0.finish_step(step_of::<F>(&step)?, &HostContext::default()).await })
+    }
+
+    fn operate(self: Arc<Self>, operation: LocalOperation, step: StepState, mut lease: Lease) -> Operation<Terminal> {
         Box::pin(async move {
             let mut cx = Context::default();
             let done = {
@@ -452,40 +489,64 @@ fn next_step(step: Option<Step>) -> Result<Terminal, Error> {
     }
 }
 
+/// Runs an operation that may suspend, unless its arguments were invalid.
+fn run(
+    operation: Result<impl Future<Output = Result<Terminal, Error>> + 'static, Error>,
+    result: &mut WorkerResult,
+) -> i32 {
+    match operation {
+        Ok(operation) => task::run(operation, result),
+        Err(error) => abi::complete(result, Err(error)),
+    }
+}
+
 pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, result: &mut WorkerResult) -> i32 {
     let outcome = match operation {
         OP_DESCRIBE => Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
             let description = (registration(&metadata)?.describe)(&metadata)?;
             Terminal::payload(&description.encode())
         }),
-        OP_PREPARE_QUERY => Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
-            let query = (registration(&metadata)?.setup)(&metadata)?;
-            Ok(Terminal::handle(QUERIES.insert(query)))
-        }),
+        OP_PREPARE_QUERY => {
+            let operation = Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
+                let registration = registration(&metadata)?;
+                Ok(async move {
+                    let query = (registration.prepare)(metadata).await?;
+                    Ok(Terminal::handle(QUERIES.insert(query)))
+                })
+            });
+            return run(operation, result);
+        }
         OP_FIRST_WORK_STEP => query(handle).and_then(|query| next_step(query.first_work_step()?)),
-        OP_PREPARE_STEP => query(handle).and_then(|query| {
-            let state = query.prepare_step(&StepSetup::decode(&input_bytes(input, length))?)?;
-            Ok(Terminal::handle(STEPS.insert(StepEntry { query, state })))
-        }),
-        OP_PREPARE_LOCAL_STEP_STATE => step(handle).and_then(|(query, step)| {
-            let state = query.prepare_local_step_state(&step, &LocalStepSetup::decode(&input_bytes(input, length))?)?;
-            let entry = LocalEntry {
-                query,
-                step,
-                idle: Some(LocalStepState::new(state)),
-            };
-            Ok(Terminal::handle(LOCALS.insert(entry)))
-        }),
+        OP_PREPARE_STEP => {
+            let operation = query(handle).and_then(|query| {
+                let setup = StepSetup::decode(&input_bytes(input, length))?;
+                Ok(async move {
+                    let state = query.clone().prepare_step(setup).await?;
+                    Ok(Terminal::handle(STEPS.insert(StepEntry { query, state })))
+                })
+            });
+            return run(operation, result);
+        }
+        OP_PREPARE_LOCAL_STEP_STATE => {
+            let operation = step(handle).and_then(|(query, step)| {
+                let setup = LocalStepSetup::decode(&input_bytes(input, length))?;
+                Ok(async move {
+                    let state = query.clone().prepare_local_step_state(step.clone(), setup).await?;
+                    let idle = Some(LocalStepState::new(state));
+                    Ok(Terminal::handle(LOCALS.insert(LocalEntry { query, step, idle })))
+                })
+            });
+            return run(operation, result);
+        }
         OP_CONSUME | OP_WORK | OP_FINISH_LOCAL_STEP_STATE => {
             let local_operation = match operation {
                 OP_CONSUME => LocalOperation::Consume,
                 OP_WORK => LocalOperation::Work,
                 _ => LocalOperation::FinishLocalStepState,
             };
-            return match lease(handle, local_operation, input, length) {
-                Ok((query, step, lease)) => task::run(query.operate(local_operation, step, lease), result),
-                Err(error) => abi::complete(result, Err(error)),
-            };
+            let operation = lease(handle, local_operation, input, length)
+                .map(|(query, step, lease)| query.operate(local_operation, step, lease));
+            return run(operation, result);
         }
         OP_DESTROY_LOCAL_STEP_STATE => match LOCALS.with(handle, |entry| entry.idle.is_some()) {
             Some(true) => {
@@ -497,15 +558,18 @@ pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, res
             ))),
             None => Err(Error::new(format!("unknown local {handle}"))),
         },
-        OP_FINISH_STEP => step(handle).and_then(|(query, step)| next_step(query.finish_step(&step)?)),
-        // A step state is shared with its locals, a query state with its steps and locals: children go first
+        OP_FINISH_STEP => {
+            let operation = step(handle).map(|(query, step)| async move { next_step(query.finish_step(step).await?) });
+            return run(operation, result);
+        }
+        // A step state is shared with its locals and operations, a query state also with its steps: children go first
         OP_DESTROY_STEP => match STEPS.with(handle, |entry| Arc::strong_count(&entry.state)) {
             Some(1) => {
                 STEPS.remove(handle);
                 Ok(Terminal::default())
             }
             Some(_) => Err(Error::new(format!(
-                "step {handle} still has locals; destroy them first"
+                "step {handle} still has locals or an operation in flight; destroy or cancel them first"
             ))),
             None => Err(Error::new(format!("unknown step {handle}"))),
         },
@@ -515,7 +579,7 @@ pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, res
                 Ok(Terminal::default())
             }
             Some(_) => Err(Error::new(format!(
-                "query {handle} still has steps; destroy them first"
+                "query {handle} still has steps or an operation in flight; destroy or cancel them first"
             ))),
             None => Err(Error::new(format!("unknown query {handle}"))),
         },

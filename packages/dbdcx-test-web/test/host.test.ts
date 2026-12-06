@@ -94,6 +94,20 @@ describe('the host module', () => {
         assertEqual(run.outputs, ['step 1', 'step 2', 'step 3'], 'the steps ran in chain order');
     });
 
+    it('waits on HTTP while preparing and finishing', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'fetch_in_lifecycle',
+            settings: {},
+            locals: 1,
+        });
+        const expected = ['page 0, page 1, page 3, none', 'page 0, page 2, page 3, page 4'];
+        assertEqual(run.outputs, expected, 'the morsels see what the prepare operations and finish-step fetched');
+        assertEqual(run.liveRequests, 0, 'the extension dropped every request');
+    });
+
     it('cancels a morsel that waits on HTTP from another instance', async () => {
         const result = await host.run('cancelHttpWait', { extension, base, instances: 2 });
         assertEqual(result, { liveRequests: 0, droppedRequests: 1 }, 'canceling dropped the request');

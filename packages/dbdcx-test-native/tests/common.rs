@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use dbdcx_test_core::coroutine::{Options, Run, Transport, run_call_site};
-use dbdcx_test_core::{HttpRequest, HttpResponse};
+use dbdcx_test_core::coroutine::{Options, Run, run_call_site};
+use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Heap, Worker, WorkerOptions};
 use tokio::sync::watch;

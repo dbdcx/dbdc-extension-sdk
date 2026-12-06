@@ -41,11 +41,11 @@ pub trait EngineExt: Engine {
         Ok(decoded.status)
     }
 
-    /// Runs one operation whose input is copied into the heap for the call. Operations with such inputs (metadata)
-    /// must not suspend: the input is freed when the step returns.
-    async fn step(&self, instance: usize, operation: u32, handle: u32, input: &[u8]) -> Result<Status> {
+    /// Copies an operation input into an allocation that the caller frees when the operation ended. Returns the pointer
+    /// and the length.
+    async fn put_input(&self, instance: usize, input: &[u8]) -> Result<(u32, u32)> {
         if input.is_empty() {
-            return self.step_raw(instance, operation, handle, 0, 0).await;
+            return Ok((0, 0));
         }
         let length = u32::try_from(input.len()).map_err(Error::other)?;
         let pointer = self.alloc(instance, length).await?;
@@ -53,6 +53,18 @@ pub trait EngineExt: Engine {
             return Err(Error::new("no memory for the operation input"));
         }
         self.heap().write(pointer, input)?;
+        Ok((pointer, length))
+    }
+
+    /// Runs one operation that does not suspend; its input is copied into the heap for the call. [`Host::complete`]
+    /// runs the ones that may suspend.
+    ///
+    /// [`Host::complete`]: crate::Host::complete
+    async fn step(&self, instance: usize, operation: u32, handle: u32, input: &[u8]) -> Result<Status> {
+        if input.is_empty() {
+            return self.step_raw(instance, operation, handle, 0, 0).await;
+        }
+        let (pointer, length) = self.put_input(instance, input).await?;
         let status = self.step_raw(instance, operation, handle, pointer, length).await;
         self.free(instance, pointer).await?;
         let status = status?;
