@@ -27,10 +27,9 @@ pub enum Unit {
     Items,
 }
 
-/// A work step, returned by `begin_work` and `finish_step`: morsels that the extension claims, without input.
+/// What the host learns about a work step before it runs: `StepOptions::new("merge").emits().max_parallelism(1)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Step {
-    pub id: u32,
+pub struct StepOptions {
     pub label: String,
     pub emits: bool,
     pub max_parallelism: u32,
@@ -38,10 +37,9 @@ pub struct Step {
     pub estimated_total: Option<u64>,
 }
 
-impl Step {
-    pub fn new(id: u32, label: impl Into<String>) -> Self {
+impl StepOptions {
+    pub fn new(label: impl Into<String>) -> Self {
         Self {
-            id,
             label: label.into(),
             emits: false,
             max_parallelism: 0,
@@ -71,7 +69,8 @@ impl Step {
         self
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    /// The `Step` with this id.
+    pub(crate) fn encode(&self, id: u32) -> Vec<u8> {
         let mut builder = FlatBufferBuilder::new();
         let label = builder.create_string(&self.label);
         let unit = match self.unit {
@@ -83,7 +82,7 @@ impl Step {
         let step = fb::Step::create(
             &mut builder,
             &fb::StepArgs {
-                id: self.id,
+                id,
                 label: Some(label),
                 emits: self.emits,
                 max_parallelism: self.max_parallelism,
@@ -94,38 +93,20 @@ impl Step {
         builder.finish(step, None);
         builder.finished_data().to_vec()
     }
-
-    fn decode(step: fb::Step<'_>) -> Self {
-        let unit = match step.unit() {
-            fb::ProgressUnit::Rows => Unit::Rows,
-            fb::ProgressUnit::Bytes => Unit::Bytes,
-            fb::ProgressUnit::Items => Unit::Items,
-            _ => Unit::None,
-        };
-        Self {
-            id: step.id(),
-            label: step.label().unwrap_or_default().to_owned(),
-            emits: step.emits(),
-            max_parallelism: step.max_parallelism(),
-            unit,
-            estimated_total: step.estimated_total(),
-        }
-    }
 }
 
-/// The step that `prepare_step` starts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StepKind {
-    /// The host consumes this table input through the step.
+/// The step that the host prepares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepKind {
+    /// The step of this table input.
     Input(u32),
-    /// A work step that the extension returned.
-    Work(Step),
+    /// The work step with this id, which the extension returned.
+    Work(u32),
 }
 
-/// What the host tells `prepare_step`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the host tells a step when it prepares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepSetup {
-    pub kind: StepKind,
     /// The locals the host plans for the step; 0 = unknown.
     pub parallelism: u32,
     /// The host's estimate of the input rows of an input step.
@@ -133,27 +114,28 @@ pub struct StepSetup {
 }
 
 impl StepSetup {
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<(StepKind, Self), Error> {
         let setup =
             flatbuffers::root::<fb::StepSetup>(bytes).map_err(|e| Error::new(format!("invalid StepSetup: {e}")))?;
         let kind = match setup.kind() {
             fb::StepKind::Input => StepKind::Input(setup.input()),
-            fb::StepKind::Work => StepKind::Work(Step::decode(
+            fb::StepKind::Work => StepKind::Work(
                 setup
                     .step()
-                    .ok_or_else(|| Error::new("a work StepSetup without its step"))?,
-            )),
+                    .ok_or_else(|| Error::new("a work StepSetup without its step"))?
+                    .id(),
+            ),
             other => return Err(Error::new(format!("unknown step kind {}", other.0))),
         };
-        Ok(Self {
-            kind,
+        let setup = Self {
             parallelism: setup.parallelism(),
             estimated_rows: setup.estimated_rows(),
-        })
+        };
+        Ok((kind, setup))
     }
 }
 
-/// What the host tells `prepare_local_step_state`.
+/// What the host tells a step when it prepares a local.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalStepSetup {
     /// The index of the local among the step's locals, from 0.

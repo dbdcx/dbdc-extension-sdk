@@ -104,23 +104,29 @@ Each SDK implements the worker side of the contracts:
 Rust (sketch):
 
 ```rust
-struct Integers { next: AtomicI64, stop: i64 }
+struct Integers { stop: i64 }
 
 impl Function for Integers {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(meta: &Metadata, _: &HostContext) -> Result<Description> {
         Description::from_result_columns(meta)
     }
     async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>> {
-        Ok(Some(Step::new(1, "integers").emits().unit(Unit::Rows).estimate(self.stop as u64)))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>> {
+        Ok(Some(Generate { next: AtomicI64::new(0), stop: self.stop }.boxed()))
     }
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<()> { Ok(()) }
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<()> { Ok(()) }
+}
 
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel> {
+struct Generate { next: AtomicI64, stop: i64 }
+
+impl WorkStep<Integers> for Generate {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("integers").emits().unit(Unit::Rows).estimate(self.stop as u64)
+    }
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<()> { Ok(()) }
+
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel> {
         let first = self.next.fetch_add(1024, Ordering::Relaxed);
         if first >= self.stop { return Ok(Morsel::Done) }
         let last = (first + 1024).min(self.stop);
@@ -135,13 +141,31 @@ impl Function for Integers {
 dbdcx::export! { table "integers" => Integers }
 ```
 
-`describe_call`, the prepare hooks, `begin_work` and `finish_step` are asynchronous too. They get a `HostContext` (HTTP
-and yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does
-not compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which
-`prepare_query` reads with `Metadata::plan_data`.
+A function and its steps are separate types. The function is the query state; a step owns what it needs and is the state
+that its locals share:
+
+| Contract | Rust |
+| --- | --- |
+| `describe-call`, `prepare-query`, `begin-work` | `Function::describe_call`, `prepare_query`, `begin_work` |
+| `prepare-step` of an input | `Function::input_step` creates the `InputStep`, then its `prepare` |
+| `prepare-step` of a work step | `prepare` of the `WorkStep` that `begin_work` or a `finish` returned |
+| `prepare-local-step-state`, `finish-local-step-state` | `prepare_local_state`, `finish_local_state` of the step |
+| `consume`, `work` | `InputStep::consume`, `WorkStep::work` |
+| `finish-step` | `finish` of the step |
+| `destroy-*` | Dropping the local, the step, the function |
+
+`finish` takes the step by value, so a step moves its state into the next one without locks. It also gets the function,
+where an input leaves what `begin_work` or another input needs. The SDK gives every returned step a new id and keeps the
+step until the host prepares it. If that is canceled or fails, the step is kept for another attempt.
+
+`describe_call`, the prepare hooks, `begin_work` and `finish` are asynchronous too. They get a `HostContext` (HTTP and
+yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not
+compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which `prepare_query`
+reads with `Metadata::plan_data`.
 
 C++ follows the same shape with `dbdcx::functions::Task<Result<T>>` coroutines and `DBDCX_TABLE("integers", Integers)`.
-Scalar functions implement only `consume` on one batch and return one column; the SDK supplies the step.
+Planned for scalar functions is a trait of their own with one method, from a batch to a column; the SDK supplies the
+input step.
 
 ## Testing
 

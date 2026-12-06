@@ -142,6 +142,35 @@ fn a_description_limits_the_parallelism_of_its_inputs() {
 }
 
 #[test]
+fn a_step_is_prepared_and_finished_once() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let mut owner = worker.owner().unwrap();
+    let query = owner
+        .prepare_query(&metadata("chain", Kind::Table, &[("steps", 2)]))
+        .unwrap();
+    let first = owner.begin_work(query).unwrap().expect("a work step");
+    let step = owner.prepare_step(query, &first, 1).unwrap();
+    assert!(
+        owner.prepare_step(query, &first, 1).is_err(),
+        "the step is prepared already"
+    );
+    let local = owner.prepare_local_step_state(step, 0).unwrap();
+    assert!(owner.finish_step(step).is_err(), "a step with a local does not finish");
+    owner.destroy_local_step_state(local).unwrap();
+    let second = owner.finish_step(step).unwrap().expect("the next work step");
+    assert!(owner.finish_step(step).is_err(), "the step is finished already");
+    assert!(
+        owner.prepare_local_step_state(step, 1).is_err(),
+        "a finished step gets no locals"
+    );
+    owner.destroy_step(step).unwrap();
+
+    // A step that is returned but never prepared goes with its query
+    assert_eq!(second.label, "step 2");
+    owner.destroy_query(query).unwrap();
+}
+
+#[test]
 fn state_is_destroyed_children_first() {
     let worker = suspend_worker(WorkerOptions::default());
     let mut owner = worker.owner().unwrap();

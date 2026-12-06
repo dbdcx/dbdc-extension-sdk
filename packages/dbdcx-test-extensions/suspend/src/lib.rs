@@ -8,14 +8,14 @@
 mod inputs;
 
 use std::hint::spin_loop;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
-    Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata, Morsel, Step, StepKind,
-    StepSetup, Unit,
+    BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata, Morsel,
+    StepOptions, StepSetup, Unit, WorkStep,
 };
 use dbdcx::worker::http::Request;
 
@@ -45,70 +45,65 @@ fn spin_until_yield_requested(cx: &Context) {
 
 /// Claims pages, fetches each from `http://mock/pages/<n>` and emits the body. Setting: `pages`.
 pub struct FetchPages {
-    next: AtomicU32,
     pages: u32,
 }
 
 impl Function for FetchPages {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
-        Ok(Self {
+        Ok(Self { pages })
+    }
+
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        let fetch = Fetch {
             next: AtomicU32::new(0),
-            pages,
-        })
+            pages: self.pages,
+        };
+        Ok(Some(fetch.boxed()))
+    }
+}
+
+struct Fetch {
+    next: AtomicU32,
+    pages: u32,
+}
+
+impl WorkStep<FetchPages> for Fetch {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("fetch")
+            .emits()
+            .unit(Unit::Items)
+            .estimate(self.pages.into())
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(
-            Step::new(1, "fetch")
-                .emits()
-                .unit(Unit::Items)
-                .estimate(self.pages.into()),
-        ))
-    }
-
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         let page = self.next.fetch_add(1, Ordering::Relaxed);
         if page >= self.pages {
             return Ok(Morsel::Done);
         }
-        let response = cx.http(Request::get(format!("http://mock/pages/{page}"))).await?;
-        if response.status != 200 {
-            return Err(Error::new(format!("page {page}: HTTP {}", response.status)));
-        }
-        cx.emit(response.body).await?;
+        cx.emit(fetch_page(cx, page).await?.into_bytes()).await?;
         cx.progress(1);
         Ok(Morsel::More)
     }
 }
 
 /// One morsel per local; each waits until all `parties` morsels of the step arrived. They only meet if they run at the
-/// same time on different instances. The arrivals are step state: shared by the step's locals. Setting: `parties`.
+/// same time on different instances. Setting: `parties`.
 pub struct Rendezvous {
     parties: u32,
 }
 
 impl Function for Rendezvous {
-    /// The morsels that arrived
-    type StepState = AtomicU32;
-    /// Whether this local's morsel met the others
-    type LocalStepState = bool;
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
@@ -118,29 +113,39 @@ impl Function for Rendezvous {
         Ok(Self { parties })
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(Step::new(1, "rendezvous").emits()))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        let meet = Meet {
+            arrived: AtomicU32::new(0),
+            parties: self.parties,
+        };
+        Ok(Some(meet.boxed()))
+    }
+}
+
+struct Meet {
+    /// The morsels that arrived, shared by the locals
+    arrived: AtomicU32,
+    parties: u32,
+}
+
+impl WorkStep<Rendezvous> for Meet {
+    /// Whether this local's morsel met the others
+    type LocalState = bool;
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("rendezvous").emits()
     }
 
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<AtomicU32, Error> {
-        Ok(AtomicU32::new(0))
-    }
-
-    async fn prepare_local_step_state(
-        &self,
-        _: &AtomicU32,
-        _: &LocalStepSetup,
-        _: &HostContext,
-    ) -> Result<bool, Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<bool, Error> {
         Ok(false)
     }
 
-    async fn work(&self, arrived: &AtomicU32, met: &mut bool, cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, met: &mut bool, cx: &mut Context) -> Result<Morsel, Error> {
         if *met {
             return Ok(Morsel::Done);
         }
-        arrived.fetch_add(1, Ordering::SeqCst);
-        while arrived.load(Ordering::SeqCst) < self.parties {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        while self.arrived.load(Ordering::SeqCst) < self.parties {
             spin_loop();
         }
         *met = true;
@@ -155,17 +160,7 @@ pub struct CountLocals {
     max_parallelism: u32,
 }
 
-/// The local step state of count_locals.
-pub struct CountedLocal {
-    index: u32,
-    emitted: bool,
-}
-
 impl Function for CountLocals {
-    /// The locals that the host plans
-    type StepState = u32;
-    type LocalStepState = CountedLocal;
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
@@ -176,35 +171,53 @@ impl Function for CountLocals {
         Ok(Self { max_parallelism })
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(
-            Step::new(1, "count").emits().max_parallelism(self.max_parallelism),
-        ))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        let count = Count {
+            max_parallelism: self.max_parallelism,
+            locals: 0,
+        };
+        Ok(Some(count.boxed()))
+    }
+}
+
+struct Count {
+    max_parallelism: u32,
+    /// The locals that the host plans
+    locals: u32,
+}
+
+/// The local state of count_locals.
+struct CountedLocal {
+    index: u32,
+    emitted: bool,
+}
+
+impl WorkStep<CountLocals> for Count {
+    type LocalState = CountedLocal;
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("count").emits().max_parallelism(self.max_parallelism)
     }
 
-    async fn prepare_step(&self, setup: &StepSetup, _: &HostContext) -> Result<u32, Error> {
-        Ok(setup.parallelism)
+    async fn prepare(&mut self, setup: &StepSetup, _: &HostContext) -> Result<(), Error> {
+        self.locals = setup.parallelism;
+        Ok(())
     }
 
-    async fn prepare_local_step_state(
-        &self,
-        _: &u32,
-        setup: &LocalStepSetup,
-        _: &HostContext,
-    ) -> Result<CountedLocal, Error> {
+    async fn prepare_local_state(&self, setup: &LocalStepSetup, _: &HostContext) -> Result<CountedLocal, Error> {
         Ok(CountedLocal {
             index: setup.index,
             emitted: false,
         })
     }
 
-    async fn work(&self, locals: &u32, local: &mut CountedLocal, cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, local: &mut CountedLocal, cx: &mut Context) -> Result<Morsel, Error> {
         if local.emitted {
             return Ok(Morsel::Done);
         }
         local.emitted = true;
-        cx.emit(format!("local {} of {locals}", local.index).into_bytes())
-            .await?;
+        let output = format!("local {} of {}", local.index, self.locals);
+        cx.emit(output.into_bytes()).await?;
         Ok(Morsel::More)
     }
 }
@@ -214,9 +227,6 @@ impl Function for CountLocals {
 pub struct DescribeInputs;
 
 impl Function for DescribeInputs {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Ok(Description {
             inputs: vec![
@@ -231,48 +241,42 @@ impl Function for DescribeInputs {
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self)
     }
-
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
 }
 
 /// One morsel that spins until the host asks it to yield, yields once and emits `yielded`.
-pub struct WaitForYieldRequest {
-    claimed: AtomicBool,
-}
+pub struct WaitForYieldRequest;
 
 impl Function for WaitForYieldRequest {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            claimed: AtomicBool::new(false),
-        })
+        Ok(Self)
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(Step::new(1, "wait for a yield request").emits()))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        Ok(Some(WaitForYield::default().boxed()))
+    }
+}
+
+#[derive(Default)]
+struct WaitForYield {
+    claimed: AtomicBool,
+}
+
+impl WorkStep<WaitForYieldRequest> for WaitForYield {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("wait for a yield request").emits()
     }
 
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -286,37 +290,39 @@ impl Function for WaitForYieldRequest {
 
 /// One morsel that ignores cooperation: it spins until the host sets its yield flag, without ever suspending, then
 /// emits `released`. Only preemption lets anything else run on its thread meanwhile.
-pub struct SpinUntilFlag {
-    claimed: AtomicBool,
-}
+pub struct SpinUntilFlag;
 
 impl Function for SpinUntilFlag {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            claimed: AtomicBool::new(false),
-        })
+        Ok(Self)
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(Step::new(1, "spin until the flag").emits()))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        Ok(Some(Spin::default().boxed()))
+    }
+}
+
+#[derive(Default)]
+struct Spin {
+    claimed: AtomicBool,
+}
+
+impl WorkStep<SpinUntilFlag> for Spin {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("spin until the flag").emits()
     }
 
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -326,27 +332,13 @@ impl Function for SpinUntilFlag {
     }
 }
 
-/// A chain of `steps` work steps: `begin_work` returns step 1, each `finish_step` the next. Every step has one
-/// morsel, which emits `step <id>`; the step state holds the id that the host passed to `prepare_step`. Setting:
-/// `steps`.
+/// A chain of `steps` work steps: `begin_work` returns step 1, the `finish` of each step the next. Every step has one
+/// morsel, which emits `step <number>`. Setting: `steps`.
 pub struct Chain {
     steps: u32,
 }
 
-/// The step state of a chain step.
-pub struct ChainStep {
-    id: u32,
-    claimed: AtomicBool,
-}
-
-fn chain_step(id: u32) -> Step {
-    Step::new(id, format!("step {id}")).emits()
-}
-
 impl Function for Chain {
-    type StepState = ChainStep;
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
@@ -356,38 +348,50 @@ impl Function for Chain {
         Ok(Self { steps })
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok((self.steps > 0).then(|| chain_step(1)))
-    }
-
-    async fn prepare_step(&self, setup: &StepSetup, _: &HostContext) -> Result<ChainStep, Error> {
-        match &setup.kind {
-            StepKind::Work(step) => Ok(ChainStep {
-                id: step.id,
-                claimed: AtomicBool::new(false),
-            }),
-            StepKind::Input(input) => Err(Error::new(format!("chain consumes no input, got input {input}"))),
-        }
-    }
-
-    async fn prepare_local_step_state(&self, _: &ChainStep, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, step: &ChainStep, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if step.claimed.swap(true, Ordering::Relaxed) {
-            return Ok(Morsel::Done);
-        }
-        cx.emit(format!("step {}", step.id).into_bytes()).await?;
-        Ok(Morsel::More)
-    }
-
-    async fn finish_step(&self, step: &ChainStep, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok((step.id < self.steps).then(|| chain_step(step.id + 1)))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        Ok((self.steps > 0).then(|| Link::new(1).boxed()))
     }
 }
 
-/// Fetches a page between morsels.
+struct Link {
+    number: u32,
+    claimed: AtomicBool,
+}
+
+impl Link {
+    fn new(number: u32) -> Self {
+        Self {
+            number,
+            claimed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl WorkStep<Chain> for Link {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new(format!("step {}", self.number)).emits()
+    }
+
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
+            return Ok(Morsel::Done);
+        }
+        cx.emit(format!("step {}", self.number).into_bytes()).await?;
+        Ok(Morsel::More)
+    }
+
+    async fn finish(self, chain: &Chain, _: &HostContext) -> Result<Option<BoxedWorkStep<Chain>>, Error> {
+        Ok((self.number < chain.steps).then(|| Link::new(self.number + 1).boxed()))
+    }
+}
+
+/// Fetches a page of the mock server.
 async fn fetch_page(cx: &HostContext, page: u32) -> Result<String, Error> {
     let response = cx.http(Request::get(format!("http://mock/pages/{page}"))).await?;
     if response.status != 200 {
@@ -396,86 +400,91 @@ async fn fetch_page(cx: &HostContext, page: u32) -> Result<String, Error> {
     String::from_utf8(response.body).map_err(|_| Error::new(format!("page {page} is not UTF-8")))
 }
 
-/// Waits on HTTP in every prepare operation, in `begin_work` and in `finish_step`, which then also yields. Page 0 is
-/// the query state, pages 1 and 2 belong to the steps with these ids, page 3 to each local. Step 1 finishes with page
-/// 4, work begins with page 5. Each step has one morsel, which emits the pages it got from the query, `begin_work`,
-/// its step, its local and the step before it.
+/// Waits on HTTP in every operation around the morsels; the `finish` of step 1 also yields. Page 0 is the query state,
+/// pages 1 and 2 belong to the steps with these numbers, page 3 to each local. Step 1 finishes with page 4, work begins
+/// with page 5. Each step has one morsel, which emits the pages of the query, `begin_work`, its step, its local and the
+/// `finish` of the step before it.
 pub struct FetchInLifecycle {
     page: String,
-    begun: OnceLock<String>,
-    finished: OnceLock<String>,
-}
-
-/// The step state of fetch_in_lifecycle.
-pub struct FetchedStep {
-    id: u32,
-    page: String,
-    claimed: AtomicBool,
 }
 
 impl Function for FetchInLifecycle {
-    type StepState = FetchedStep;
-    type LocalStepState = String;
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
     async fn prepare_query(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            page: fetch_page(cx, 0).await?,
-            begun: OnceLock::new(),
-            finished: OnceLock::new(),
-        })
+        let page = fetch_page(cx, 0).await?;
+        Ok(Self { page })
     }
 
-    async fn begin_work(&self, cx: &HostContext) -> Result<Option<Step>, Error> {
-        let page = fetch_page(cx, 5).await?;
-        self.begun.set(page).map_err(|_| Error::new("work began twice"))?;
-        Ok(Some(Step::new(1, "first").emits()))
-    }
-
-    async fn prepare_step(&self, setup: &StepSetup, cx: &HostContext) -> Result<FetchedStep, Error> {
-        let StepKind::Work(step) = &setup.kind else {
-            return Err(Error::new("fetch_in_lifecycle consumes no input"));
-        };
-        Ok(FetchedStep {
-            id: step.id,
-            page: fetch_page(cx, step.id).await?,
+    async fn begin_work(&self, cx: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        let begun = fetch_page(cx, 5).await?;
+        let first = FetchedStep {
+            number: 1,
+            before: format!("{}, {begun}", self.page),
+            page: String::new(),
+            finished: "none".to_owned(),
             claimed: AtomicBool::new(false),
-        })
+        };
+        Ok(Some(first.boxed()))
+    }
+}
+
+struct FetchedStep {
+    number: u32,
+    /// The pages of the query and of `begin_work`
+    before: String,
+    /// The page of this step, once it is prepared
+    page: String,
+    /// The page of the `finish` of the step before
+    finished: String,
+    claimed: AtomicBool,
+}
+
+impl WorkStep<FetchInLifecycle> for FetchedStep {
+    type LocalState = String;
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new(format!("step {}", self.number)).emits()
     }
 
-    async fn prepare_local_step_state(
-        &self,
-        _: &FetchedStep,
-        _: &LocalStepSetup,
-        cx: &HostContext,
-    ) -> Result<String, Error> {
+    async fn prepare(&mut self, _: &StepSetup, cx: &HostContext) -> Result<(), Error> {
+        self.page = fetch_page(cx, self.number).await?;
+        Ok(())
+    }
+
+    async fn prepare_local_state(&self, _: &LocalStepSetup, cx: &HostContext) -> Result<String, Error> {
         fetch_page(cx, 3).await
     }
 
-    async fn work(&self, step: &FetchedStep, local: &mut String, cx: &mut Context) -> Result<Morsel, Error> {
-        if step.claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, local: &mut String, cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
-        let begun = self.begun.get().map_or("none", String::as_str);
-        let finished = self.finished.get().map_or("none", String::as_str);
-        let output = format!("{}, {begun}, {}, {local}, {finished}", self.page, step.page);
+        let output = format!("{}, {}, {local}, {}", self.before, self.page, self.finished);
         cx.emit(output.into_bytes()).await?;
         Ok(Morsel::More)
     }
 
-    async fn finish_step(&self, step: &FetchedStep, cx: &HostContext) -> Result<Option<Step>, Error> {
-        if step.id != 1 {
+    async fn finish(
+        self,
+        _: &FetchInLifecycle,
+        cx: &HostContext,
+    ) -> Result<Option<BoxedWorkStep<FetchInLifecycle>>, Error> {
+        if self.number != 1 {
             return Ok(None);
         }
-        let page = fetch_page(cx, 4).await?;
+        let finished = fetch_page(cx, 4).await?;
         cx.yield_now().await;
-        self.finished
-            .set(page)
-            .map_err(|_| Error::new("step 1 finished twice"))?;
-        Ok(Some(Step::new(2, "second").emits()))
+        let second = FetchedStep {
+            number: 2,
+            before: self.before,
+            page: String::new(),
+            finished,
+            claimed: AtomicBool::new(false),
+        };
+        Ok(Some(second.boxed()))
     }
 }
 
@@ -483,13 +492,9 @@ impl Function for FetchInLifecycle {
 /// page to the execution as plan data. The execution fetches nothing; its one morsel emits `planned <page>`.
 pub struct InferSchema {
     page: String,
-    claimed: AtomicBool,
 }
 
 impl Function for InferSchema {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
         let page = fetch_page(cx, 0).await?;
         cx.yield_now().await;
@@ -506,23 +511,35 @@ impl Function for InferSchema {
             .ok_or_else(|| Error::new("the plan data is missing"))?;
         Ok(Self {
             page: String::from_utf8(page.to_vec()).map_err(|_| Error::new("the plan data is not UTF-8"))?,
-            claimed: AtomicBool::new(false),
         })
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(Step::new(1, "emit the plan data").emits()))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        let emit = EmitPlanData {
+            page: self.page.clone(),
+            claimed: AtomicBool::new(false),
+        };
+        Ok(Some(emit.boxed()))
+    }
+}
+
+struct EmitPlanData {
+    page: String,
+    claimed: AtomicBool,
+}
+
+impl WorkStep<InferSchema> for EmitPlanData {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("emit the plan data").emits()
     }
 
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -538,37 +555,39 @@ static HELD: AtomicU32 = AtomicU32::new(0);
 
 /// One morsel that first emits the address of HELD (4 bytes, little-endian), then takes LOCK, sets HELD and keeps the
 /// lock until the host sets its yield flag, without suspending; then it emits the value it left in LOCK.
-pub struct LockHold {
-    claimed: AtomicBool,
-}
+pub struct LockHold;
 
 impl Function for LockHold {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            claimed: AtomicBool::new(false),
-        })
+        Ok(Self)
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(Step::new(1, "lock hold").emits()))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        Ok(Some(Hold::default().boxed()))
+    }
+}
+
+#[derive(Default)]
+struct Hold {
+    claimed: AtomicBool,
+}
+
+impl WorkStep<LockHold> for Hold {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("lock hold").emits()
     }
 
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -588,37 +607,39 @@ impl Function for LockHold {
 }
 
 /// One morsel that takes LOCK briefly and emits its value.
-pub struct LockTouch {
-    claimed: AtomicBool,
-}
+pub struct LockTouch;
 
 impl Function for LockTouch {
-    type StepState = ();
-    type LocalStepState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            claimed: AtomicBool::new(false),
-        })
+        Ok(Self)
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
-        Ok(Some(Step::new(1, "lock touch").emits()))
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+        Ok(Some(Touch::default().boxed()))
+    }
+}
+
+#[derive(Default)]
+struct Touch {
+    claimed: AtomicBool,
+}
+
+impl WorkStep<LockTouch> for Touch {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("lock touch").emits()
     }
 
-    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
