@@ -27,6 +27,30 @@ crate.spec(package = "wasm-bindgen-futures", version = "0.4")
 # The engine of the native test host: shared memories, threads, epoch interruption
 crate.spec(package = "wasmtime", version = "=51.0.1")
 
+# Optimize the compiler of wasmtime in every compilation mode: the native tests compile a worker module per test, which
+# takes minutes on a CI runner with an unoptimized Cranelift
+[
+    crate.annotation(
+        crate = name,
+        rustc_flags = ["-Copt-level=3"],
+    )
+    for name in [
+        "cranelift-assembler-x64",
+        "cranelift-bforest",
+        "cranelift-bitset",
+        "cranelift-codegen",
+        "cranelift-entity",
+        "cranelift-frontend",
+        "gimli",
+        "object",
+        "regalloc2",
+        "wasmparser",
+        "wasmtime",
+        "wasmtime-environ",
+        "wasmtime-internal-cranelift",
+    ]
+]
+
 # random_get of the preview1 shim
 crate.spec(package = "getrandom", version = "0.3")
 
