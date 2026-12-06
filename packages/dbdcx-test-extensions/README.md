@@ -1,0 +1,7 @@
+# dbdcx-test-extensions
+
+The extensions under test, built once for `wasm32-wasip1-threads`. Both test hosts run the same module output: the
+native host (`dbdcx-test-native`) loads it from Bazel, the browser site (`dbdcx-test-web`) serves a copy of it.
+
+- `probe`: stack, TLS and shared-state probes of the thread handshake
+- `suspend`: table functions that suspend on HTTP, emit, yield, spin and hold locks

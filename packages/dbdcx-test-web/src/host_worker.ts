@@ -1,0 +1,59 @@
+// The host worker: the host module (dbdcx-test-core compiled to wasm32) and the engine of the extension's instance
+// workers. The page sends scenarios; the host module runs them with its scheduler.
+
+import init, * as host from '../wasm/dbdcx_test_web';
+import { Engine } from './engine';
+import type { HostRequest, HostResponse, WorkerScope } from './protocol';
+
+const scope = self as unknown as WorkerScope<HostRequest, HostResponse>;
+const ready = init();
+
+interface ExtensionArgs {
+    extension: string;
+    base: string;
+    instances: number;
+    gateRequests?: number;
+    yieldOnDispatch?: boolean;
+}
+
+async function withEngine<T>(args: ExtensionArgs, run: (engine: Engine) => Promise<T>): Promise<T> {
+    const engine = await Engine.create(args.extension, host, args);
+    try {
+        return await run(engine);
+    } finally {
+        await engine.release();
+    }
+}
+
+const scenarios: Record<string, (args: never) => Promise<unknown>> = {
+    async environment() {
+        return { crossOriginIsolated: self.crossOriginIsolated, sharedMemory: typeof SharedArrayBuffer === 'function' };
+    },
+
+    /// A table function on the scheduler of the host module.
+    runCallSite(args: ExtensionArgs & { name: string; settings: Record<string, number>; locals: number }) {
+        return withEngine(args, async engine => {
+            const summary = await host.runCallSite(engine, args.name, args.settings, args.locals);
+            return { ...summary, gateOpened: engine.gateOpened };
+        });
+    },
+
+    cancelHttpWait(args: ExtensionArgs) {
+        return withEngine(args, engine => host.cancelHttpWait(engine));
+    },
+
+    resumeOnAnotherInstance(args: ExtensionArgs) {
+        return withEngine(args, engine => host.resumeOnAnotherInstance(engine));
+    },
+};
+
+scope.onmessage = async ({ data: { id, scenario, args } }) => {
+    try {
+        await ready;
+        const run = scenarios[scenario] as (args: unknown) => Promise<unknown>;
+        if (!run) throw new Error(`unknown scenario ${scenario}`);
+        scope.postMessage({ id, result: await run(args) });
+    } catch (error) {
+        scope.postMessage({ id, error: String((error as Error)?.stack ?? error) });
+    }
+};

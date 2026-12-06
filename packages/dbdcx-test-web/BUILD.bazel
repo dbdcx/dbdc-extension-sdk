@@ -1,0 +1,102 @@
+load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@npm//:typescript/package_json.bzl", typescript_bin = "bin")
+load("@npm//:vite/package_json.bzl", vite_bin = "bin")
+load("//bazel:browser_test.bzl", "browser_test")
+
+# The browser test host: TypeScript (src/) around the host module (host/), with Mocha tests (test/) in a Vite site
+
+copy_to_bin(
+    name = "srcs",
+    srcs = glob([
+        "src/**/*.ts",
+        "test/**/*.ts",
+    ]) + [
+        "driver.mjs",
+        "index.html",
+        "tsconfig.json",
+        "vite.config.mjs",
+    ],
+)
+
+# The host module: wasm-bindgen glue, its types and its wasm, imported from ./wasm
+copy_to_directory(
+    name = "wasm",
+    srcs = ["//packages/dbdcx-test-web/host:bindgen"],
+    out = "wasm",
+    root_paths = ["packages/dbdcx-test-web/host/bindgen"],
+)
+
+# The mock pages that the extension fetches: public/pages/<n>.txt holds "page <n>"
+PAGES = 32
+
+genrule(
+    name = "pages",
+    outs = ["public/pages/%d.txt" % page for page in range(PAGES)],
+    cmd = " && ".join([
+        "printf 'page %d' > $(location public/pages/%d.txt)" % (page, page)
+        for page in range(PAGES)
+    ]),
+)
+
+# The extension under test: the same module output that the native test host runs
+genrule(
+    name = "extension",
+    srcs = ["//packages/dbdcx-test-extensions/suspend"],
+    outs = ["public/suspend.wasm"],
+    cmd = "cp $< $@",
+)
+
+typescript_bin.tsc_test(
+    name = "typecheck",
+    args = [
+        "-p",
+        "tsconfig.json",
+    ],
+    chdir = package_name(),
+    data = [
+        ":srcs",
+        ":wasm",
+        "//:node_modules/@types/mocha",
+        "//:node_modules/typescript",
+        "//:node_modules/vite",
+    ],
+    tags = ["lint"],
+)
+
+# The test site, a static bundle with relative paths; the same files can be published on GitHub Pages
+vite_bin.vite(
+    name = "site",
+    srcs = [
+        ":extension",
+        ":pages",
+        ":srcs",
+        ":wasm",
+        "//:node_modules/mocha",
+        "//:node_modules/vite",
+    ],
+    args = [
+        "build",
+        "--config",
+        "vite.config.mjs",
+        "--outDir",
+        "site",
+    ],
+    chdir = package_name(),
+    out_dirs = ["site"],
+    visibility = ["//visibility:public"],
+)
+
+[
+    browser_test(
+        name = "test_" + browser,
+        browser = browser,
+        bundle = ":site",
+        entry_point = "driver.mjs",
+    )
+    for browser in [
+        "chromium",
+        "firefox",
+        "webkit",
+    ]
+]

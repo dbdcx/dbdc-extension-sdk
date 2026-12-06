@@ -1,0 +1,42 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library")
+load("@rules_rust_wasm_bindgen//:defs.bzl", "rust_wasm_bindgen")
+load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
+
+# The host module of the browser test host: dbdcx-test-core compiled to wasm32-unknown-unknown with wasm-bindgen.
+# The TypeScript of ../src passes the instance workers in as an engine; this module drives them with its scheduler.
+DEPS = [
+    "//packages/dbdcx-test-core:dbdcx_test_core",
+    "@crates//:js-sys",
+    "@crates//:wasm-bindgen",
+    "@crates//:wasm-bindgen-futures",
+]
+
+rust_shared_library(
+    name = "dbdcx_test_web",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "dbdcx_test_web",
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    deps = DEPS,
+)
+
+# The wasm_file attribute transitions to wasm32-unknown-unknown
+rust_wasm_bindgen(
+    name = "bindgen",
+    out_name = "dbdcx_test_web",
+    target = "web",
+    visibility = ["//visibility:public"],
+    wasm_file = ":dbdcx_test_web",
+)
+
+# The same crate for the host, only for clippy
+rust_library(
+    name = "dbdcx_test_web_lint",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "dbdcx_test_web",
+    tags = ["manual"],
+    deps = DEPS,
+)
+
+rustfmt_test()
+
+clippy_test(deps = [":dbdcx_test_web_lint"])

@@ -10,7 +10,7 @@ map of the SDK that implements them for Rust, C++ and later Go.
 | Layer | Shared by | Package |
 | --- | --- | --- |
 | Packing (manifest) and validation of extensions | every language | `dbdcx-cli` |
-| Test hosts: the host side of the contracts in Rust, for tests and as an example (not a production host) | every language | `dbdcx-testhost-core`, `dbdcx-testhost-native` |
+| Test hosts: the host side of the contracts, for tests and as an example (not a production host) | every language | `dbdcx-test-core`, `dbdcx-test-native`, `dbdcx-test-web` |
 | Thread attach on wasi-libc: stack pointer and TLS of a reserved thread | C++, Rust | `dbdcx-wasi-threads` |
 | Worker side: allocator, handle registry, step dispatch, executor, reports, HTTP client | one language | inside each SDK (`dbdcx::worker` in Rust) |
 | Authoring API: shared and local state, steps, Arrow views and builders, metadata | one language | inside each SDK |
@@ -29,8 +29,10 @@ docs/agents/                     instructions for coding agents
 docs/reports/                    results of spikes and experiments
 packages/
   dbdcx-cli/                     `dbdcx pack | validate | inspect | run`
-  dbdcx-testhost-core/                test host core in Rust: step decoding, HTTP table, coroutine scheduler; native and browser
-  dbdcx-testhost-native/             test host on wasmtime (threads, preemption) and the conformance tests
+  dbdcx-test-core/               test host core in Rust: step decoding, HTTP table, coroutine scheduler; native and browser
+  dbdcx-test-native/             test host on wasmtime: instances on blocking threads, preemption tests
+  dbdcx-test-web/                test host in browsers: TypeScript, the host module (host/), Mocha tests in a Vite site
+  dbdcx-test-extensions/         the extensions under test, one module output for both test hosts
   dbdcx-wasi-threads/            wasm assembly for the thread attach on wasi-libc (guest side)
   dbdcx-rust/                    crate `dbdcx`
   dbdcx-rust-macros/             proc macros of `dbdcx`
@@ -56,9 +58,11 @@ the step ABI; there is no component wrapper, because a wrapper would only forwar
 suspended call hold a parked call of its own. `dbdcx pack` embeds the manifest, `dbdcx validate` checks the module.
 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the
-host side of the contracts. `dbdcx-testhost-core` is the part that does not depend on an engine: it decodes steps, keeps
-the HTTP table and schedules morsels as a single-threaded coroutine, on any `Engine` and HTTP `Transport`. It runs
-natively on wasmtime and, compiled to wasm32, in browsers.
+host side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it decodes steps, keeps
+the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP `Transport`. Engine calls are
+asynchronous: the coroutine keeps every idle instance busy, so steps on different instances run in parallel. It runs
+natively on wasmtime, each instance called on a blocking thread, and, compiled to wasm32, in browsers, each instance
+in a Web Worker. Both test hosts run the same extension module output (`dbdcx-test-extensions`).
 
 The wasmtime test host runs Wasmtime synchronously: a step is a short call on one of its threads, every suspension
 (`-1`, `-2`, `-3`) returns from it, and suspended morsels live in the shared heap. Native I/O (HTTP) runs on an async
@@ -128,18 +132,24 @@ Scalar functions implement only `consume` on one batch and return one column; th
 - **Unit tests** of each SDK run natively where they need no Wasm (metadata, types and values, Arrow codecs,
   reports).
 - **Cases are readable.** Conformance cases write metadata as JSON or YAML; the runner converts them with the schema.
-- **Conformance.** `dbdcx-testhost-native` instantiates the packed extension like a host: an owner and attached
+- **Conformance.** `dbdcx-test-native` instantiates the packed extension like a host: an owner and attached
   instances, morsels scheduled over instances, resumption on other instances, cancellation at every suspension, mock
   HTTP. Cases in `tests/conformance/` are language neutral; each language builds the reference extensions in
   `examples/` and the runner checks them all.
+- **No timing.** Tests wait for conditions, not durations (see `AGENTS.md`): the test extensions in
+  `dbdcx-test-extensions` spin until their yield flag is set or until their partners arrive, the mock HTTP of both test
+  hosts holds responses until enough requests are in flight.
 - **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example and on its extracted worker.
-- **Native test host.** `dbdcx-testhost-native` runs the extension on wasmtime: the thread handshake, the threaded
-  scheduler with HTTP on tokio, the yield flag, preemption with epoch interruption, deadlines, a parked lock holder,
-  cancellation, and the coroutine scheduler of `dbdcx-testhost-core`.
-- **Browser tests.** `dbdcx-testhost-web` is the same host core compiled to wasm32 with wasm-bindgen. In a Web Worker
-  it drives the extension's instances on a shared `WebAssembly.Memory` with the coroutine scheduler; HTTP goes through
-  `fetch` to static pages. The tests are a static site (Vite, Mocha's HTML reporter, relative paths) that Playwright
-  opens in Chromium, Firefox and WebKit (`packages/dbdcx-testhost-web/test`). The same site can be published on GitHub
+- **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
+  `dbdcx-test-core` with instances in parallel and HTTP on tokio, the yield flag, preemption with epoch interruption,
+  deadlines, a parked lock holder and cancellation.
+- **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
+  to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
+  instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake. Steps
+  are messages to the instance workers and run in parallel; the extension's HTTP imports reach the host worker as
+  synchronous calls (a message and `Atomics.wait`); HTTP goes through `fetch` to static pages. The tests (`test/`,
+  Mocha with its HTML reporter) are a static Vite site with relative paths that Playwright opens in Chromium, Firefox
+  and WebKit; `tsc` type checks the package. The same site can be published on GitHub
   Pages; Pages cannot send the cross-origin isolation headers that shared memory needs, so a published site needs a
   service worker that adds them.
 
@@ -157,8 +167,8 @@ publish the crates, the CLI binaries and the C++ package.
    attach on wasi-libc (done); TinyGo feasibility.
 2. The step ABI on the worker side of the Rust SDK (dispatch, executor, suspension, yield flag) and the async host tests (native
    I/O on tokio, resumption on other instances, yield flag, preemption, deadlines, a parked lock holder,
-   cancellation): done, see `packages/dbdcx-testhost-native/tests/`; browser tests of the same host core in Chromium,
-   Firefox and WebKit: done, see `packages/dbdcx-testhost-web/test/`. Next: `dbdcx-cli` (pack, validate); input steps;
+   cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
+   Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Next: `dbdcx-cli` (pack, validate); input steps;
    Arrow; `double` passing.
 3. Rust authoring API, Arrow and metadata, multiple instances and migration, all step shapes, reports.
 4. C++ SDK on `dbdcx-wasi-threads`.

@@ -1,0 +1,89 @@
+// The browser test host: the host module drives the extension's instances, each in a Web Worker of its own, on one
+// shared memory. The extension is the same module output that the native test host runs.
+//
+// No test depends on timing: responses are held until enough requests are in flight, morsels wait for each other or
+// for a yield request, and a broken host makes a test fail or time out instead of passing by luck.
+
+import { type RunSummary, TestHost } from '../src/index';
+import { assert, assertEqual } from './assert';
+
+const base = new URL('./', location.href).href;
+const extension = new URL('./suspend.wasm', location.href).href;
+let host: TestHost;
+
+before(() => {
+    host = new TestHost();
+});
+
+after(() => host.terminate());
+
+describe('the browser', () => {
+    it('is cross-origin isolated, so the extension can have a shared memory', async () => {
+        const environment = await host.run<{ crossOriginIsolated: boolean; sharedMemory: boolean }>('environment');
+        assert(environment.crossOriginIsolated, 'the host worker is not cross-origin isolated');
+        assert(environment.sharedMemory, 'SharedArrayBuffer is missing');
+    });
+});
+
+describe('the host module', () => {
+    it('keeps every instance worker busy while waiting morsels hold none', async () => {
+        const pages = 24;
+        const locals = 8;
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 3,
+            name: 'fetch_pages',
+            settings: { pages },
+            locals,
+            gateRequests: locals,
+        });
+        const expected = Array.from({ length: pages }, (_, page) => `page ${page}`).sort();
+        assertEqual([...run.outputs].sort(), expected, 'every page is emitted once');
+        assertEqual(run.progress, pages, 'the reports count every page');
+        assert(run.gateOpened, `all ${locals} requests were in flight at once, from 3 instances`);
+        // When the gate opened, at most the 2 steps still running elsewhere had not reported their wait yet
+        assert(run.maxWaiting >= locals - 2, `at least ${locals - 2} morsels waited at once: ${run.maxWaiting}`);
+        assertEqual(run.maxRunning, 3, 'a step was started on every instance');
+        assertEqual(run.liveRequests, 0, 'the extension dropped every request');
+    });
+
+    it('runs morsels at the same time in different instance workers', async () => {
+        // Each morsel waits until the other arrived: they finish only if two workers run them in parallel
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'rendezvous',
+            settings: { parties: 2 },
+            locals: 2,
+        });
+        assertEqual(run.outputs, ['met', 'met'], 'both morsels met');
+    });
+
+    it('resumes a continuation on another instance worker', async () => {
+        const result = await host.run('resumeOnAnotherInstance', { extension, base, instances: 2 });
+        assertEqual(result, { output: 'page 0' }, 'instance 1 read the response that instance 0 asked for');
+    });
+
+    it('asks a spinning instance worker to yield through the yield flag', async () => {
+        // The host sets the flag of an instance whenever it hands it a step; the morsel spins until it sees the flag
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'wait_for_yield_request',
+            settings: {},
+            locals: 1,
+            yieldOnDispatch: true,
+        });
+        assertEqual(run.outputs, ['yielded'], 'the morsel yielded when asked and finished');
+        assertEqual(run.yields, 1, 'it yielded once');
+        assertEqual(run.metrics['1'], 1, 'the yields metric counts the yield');
+    });
+
+    it('cancels a morsel that waits on HTTP from another instance', async () => {
+        const result = await host.run('cancelHttpWait', { extension, base, instances: 2 });
+        assertEqual(result, { liveRequests: 0, droppedRequests: 1 }, 'canceling dropped the request');
+    });
+});

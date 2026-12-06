@@ -201,23 +201,26 @@ sequenceDiagram
 
 ## The Test Hosts
 
-The same host core runs natively and in browsers. Natively it drives wasmtime instances; in a browser it is a
-WebAssembly module itself, running in a Web Worker and driving the extension's instances through JavaScript.
+The same host core runs natively and in browsers, on the same extension module. Natively each wasmtime instance is
+called on a blocking thread; in a browser the host core is a WebAssembly module in the host worker, and each instance
+of the extension runs in an instance worker of its own.
 
 ```mermaid
 flowchart LR
+    ext[(Extension module<br/>dbdcx-test-extensions)]
     subgraph native [Native test host]
-        core1[dbdcx-testhost-core<br/>coroutine scheduler] --> wt[wasmtime instances<br/>shared memory]
+        core1[dbdcx-test-core<br/>scheduler coroutine] -- steps in parallel --> wt[wasmtime instances<br/>blocking threads, shared memory]
         core1 --> tokio[HTTP on tokio]
     end
     subgraph browser [Browser test page]
-        mocha[Mocha in the page] --> ww
-        subgraph ww [Web Worker]
-            core2[dbdcx-testhost-web: dbdcx-testhost-core<br/>compiled to wasm32, coroutine scheduler] --> js[JavaScript engine adapter]
-            js --> inst[extension instances<br/>shared WebAssembly.Memory]
+        mocha[Mocha in the page] -- scenarios --> hw
+        subgraph hw [Host worker]
+            core2[host module: dbdcx-test-core<br/>compiled to wasm32] --> engine[engine.ts]
             core2 --> fetch[HTTP through fetch]
         end
+        engine -- steps as messages --> iw[Instance workers<br/>one per instance, shared WebAssembly.Memory]
+        iw -- HTTP imports: message + Atomics.wait --> engine
     end
-    ext[(Extension module)] --> wt
-    ext --> inst
+    ext --> wt
+    ext --> iw
 ```

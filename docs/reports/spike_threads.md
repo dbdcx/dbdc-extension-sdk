@@ -25,7 +25,7 @@ instance get its own stack and TLS on top of the wasi-libc that Rust ships?
 
 ## Evidence
 
-`packages/dbdcx-testhost-native/tests/threads.rs` on the probe worker: distinct stacks and TLS for the owner and two
+`packages/dbdcx-test-native/tests/threads.rs` on the probe worker: distinct stacks and TLS for the owner and two
 attached instances, independent thread-locals, shared state kept across attaching, `thread-spawn` rejected outside a
 reservation, 3 × 2,000 concurrent allocations across instances, exit and join of every reserved thread.
 
