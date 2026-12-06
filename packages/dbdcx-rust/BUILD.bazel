@@ -1,7 +1,7 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
-# The crate `dbdcx`. Its worker exports are meant for wasm32; workers link it through rust_worker (bazel/wasm.bzl).
+# The crate `dbdcx`. Its worker exports are meant for wasm32; workers link it through dbdcx_rust (bazel/defs.bzl).
 rust_library(
     name = "dbdcx",
     srcs = glob(["src/**/*.rs"]),

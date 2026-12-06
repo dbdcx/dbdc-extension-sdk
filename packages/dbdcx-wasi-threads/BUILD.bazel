@@ -1,5 +1,5 @@
 # The thread attach for wasi-libc, assembled for wasm32-wasip1-threads by the clang of wasi-sdk. Linked into every
-# Rust worker by rust_worker (bazel/wasm.bzl); exported from the worker as dbdcx_thread_attach.
+# Rust worker by dbdcx_rust (bazel/wasm.bzl); exported from the worker as dbdcx_thread_attach.
 genrule(
     name = "thread_attach",
     srcs = ["src/thread_attach.s"],

@@ -39,17 +39,19 @@ packages/
   dbdcx-cpp/                     headers, library, wasi-sdk toolchain file, `dbdcx_add_extension()`
   dbdcx-go/                      after the Go spike
 examples/<extension>/<language>/ double, echo, integers, sort, enrich, geocode (HTTP)
-bazel/                           rules (wasm.bzl, lint.bzl), platforms, crate universes, patches
+bazel/                           rules (defs.bzl: the public ones), platforms, crate universes, patches
 tests/conformance/               cases: metadata, Arrow inputs, expected outputs, operation scripts
 ```
 
 The repository builds with Bazel, like dashql: one build graph across languages and targets, with pinned toolchains
-(rules_rust with the wasm targets, wasi-sdk, flatc). `rust_worker` (`bazel/wasm.bzl`) builds a crate for the platform
-`wasm32-wasip1-threads` and links the thread attach of `dbdcx-wasi-threads`; host tests depend on the worker modules as
-data. Crates come from isolated crate universes (`bazel/crates/*.MODULE.bazel`). rustfmt and clippy are tests tagged
-`lint`. The published packages additionally carry the native manifests their users need (a `Cargo.toml` for the
-`dbdcx` crate, CMake files for C++), checked in CI to build the examples outside Bazel. People who use the
-SDK need `cargo add dbdcx` and `find_package(dbdcx)` to work, and crates.io needs plain Cargo.
+(rules_rust with the wasm targets, wasi-sdk, flatc). `bazel/defs.bzl` holds the public rules. `dbdcx_rust` builds an
+extension `<name>.wasm` from Rust sources: for the platform `wasm32-wasip1-threads`, which it checks, and linked with
+the thread attach of `dbdcx-wasi-threads`. Host tests depend on the extensions as data. Planned are `dbdcx_cc`, the same
+for C++, and `dbdcx_test`, which runs the tests of an extension natively and in browsers. Crates come from isolated
+crate universes (`bazel/crates/*.MODULE.bazel`). rustfmt and clippy are tests tagged `lint`. The published packages
+additionally carry the native manifests their users need (a `Cargo.toml` for the `dbdcx` crate, CMake files for C++),
+checked in CI to build the examples outside Bazel. People who use the SDK need `cargo add dbdcx` and
+`find_package(dbdcx)` to work, and crates.io needs plain Cargo.
 
 ## Extensions And Test Hosts
 
@@ -153,7 +155,7 @@ Scalar functions implement only `consume` on one batch and return one column; th
 - **No timing.** Tests wait for conditions, not durations (see `AGENTS.md`): the test extensions in
   `dbdcx-test-extensions` spin until their yield flag is set or until their partners arrive, the mock HTTP of both test
   hosts holds responses until enough requests are in flight.
-- **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example and on its extracted worker.
+- **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
   `dbdcx-test-core` with instances in parallel and HTTP on tokio, the yield flag, preemption with epoch interruption,
   deadlines, a parked lock holder, HTTP waits around the morsels, and cancellation.

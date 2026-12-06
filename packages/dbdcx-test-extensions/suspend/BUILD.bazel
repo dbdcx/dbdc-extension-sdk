@@ -1,8 +1,8 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
-load("//bazel:wasm.bzl", "rust_worker")
 
 # Test extension of both test hosts, native and web: table functions that suspend on HTTP, emit, yield, spin and hold locks
-rust_worker(
+dbdcx_rust(
     name = "suspend",
     srcs = ["src/lib.rs"],
     crate_name = "dbdcx_suspend",

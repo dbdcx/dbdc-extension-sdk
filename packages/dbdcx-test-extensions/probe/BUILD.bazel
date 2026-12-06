@@ -1,8 +1,8 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
-load("//bazel:wasm.bzl", "rust_worker")
 
 # Test worker of the conformance host: stack, TLS and shared-state probes
-rust_worker(
+dbdcx_rust(
     name = "probe",
     srcs = ["src/lib.rs"],
     crate_name = "dbdcx_probe",
