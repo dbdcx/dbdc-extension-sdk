@@ -16,7 +16,7 @@ use crate::worker::abi::Error;
 /// `Self` is the state of the step, shared by its locals. It owns what the step needs, usually the result of the step
 /// before it.
 pub trait WorkStep<F: Function>: Sized + Send + Sync + 'static {
-    /// The state of one local: one morsel at a time.
+    /// The state of one local: one morsel at a time. `()` for none.
     type LocalState: Send + 'static;
 
     /// What the host learns about the step before it runs.
@@ -27,11 +27,14 @@ pub trait WorkStep<F: Function>: Sized + Send + Sync + 'static {
         async { Ok(()) }
     }
 
+    /// The state of a new local. Can be left out if `LocalState` is `()`.
     fn prepare_local_state(
         &self,
-        setup: &LocalStepSetup,
-        cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>>;
+        _setup: &LocalStepSetup,
+        _cx: &HostContext,
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> {
+        async { no_state() }
+    }
 
     /// Claims one morsel and does it, or returns [`Morsel::Done`].
     fn work(&self, local: &mut Self::LocalState, cx: &mut Context) -> impl Future<Output = Result<Morsel, Error>>;
@@ -62,7 +65,7 @@ pub trait WorkStep<F: Function>: Sized + Send + Sync + 'static {
 /// The step of a table input: its locals consume the batches that the host delivers. Returned by
 /// [`Function::input_step`]. `Self` is the state of the step, shared by its locals.
 pub trait InputStep<F: Function>: Sized + Send + Sync + 'static {
-    /// The state of one local: one batch at a time.
+    /// The state of one local: one batch at a time. `()` for none.
     type LocalState: Send + 'static;
 
     /// Before the first local, once the host knows how it runs the step.
@@ -70,11 +73,14 @@ pub trait InputStep<F: Function>: Sized + Send + Sync + 'static {
         async { Ok(()) }
     }
 
+    /// The state of a new local. Can be left out if `LocalState` is `()`.
     fn prepare_local_state(
         &self,
-        setup: &LocalStepSetup,
-        cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>>;
+        _setup: &LocalStepSetup,
+        _cx: &HostContext,
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> {
+        async { no_state() }
+    }
 
     /// One batch of the input: an Arrow IPC stream.
     fn consume(
@@ -122,6 +128,21 @@ pub(super) enum LocalOperation {
     Consume,
     Work,
     FinishLocalState,
+}
+
+/// The state if a function or a step leaves out the hook that prepares it: only `()`. Another type does not compile,
+/// unless it has no size; then it is an error at runtime.
+pub(super) fn no_state<T: 'static>() -> Result<T, Error> {
+    const {
+        assert!(
+            size_of::<T>() == 0,
+            "this state is not (): implement the hook that prepares it"
+        )
+    }
+    (Box::new(()) as Box<dyn Any>)
+        .downcast::<T>()
+        .map(|state| *state)
+        .map_err(|_| Error::new("a state is not (), but the hook that prepares it is missing"))
 }
 
 /// What both kinds of steps have in common.

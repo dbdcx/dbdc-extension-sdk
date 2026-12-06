@@ -115,10 +115,12 @@ A scalar and a source function (`Result<T>` stands for `Result<T, dbdcx::Error>`
 struct Double;
 
 impl ScalarFunction for Double {
-    async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType> { Ok(DataType::Int64) }
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
+    type GlobalState = ();
+    type LocalState = ();
 
-    async fn evaluate(&self, batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef> {
+    async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType> { Ok(DataType::Int64) }
+
+    async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef> {
         let values = batch.column(0).as_primitive::<Int64Type>();
         Ok(Arc::new(values.iter().map(|v| v.map(|v| 2 * v)).collect::<Int64Array>()))
     }
@@ -127,17 +129,20 @@ impl ScalarFunction for Double {
 struct Integers { next: AtomicI64, stop: i64 }
 
 impl SourceFunction for Integers {
-    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
-    async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
+    type GlobalState = Self;
+    type LocalState = ();
 
-    fn options(&self) -> StepOptions {
-        StepOptions::new("integers").unit(Unit::Rows).estimate(self.stop as u64)
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
+    async fn prepare_global_state(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
+
+    fn options(global: &Self) -> StepOptions {
+        StepOptions::new("integers").unit(Unit::Rows).estimate(global.stop as u64)
     }
 
-    async fn work(&self, cx: &mut Context) -> Result<Morsel> {
-        let first = self.next.fetch_add(1024, Ordering::Relaxed);
-        if first >= self.stop { return Ok(Morsel::Done) }
-        let last = (first + 1024).min(self.stop);
+    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel> {
+        let first = global.next.fetch_add(1024, Ordering::Relaxed);
+        if first >= global.stop { return Ok(Morsel::Done) }
+        let last = (first + 1024).min(global.stop);
         cx.emit_batch(&batch_of(first..last)?).await?;
         cx.progress((last - first) as u64);
         Ok(Morsel::More)
@@ -147,12 +152,23 @@ impl SourceFunction for Integers {
 dbdcx::export! { scalar "double" => Double, source "integers" => Integers }
 ```
 
-The SDK supplies the steps of both. `evaluate` gets a `HostContext`, so it can wait on HTTP, but not emit; the SDK emits
-the column and checks that it has one value per row. Batches are Arrow record batches: `read_batch` decodes the input of
-`consume`, `Context::emit_batch` encodes an output.
+The SDK supplies the steps of both. They have two states:
+
+| State | Prepared by | Contract | Use |
+| --- | --- | --- | --- |
+| `GlobalState` | `prepare_global_state`, once per query | Query state | Shared by every local at the same time, e.g. a model or the counter that claims morsels |
+| `LocalState` | `prepare_local_state`, once per local | Local step state | One batch or morsel at a time without locks, e.g. a parser, a scratch buffer, an open reader |
+
+A state can be `()`, and its hook is then left out. With another type, leaving out the hook does not compile. The host
+decides how many locals there are and which batches they get, so the results of a scalar function must not depend on its
+local state. A thread-local is no replacement: a batch that waits can continue on another instance.
+
+`evaluate` gets a `HostContext`, so it can wait on HTTP, but not emit; the SDK emits the column and checks that it has
+one value per row. Batches are Arrow record batches: `read_batch` decodes the input of `consume`, `Context::emit_batch`
+encodes an output.
 
 In the general form, a function and its steps are separate types. The function is the query state; a step owns what it
-needs and is the state that its locals share:
+needs and is the state that its locals share. Its `prepare_local_state` can be left out for `()` too:
 
 | Contract | Rust |
 | --- | --- |

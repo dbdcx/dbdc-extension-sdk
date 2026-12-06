@@ -73,6 +73,22 @@ fn a_scalar_function_waits_on_http_and_limits_its_parallelism() {
 }
 
 #[test]
+fn a_scalar_function_keeps_local_state_between_batches() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    let call = metadata("batch_number", Kind::Scalar, &[("first", 5)]);
+    // The function is serial: one local evaluates every batch, on whichever instance is idle
+    let inputs = [vec![vec![1, 2], vec![3, 4], vec![5, 6]]];
+    let run = try_run(&worker, &pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
+    assert_eq!(
+        outputs(&run.outputs),
+        [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],
+        "the local starts where the query says and counts its batches"
+    );
+    pool.release().unwrap();
+}
+
+#[test]
 fn a_source_emits_every_row_once() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 2).unwrap();

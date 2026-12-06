@@ -138,6 +138,20 @@ describe('the host module', () => {
         assertEqual(run.values.sort(), [[2, 4, 6], [8]], 'one output per batch with one value per row');
     });
 
+    it('keeps the local state of a scalar function between batches', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'batch_number',
+            scalar: true,
+            settings: { first: 5 },
+            locals: 4,
+            inputs: [[[1, 2], [3, 4], [5, 6]]],
+        });
+        assertEqual(run.values.sort(), [[5, 5], [6, 6], [7, 7]], 'one local counts its batches');
+    });
+
     it('runs a source function with Arrow output', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension,

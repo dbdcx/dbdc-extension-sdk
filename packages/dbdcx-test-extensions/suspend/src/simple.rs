@@ -7,7 +7,8 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
-    Context, Description, HostContext, Metadata, Morsel, ScalarFunction, SourceFunction, StepOptions, Unit,
+    Context, Description, HostContext, LocalStepSetup, Metadata, Morsel, ScalarFunction, SourceFunction, StepOptions,
+    Unit,
 };
 
 use crate::{fetch_page, setting};
@@ -26,19 +27,22 @@ pub struct Double {
 }
 
 impl ScalarFunction for Double {
+    type GlobalState = Self;
+    type LocalState = ();
+
     async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType, Error> {
         Ok(DataType::Int64)
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             drop_rows: setting(metadata, "drop_rows")? as usize,
         })
     }
 
-    async fn evaluate(&self, batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
+    async fn evaluate(global: &Self, _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
         let values = argument(batch)?;
-        let results = values.iter().skip(self.drop_rows).map(|value| value.map(|v| 2 * v));
+        let results = values.iter().skip(global.drop_rows).map(|value| value.map(|v| 2 * v));
         Ok(Arc::new(results.collect::<Int64Array>()))
     }
 }
@@ -47,6 +51,9 @@ impl ScalarFunction for Double {
 pub struct PageLength;
 
 impl ScalarFunction for PageLength {
+    type GlobalState = ();
+    type LocalState = ();
+
     async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType, Error> {
         Ok(DataType::Int64)
     }
@@ -55,17 +62,49 @@ impl ScalarFunction for PageLength {
         Ok(2)
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self)
-    }
-
-    async fn evaluate(&self, batch: &RecordBatch, cx: &HostContext) -> Result<ArrayRef, Error> {
+    async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, cx: &HostContext) -> Result<ArrayRef, Error> {
         let mut lengths = Vec::with_capacity(batch.num_rows());
         for page in argument(batch)?.values() {
             let page = u32::try_from(*page).map_err(|_| Error::new(format!("there is no page {page}")))?;
             lengths.push(fetch_page(cx, page).await?.len() as i64);
         }
         Ok(Arc::new(Int64Array::from(lengths)))
+    }
+}
+
+/// The number of the batch among those of its local, for every row: a local counts in its state, from the setting
+/// `first`. The function is serial, so one local counts every batch.
+pub struct BatchNumber {
+    first: i64,
+}
+
+impl ScalarFunction for BatchNumber {
+    type GlobalState = Self;
+    /// The number of the next batch
+    type LocalState = i64;
+
+    async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType, Error> {
+        Ok(DataType::Int64)
+    }
+
+    fn max_parallelism(_: &Metadata) -> Result<u32, Error> {
+        Ok(1)
+    }
+
+    async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self {
+            first: i64::try_from(setting(metadata, "first")?).map_err(|_| Error::new("first is too large"))?,
+        })
+    }
+
+    async fn prepare_local_state(global: &Self, _: &LocalStepSetup, _: &HostContext) -> Result<i64, Error> {
+        Ok(global.first)
+    }
+
+    async fn evaluate(_: &Self, next: &mut i64, batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
+        let number = *next;
+        *next += 1;
+        Ok(Arc::new(Int64Array::from(vec![number; batch.num_rows()])))
     }
 }
 
@@ -84,29 +123,32 @@ impl Integers {
 }
 
 impl SourceFunction for Integers {
+    type GlobalState = Self;
+    type LocalState = ();
+
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Description::from_schema(&Self::schema())
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             next: AtomicI64::new(0),
             count: i64::try_from(setting(metadata, "count")?).map_err(|_| Error::new("count is too large"))?,
         })
     }
 
-    fn options(&self) -> StepOptions {
+    fn options(global: &Self) -> StepOptions {
         StepOptions::new("integers")
             .unit(Unit::Rows)
-            .estimate(self.count as u64)
+            .estimate(global.count as u64)
     }
 
-    async fn work(&self, cx: &mut Context) -> Result<Morsel, Error> {
-        let first = self.next.fetch_add(Self::BATCH, Ordering::Relaxed);
-        if first >= self.count {
+    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        let first = global.next.fetch_add(Self::BATCH, Ordering::Relaxed);
+        if first >= global.count {
             return Ok(Morsel::Done);
         }
-        let values = Int64Array::from_iter_values(first..self.count.min(first + Self::BATCH));
+        let values = Int64Array::from_iter_values(first..global.count.min(first + Self::BATCH));
         cx.progress(values.len() as u64);
         let batch = RecordBatch::try_new(Arc::new(Self::schema()), vec![Arc::new(values)])
             .map_err(|e| Error::new(format!("invalid batch: {e}")))?;

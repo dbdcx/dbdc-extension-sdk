@@ -236,10 +236,6 @@ impl WorkStep<EnrichRows> for BuildSet {
         StepOptions::new("build the set").max_parallelism(1)
     }
 
-    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
-
     async fn work(&self, _: &mut (), _: &mut Context) -> Result<Morsel, Error> {
         self.set
             .set(self.values.iter().copied().collect())
@@ -262,10 +258,6 @@ struct Probe(Arc<BTreeSet<i64>>);
 
 impl InputStep<EnrichRows> for Probe {
     type LocalState = ();
-
-    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
 
     async fn consume(&self, _: &mut (), cx: &mut Context, input: &[u8]) -> Result<(), Error> {
         for value in values(input)?.into_iter().filter(|value| self.0.contains(value)) {
@@ -305,10 +297,6 @@ struct FetchValues;
 
 impl InputStep<FetchRows> for FetchValues {
     type LocalState = ();
-
-    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
-    }
 
     async fn consume(&self, _: &mut (), cx: &mut Context, input: &[u8]) -> Result<(), Error> {
         let mut row = 0;
