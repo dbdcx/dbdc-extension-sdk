@@ -1,0 +1,166 @@
+// Payloads of the functions capability of dbdcx 0.1.0.
+// Normative description: docs/contract/functions/v0.1.0.md
+//
+// Metadata is written by the host and read by the guest; Description and Step are written by the guest and read by
+// the host. Types and values are Arrow; secrets and the report layout are in worker.fbs.
+
+include "../worker/worker.fbs";
+
+namespace dbdcx.functions;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Metadata
+//
+// Types and values are Arrow (functions contract, Arrow): a type is an Arrow field, a list of types an Arrow
+// schema-only IPC stream, values a one-row Arrow IPC stream.
+
+enum ArgumentSource : ubyte {
+    /// A column of input 0.
+    Input,
+    /// A value in the metadata.
+    Metadata,
+}
+
+/// A scalar argument. Its type is field `field` of `Metadata.scalar_arguments`, its value (source Metadata) that
+/// field's value in the one row of that stream.
+table ScalarArgument {
+    name: string;
+    /// The field of this argument in `Metadata.scalar_arguments`.
+    field: uint;
+    constant: bool;
+    source: ArgumentSource;
+    /// Source Input: the field of input 0.
+    field_index: uint;
+    /// Source Metadata: false means unknown at this stage, not NULL; the row then holds NULL.
+    value_available: bool;
+}
+
+table TableInput {
+    name: string;
+    /// Index of this input in the operator's inputs.
+    input: uint;
+    /// Schema-only Arrow IPC stream of the input's columns, in the order of its batches.
+    schema: [ubyte];
+}
+
+table SchemaArgument {
+    name: string;
+    /// Schema-only Arrow IPC stream.
+    schema: [ubyte];
+}
+
+table QualifiedName {
+    database: string;
+    schema: string;
+    table: string;
+}
+
+table Property {
+    key: string (key);
+    value: string;
+}
+
+table LeafTable {
+    qualified_name: QualifiedName;
+    properties: [Property];
+}
+
+table TableReference {
+    name: string;
+    qualified_name: QualifiedName;
+    /// Schema-only Arrow IPC stream of the table's columns.
+    schema: [ubyte];
+    /// Requested properties, e.g. `total-records`.
+    properties: [Property];
+    leaf_tables: [LeafTable];
+}
+
+union ArgumentData {
+    ScalarArgument,
+    TableInput,
+    SchemaArgument,
+    TableReference,
+}
+
+table Argument {
+    data: ArgumentData;
+}
+
+enum FunctionKind : ubyte {
+    Scalar,
+    Table,
+}
+
+table Metadata {
+    /// Selector of the implementation; may differ from the SQL name.
+    name: string;
+    kind: FunctionKind;
+    /// In SQL order, including expanded variadic arguments.
+    arguments: [Argument];
+    /// Arrow IPC stream: one field per scalar argument (its type) and one row (the values of metadata arguments).
+    scalar_arguments: [ubyte];
+    /// Schema-only Arrow IPC stream of the result. Absent: unknown. A schema without fields: known and empty.
+    result_schema: [ubyte];
+    /// Absent: no projection requested. Present: the requested output column indexes.
+    projection: [uint];
+    /// Arrow IPC stream: one field per setting of the extension, one row with the values in effect for the call site.
+    settings: [ubyte];
+    /// The secret types the call site may use.
+    secrets: [dbdcx.worker.SecretBinding];
+}
+
+root_type Metadata;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Description and steps
+
+enum MetricKind : ubyte {
+    /// Reports are deltas; the host sums them.
+    Counter,
+    /// Reports are the current value; the host keeps the latest.
+    Gauge,
+    /// Reports are values; the host keeps the maximum.
+    Maximum,
+}
+
+table MetricDescriptor {
+    id: uint;
+    name: string;
+    unit: string;
+    kind: MetricKind;
+}
+
+table Description {
+    /// Schema-only Arrow IPC stream of the output.
+    schema: [ubyte];
+    /// Inputs whose pipelines the output may stream into; empty means fully blocking.
+    streaming_inputs: [uint];
+    metrics: [MetricDescriptor];
+}
+
+enum StepKind : ubyte {
+    /// Morsels are batches of `input`, delivered by the host.
+    Input,
+    /// Morsels are claimed by the extension.
+    Work,
+}
+
+enum ProgressUnit : ubyte {
+    None,
+    Rows,
+    Bytes,
+    Items,
+}
+
+table Step {
+    id: uint;
+    label: string;
+    kind: StepKind;
+    /// Kind Input: the input index.
+    input: uint;
+    emits: bool;
+    /// Maximum morsels in flight; 0 = no limit, 1 = serial.
+    max_parallel: uint;
+    unit: ProgressUnit;
+    estimated_total: ulong = null;
+}

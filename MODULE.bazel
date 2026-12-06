@@ -1,0 +1,137 @@
+module(
+    name = "dbdcx",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+# rules_rust parses wasm32-wasip1-threads with the system "threads"; the patch parses it like wasm32-wasip1
+single_version_override(
+    module_name = "rules_rust",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_rust_wasip1_threads.patch"],
+    version = "0.75.0",
+)
+bazel_dep(name = "rules_shell", version = "0.8.0")
+
+# The host module of the browser tests: a Rust crate for wasm32-unknown-unknown through wasm-bindgen
+bazel_dep(name = "rules_rust_wasm_bindgen", version = "0.75.0")
+
+# Browser tests: Node.js, npm packages (Vite, Mocha, Playwright) and the browsers of Playwright
+bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
+bazel_dep(name = "aspect_rules_js", version = "3.6.1")
+bazel_dep(name = "rules_nodejs", version = "6.7.7")
+
+# flatc and the FlatBuffers runtimes of the payload schemas (spec/*/*.fbs)
+bazel_dep(name = "flatbuffers", version = "25.12.19.bcr.1")
+
+# Rust: host tools and tests, wasm32-wasip1-threads for workers, wasm32-unknown-unknown for the browser host module.
+# wasm32-wasip1 is not registered: it has the same constraints as wasm32-wasip1-threads.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    extra_target_triples = [
+        "wasm32-wasip1-threads",
+        "wasm32-unknown-unknown",
+    ],
+    # Hashes of the Linux x86_64 archives; Bazel prints the missing ones for other hosts
+    sha256s = {
+        "cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638",
+        "clippy-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7",
+        "llvm-tools-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "0b5daa0ac9606041741552495a5bd8824623afe723a05d7f5deb657264c696bd",
+        "rust-std-1.100.1-wasm32-wasip1-threads.tar.xz": "b6db019e62a8a68d7a2a248d99ada147c5b1d70a7ba1dffeb7790beb3a8a9f0e",
+        "rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1",
+        "rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e",
+    },
+    versions = ["1.100.1"],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+include("//bazel/crates:crates.MODULE.bazel")
+
+# wasi-sdk: clang for the assembly of dbdcx-wasi-threads, later the toolchain of the C++ SDK. One archive per exec
+# platform, selected by //bazel:wasi_sdk.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+WASI_SDK_VERSION = "34"
+
+[
+    http_archive(
+        name = "wasi_sdk_" + platform,
+        build_file = "//bazel:wasi_sdk.BUILD",
+        sha256 = sha256,
+        strip_prefix = "wasi-sdk-%s.0-%s" % (WASI_SDK_VERSION, archive_platform),
+        urls = ["https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-%s/wasi-sdk-%s.0-%s.tar.gz" % (
+            WASI_SDK_VERSION,
+            WASI_SDK_VERSION,
+            archive_platform,
+        )],
+    )
+    for platform, archive_platform, sha256 in [
+        ("linux_x86_64", "x86_64-linux", "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"),
+        ("linux_arm64", "arm64-linux", "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971"),
+        ("macos_arm64", "arm64-macos", "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9"),
+        ("macos_x86_64", "x86_64-macos", "87d27fa8adc68dee59bfbf2e22a6d34ef717c34d6bf1d8af2a56fc929d9ce0eb"),
+    ]
+]
+
+# Node.js of the browser tests and of Vite
+node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
+node.toolchain(node_version = "24.22.1")
+use_repo(node, "nodejs_toolchains")
+
+register_toolchains("@nodejs_toolchains//:all")
+
+bazel_lib_toolchains = use_extension("@aspect_bazel_lib//lib:extensions.bzl", "toolchains")
+bazel_lib_toolchains.copy_to_directory()
+use_repo(bazel_lib_toolchains, "copy_to_directory_toolchains")
+
+register_toolchains("@copy_to_directory_toolchains//:all")
+
+# npm packages from pnpm-lock.yaml; update it with: bazel run -- @pnpm//:pnpm --dir $PWD install --lockfile-only
+npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm", dev_dependency = True)
+npm.npm_translate_lock(
+    name = "npm",
+    data = [
+        "//:package.json",
+        "//:pnpm-workspace.yaml",
+    ],
+    pnpm_lock = "//:pnpm-lock.yaml",
+    verify_node_modules_ignored = "//:.bazelignore",
+    # The native binaries of Vite 8 (rolldown, lightningcss), found from the top-level node_modules, like dashql
+    public_hoist_packages = {
+        "@rolldown/binding-darwin-arm64": [""],
+        "@rolldown/binding-darwin-x64": [""],
+        "@rolldown/binding-linux-x64-gnu": [""],
+        "@rolldown/binding-linux-arm64-gnu": [""],
+        "lightningcss-darwin-arm64": [""],
+        "lightningcss-darwin-x64": [""],
+        "lightningcss-linux-x64-gnu": [""],
+        "lightningcss-linux-arm64-gnu": [""],
+    },
+)
+use_repo(npm, "npm")
+
+pnpm = use_extension("@aspect_rules_js//npm:extensions.bzl", "pnpm")
+use_repo(pnpm, "pnpm")
+
+# The browsers of Playwright, pinned to the revisions of playwright-core (bazel/playwright.bzl)
+playwright = use_repo_rule("//bazel:playwright.bzl", "playwright_repository")
+
+playwright(
+    name = "playwright_chromium",
+    browser = "chromium",
+)
+
+playwright(
+    name = "playwright_firefox",
+    browser = "firefox",
+)
+
+playwright(
+    name = "playwright_webkit",
+    browser = "webkit",
+)

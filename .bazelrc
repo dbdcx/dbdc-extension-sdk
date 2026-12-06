@@ -1,0 +1,15 @@
+# Local overrides (gitignored)
+try-import %workspace%/.bazelrc.user
+
+common --enable_platform_specific_config
+# Crate universes are isolated per use (bazel/crates/*.MODULE.bazel)
+common --experimental_isolated_extension_usages
+
+# Host C/C++ (flatc) with clang, like dashql
+build:linux --repo_env=CC=clang
+
+# Clippy of the clippy tests (bazel/lint.bzl) fails on any warning
+build --@rules_rust//rust/settings:clippy_flags=-Dwarnings
+
+test --test_output=errors
+test:verbose --test_output=all

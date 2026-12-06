@@ -1,0 +1,58 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
+
+# The reference host of the contracts
+rust_library(
+    name = "dbdcx_testhost_native",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "dbdcx_testhost_native",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/dbdcx-testhost-core:dbdcx_testhost_core",
+        "@crates//:getrandom",
+        "@crates//:tokio",
+        "@crates//:wasmtime",
+    ],
+)
+
+rust_test(
+    name = "threads_test",
+    srcs = ["tests/threads.rs"],
+    data = ["//packages/dbdcx-testhost-native/workers/probe"],
+    env = {"DBDCX_PROBE_WASM": "$(rootpath //packages/dbdcx-testhost-native/workers/probe)"},
+    deps = [":dbdcx_testhost_native"],
+)
+
+[
+    rust_test(
+        name = test + "_test",
+        srcs = [
+            "tests/common.rs",
+            "tests/%s.rs" % test,
+        ],
+        crate_root = "tests/%s.rs" % test,
+        data = ["//packages/dbdcx-testhost-native/workers/suspend"],
+        env = {"DBDCX_SUSPEND_WASM": "$(rootpath //packages/dbdcx-testhost-native/workers/suspend)"},
+        deps = [
+            ":dbdcx_testhost_native",
+            "//packages/dbdcx-testhost-core:dbdcx_testhost_core",
+            "@crates//:tokio",
+            "@crates//:wasmtime",
+        ],
+    )
+    for test in [
+        "coroutine",
+        "suspension",
+        "preemption",
+    ]
+]
+
+rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))
+
+clippy_test(deps = [
+    ":coroutine_test",
+    ":dbdcx_testhost_native",
+    ":preemption_test",
+    ":suspension_test",
+    ":threads_test",
+])

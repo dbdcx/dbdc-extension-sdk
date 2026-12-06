@@ -1,0 +1,4 @@
+packages:
+  - '.'
+# No package of the browser tests needs install scripts
+allowBuilds: {}

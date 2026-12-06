@@ -1,0 +1,40 @@
+name: Build
+
+on:
+    workflow_call:
+        inputs:
+            commit:
+                required: true
+                type: string
+
+jobs:
+    test:
+        name: Test
+        # The WebKit of Playwright is the build for Ubuntu 26.04 (bazel/playwright.bzl)
+        runs-on: ubuntu-26.04
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  ref: ${{ inputs.commit }}
+
+            - name: Update the package lists
+              shell: bash
+              run: sudo apt-get update
+
+            # Host C/C++ (flatc) builds with clang (.bazelrc)
+            - name: Install clang
+              shell: bash
+              run: sudo apt-get install -y clang lld
+
+            - uses: ./.github/actions/install-webkit-libraries
+
+            # Bazelisk reads .bazelversion; MODULE.bazel pins every toolchain and the browsers
+            - uses: bazel-contrib/setup-bazel@0.15.0
+              with:
+                  bazelisk-cache: true
+                  disk-cache: ${{ github.workflow }}
+                  repository-cache: true
+
+            # Rust, the native test hosts, the browser tests in Chromium, Firefox and WebKit, rustfmt and clippy
+            - name: Test
+              run: bazel test //...

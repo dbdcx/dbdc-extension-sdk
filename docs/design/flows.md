@@ -1,0 +1,223 @@
+# Flows
+
+Representative data flows during execution, from the contracts ([worker](../contract/worker/v0.1.0.md),
+[functions](../contract/functions/v0.1.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
+
+## Where The Bytes Live
+
+Everything crosses between host and worker through the shared heap. Who allocates a region also decides when it is
+released; the host never frees what the guest keeps, and the guest never frees what the host owns.
+
+```mermaid
+flowchart LR
+    subgraph heap [Shared heap of the worker]
+        meta[Operation input<br/>Metadata FlatBuffer + Arrow parts]
+        input[Input buffer of a local<br/>one Arrow IPC stream]
+        record[Result record<br/>one per instance, 16 bytes]
+        output[Offered output<br/>Arrow IPC stream]
+        payload[Terminal payload<br/>Step, Description, error text]
+        report[Report buffer<br/>one per local]
+        flag[Yield flag<br/>one per instance]
+        state[Shared and local state<br/>suspended futures]
+    end
+    host((Host))
+    guest((Worker))
+    host -- "alloc, write, free after the operation" --> meta
+    host -- "dbdcx_worker_input, write" --> input
+    host -- "read after every step" --> record
+    host -- "copy at -1" --> output
+    host -- "copy, then dbdcx_worker_free" --> payload
+    host -- "read at morsel boundaries" --> report
+    host -- "write 0 or 1" --> flag
+    guest -- "parse, copy what it keeps" --> meta
+    guest -- "decode, borrowed until the morsel ends" --> input
+    guest -- "write on every step" --> record
+    guest -- "keeps until resume or cancel" --> output
+    guest -- "allocates" --> payload
+    guest -- "rewrites, valid until the next operation" --> report
+    guest -- "atomic load" --> flag
+    guest -- "owns" --> state
+```
+
+## A Call Site Starts
+
+The metadata travels once per operation that needs it; the guest copies what it keeps, the host frees the input when
+the step returns. Handles and steps come back through the result record.
+
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant M as Shared heap
+    participant W as Worker (instance 0)
+    H->>W: dbdcx_worker_alloc(n)
+    H->>M: write Metadata (name, kind, arguments; Arrow: scalar arguments, settings, schemas)
+    H->>W: step(create-shared, input = metadata)
+    W->>M: parse Metadata, decode Arrow settings and constants
+    W->>M: shared state, registered under a handle
+    W-->>H: 0, record.value = shared handle
+    H->>W: dbdcx_worker_free(metadata)
+    H->>W: step(start, shared)
+    W->>M: Step FlatBuffer as terminal payload
+    W-->>H: 0, record = {payload, length}
+    H->>M: copy Step
+    H->>W: dbdcx_worker_free(payload)
+    H->>W: step(create-local, shared, input = step id + metadata)
+    W-->>H: 0, record.value = local handle
+```
+
+## An Input Morsel With Output
+
+A batch goes into the local's input buffer, the guest decodes it in place, builds an output stream in its own memory
+and offers it. The host copies the output before it resumes; the guest frees it afterwards. The report closes the
+morsel.
+
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant M as Shared heap
+    participant W as Worker
+    H->>W: dbdcx_worker_input(local, n)
+    W-->>H: offset of the local's input buffer
+    H->>M: write the batch (Arrow IPC stream)
+    H->>W: step(consume, local, offset, n)
+    W->>M: decode the batch in place (borrowed views)
+    W->>M: build an output stream (Arrow IPC)
+    W-->>H: -1, record = {output offset, length, continuation}
+    H->>M: copy the output, pass it downstream
+    H->>W: step(resume, continuation)
+    W->>M: free the output, write the report (progress, metrics, status)
+    W-->>H: 0, record.report = report offset
+    H->>M: read the report
+    Note over H,M: the input buffer is the local's again: the next batch reuses it
+```
+
+## Instances
+
+The owner initializes the heap once; every further instance attaches to a thread reserved by the owner and gets its
+own stack, TLS and yield flag. Any instance can then run any step.
+
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant O as Owner instance
+    participant N as New instance
+    H->>O: dbdcx_thread_create(stack_bytes)
+    O->>H: wasi.thread-spawn(start_argument)
+    H-->>O: thread id
+    O-->>H: thread handle
+    H->>N: instantiate on the shared memory (data initialized once, not again)
+    H->>N: dbdcx_thread_attach(start_argument)
+    Note over N: stack pointer and TLS of the reserved thread
+    H->>N: dbdcx_worker_yield_flag()
+    Note over H,N: ... steps ...
+    H->>N: wasi_thread_start(thread id, start_argument)
+    H->>O: dbdcx_thread_join(thread handle)
+```
+
+## A Call Site: Steps And Morsels
+
+A function is an operator made of steps. Locals work on a step's morsels; `finish-step` is the barrier that returns
+the next step.
+
+```mermaid
+flowchart TD
+    describe[describe] --> create[create-shared] --> start[start → step]
+    start --> locals
+    subgraph step [one step]
+        locals[create-local × n] --> morsels
+        morsels{input step?}
+        morsels -- yes --> consume[consume batch]
+        morsels -- no --> work[work → report]
+        consume --> consume
+        work -- more --> work
+        consume -- input exhausted --> finish[finish-local, drop-local]
+        work -- done --> finish
+    end
+    finish --> barrier[finish-step]
+    barrier -- next step --> locals
+    barrier -- none --> drop[drop-shared]
+```
+
+## A Morsel That Suspends
+
+Every suspension returns from the step: the instance is free, the morsel's state is a future in the heap, and the
+continuation resumes on any instance. The functions contract has the full sequence of a table function.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running: step(work)
+    Running --> Output: -1 output offered
+    Running --> Http: -2 waiting on HTTP
+    Running --> Yielded: -3 yield flag
+    Output --> Running: host took the output → resume (any instance)
+    Http --> Running: request ready → resume (any instance)
+    Yielded --> Running: rescheduled → resume (any instance)
+    Output --> Canceled: cancel
+    Http --> Canceled: cancel
+    Yielded --> Canceled: cancel
+    Running --> [*]: 0 report
+    Canceled --> [*]
+```
+
+## Preemption
+
+A step that never suspends is handled in three levels (worker contract, Scheduling).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running
+    Running --> Soft: time slice over
+    Soft --> Suspended: guest checks the yield flag → -3
+    Soft --> Hard: grace period over
+    Hard --> Parked: epoch tick parks the step (same instance)
+    Parked --> Running: resumed before new steps start
+    Parked --> Kill: deadline
+    Running --> Kill: deadline
+    Kill --> [*]: trap, discard the worker and its memory
+    Suspended --> [*]
+```
+
+## HTTP With A Secret
+
+The worker names a secret binding; the host resolves the user's secret and adds the credentials. The values never
+enter guest memory.
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant H as Host
+    participant S as Secrets of the host
+    participant API as https://api.example.com
+    W->>H: http.start(binding 3, GET https://api.example.com/v1/items)
+    H->>S: binding 3 → secret of type ext.api_key, longest scope match for the URL
+    S-->>H: secret "team_key", scope https://api.example.com/v1/
+    H->>H: URL within scope and granted origins
+    H->>API: GET /v1/items, Authorization: Bearer ••••
+    H-->>W: request id
+    W-->>H: step returns -2
+    API-->>H: 200
+    H->>W: resume: ready, take_response, read_body
+```
+
+## The Test Hosts
+
+The same host core runs natively and in browsers. Natively it drives wasmtime instances; in a browser it is a
+WebAssembly module itself, running in a Web Worker and driving the extension's instances through JavaScript.
+
+```mermaid
+flowchart LR
+    subgraph native [Native test host]
+        core1[dbdcx-testhost-core<br/>coroutine scheduler] --> wt[wasmtime instances<br/>shared memory]
+        core1 --> tokio[HTTP on tokio]
+    end
+    subgraph browser [Browser test page]
+        mocha[Mocha in the page] --> ww
+        subgraph ww [Web Worker]
+            core2[dbdcx-testhost-web: dbdcx-testhost-core<br/>compiled to wasm32, coroutine scheduler] --> js[JavaScript engine adapter]
+            js --> inst[extension instances<br/>shared WebAssembly.Memory]
+            core2 --> fetch[HTTP through fetch]
+        end
+    end
+    ext[(Extension module)] --> wt
+    ext --> inst
+```

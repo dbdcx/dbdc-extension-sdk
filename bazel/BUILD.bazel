@@ -1,0 +1,55 @@
+load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# Firefox and WebKit of Playwright as one folder each; their launchers find the browser next to them (browser_test.bzl)
+copy_to_directory(
+    name = "playwright_firefox",
+    srcs = ["@playwright_firefox//:runtime"],
+    include_external_repositories = ["*playwright_firefox"],
+    out = "playwright_firefox",
+    visibility = ["//visibility:public"],
+)
+
+copy_to_directory(
+    name = "playwright_webkit",
+    srcs = ["@playwright_webkit//:runtime"],
+    include_external_repositories = ["*playwright_webkit"],
+    out = "playwright_webkit",
+    visibility = ["//visibility:public"],
+)
+
+exports_files([
+    "clippy_test.sh",
+    "rustfmt_test.sh",
+])
+
+# wasi-sdk of the exec platform: its clang, and every file of the SDK for actions that need more
+alias(
+    name = "wasi_clang",
+    actual = select({
+        "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:bin/clang",
+        "//bazel/platforms:linux_arm64": "@wasi_sdk_linux_arm64//:bin/clang",
+        "//bazel/platforms:macos_arm64": "@wasi_sdk_macos_arm64//:bin/clang",
+        "//bazel/platforms:macos_x86_64": "@wasi_sdk_macos_x86_64//:bin/clang",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "wasi_sdk",
+    actual = select({
+        "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:all",
+        "//bazel/platforms:linux_arm64": "@wasi_sdk_linux_arm64//:all",
+        "//bazel/platforms:macos_arm64": "@wasi_sdk_macos_arm64//:all",
+        "//bazel/platforms:macos_x86_64": "@wasi_sdk_macos_x86_64//:all",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+# Formats the Rust files of the repo: bazel run //bazel:rustfmt [-- <path>...]
+sh_binary(
+    name = "rustfmt",
+    srcs = ["rustfmt.sh"],
+    args = ["$(rootpath @rules_rust//rust/toolchain:current_rustfmt_toolchain)"],
+    data = ["@rules_rust//rust/toolchain:current_rustfmt_toolchain"],
+)

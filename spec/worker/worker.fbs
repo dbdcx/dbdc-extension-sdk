@@ -1,0 +1,111 @@
+// Payloads shared by every capability of dbdcx 0.1.0: the extension manifest, secrets at a call site, and the layout
+// of reports. Types and values are Arrow (functions contract, Arrow). Normative description: docs/contract/worker/v0.1.0.md
+
+namespace dbdcx.worker;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Manifest: the custom section `dbdcx-manifest`, read by the host without running the worker
+
+table Capability {
+    /// E.g. "functions".
+    name: string;
+    /// The capability contract version, e.g. "0.1.0".
+    version: string;
+}
+
+enum SettingScope : ubyte {
+    /// Set per session; a session value overrides the global one.
+    Session,
+    /// Set for every session, by an administrator.
+    Global,
+}
+
+/// A configuration option of the extension, set by users as `<extension>.<name>`. Its type and default are the field
+/// of the same name in `Manifest.setting_defaults`.
+table SettingDescriptor {
+    name: string;
+    description: string;
+    scope: SettingScope;
+}
+
+table SecretField {
+    name: string;
+    description: string;
+    /// Sensitive fields are never shown, logged or exported in clear text.
+    sensitive: bool;
+    required: bool;
+}
+
+/// A parameter of an HTTP authentication; `{field}` in the value is the value of that field of the secret.
+table AuthParameter {
+    key: string (key);
+    value: string;
+}
+
+/// How the host applies a secret to an HTTP request: a scheme that the host implements and its parameters, e.g.
+/// `header` {name: "Authorization", value: "Bearer {token}"}, `query` {name, value}, `basic` {user, password},
+/// `aws-sigv4` {access_key, secret_key, region, service}.
+table HttpAuth {
+    scheme: string;
+    parameters: [AuthParameter];
+}
+
+/// A kind of credential the extension uses, created by users as secrets of type `<extension>.<name>`.
+table SecretType {
+    name: string;
+    description: string;
+    fields: [SecretField];
+    /// Providers that can produce the fields, e.g. "config", "environment", "oauth2".
+    providers: [string];
+    /// How the host applies a secret of this type to an HTTP request; all entries apply in order.
+    http_auth: [HttpAuth];
+    /// Whether the worker may read the fields (dbdcx:worker/secrets). Secrets must also allow it.
+    readable: bool;
+}
+
+table Manifest {
+    /// The extension's name, the prefix of its settings and secret types.
+    name: string;
+    version: string;
+    capabilities: [Capability];
+    settings: [SettingDescriptor];
+    /// Arrow IPC stream: one field per setting (its type) and one row (its default; NULL if none).
+    setting_defaults: [ubyte];
+    secret_types: [SecretType];
+}
+
+root_type Manifest;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Secrets at a call site, in the metadata of capabilities
+
+/// A secret type the call site may use. The worker passes `binding` to dbdcx:worker/http and dbdcx:worker/secrets;
+/// it never learns the secret's name or values unless it reads them.
+table SecretBinding {
+    /// The secret type, without the extension prefix.
+    type: string;
+    /// Nonzero id, valid for the call site.
+    binding: uint;
+    /// Set when the user named a secret for the call; otherwise the host resolves one per request.
+    explicit: bool;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Report: a raw little-endian struct at WorkerResult.report, not a FlatBuffer; declared here to fix its layout
+
+struct ReportHeader {
+    /// Bit 0 done, bit 1 has estimated_total, bit 2 has status.
+    flags: uint;
+    metric_count: uint;
+    progress: ulong;
+    estimated_total: ulong;
+    status_ptr: uint;
+    status_len: uint;
+}
+
+/// `metric_count` of these follow the header.
+struct ReportMetric {
+    id: uint;
+    reserved: uint;
+    value: ulong;
+}

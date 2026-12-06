@@ -1,0 +1,48 @@
+# Crate universe @crates of the repository: host tools and tests (native) and workers (wasm32-wasip1-threads).
+#
+# The specs below are the only place that declares crate versions and features. BUILD files pick crates with
+# @crates//:<name>. After editing a spec, repin: CARGO_BAZEL_REPIN=1 bazel build //...
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
+
+# Payloads (spec/*.fbs); must match the flatc of MODULE.bazel
+crate.spec(package = "flatbuffers", version = "=25.12.19")
+
+# Types and values: Arrow IPC streams (settings, arguments, input, output), in workers and hosts
+crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
+crate.spec(package = "arrow-buffer", default_features = False, version = "=60.1.0")
+crate.spec(package = "arrow-ipc", default_features = False, version = "=60.1.0")
+crate.spec(package = "arrow-schema", default_features = False, version = "=60.1.0")
+
+# The coroutine scheduler of the host core (FuturesUnordered)
+crate.spec(package = "futures", default_features = False, features = ["alloc", "async-await"], version = "0.3")
+
+# The memory limits of a worker module, read by hosts that create its memory (the browser host module)
+crate.spec(package = "wasmparser", version = "0.243")
+
+# The browser host module; wasm-bindgen must match the CLI of rules_rust_wasm_bindgen (MODULE.bazel)
+crate.spec(package = "wasm-bindgen", version = "=0.2.121")
+crate.spec(package = "js-sys", version = "0.3")
+crate.spec(package = "wasm-bindgen-futures", version = "0.4")
+
+# The engine of the native test host: shared memories, threads, epoch interruption
+crate.spec(package = "wasmtime", version = "=51.0.1")
+
+# random_get of the preview1 shim
+crate.spec(package = "getrandom", version = "0.3")
+
+# Native I/O of the native test host (HTTP of workers)
+crate.spec(package = "tokio", features = ["rt-multi-thread", "sync", "time", "macros"], version = "1")
+
+crate.from_specs(
+    name = "crates",
+    cargo_lockfile = "//bazel/crates:lock/Cargo.lock",
+    supported_platform_triples = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "wasm32-wasip1-threads",
+        "wasm32-unknown-unknown",
+    ],
+)
+use_repo(crate, "crates")

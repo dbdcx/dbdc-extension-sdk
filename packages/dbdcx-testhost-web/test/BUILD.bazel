@@ -1,0 +1,78 @@
+load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@npm//:vite/package_json.bzl", vite_bin = "bin")
+load("//bazel:browser_test.bzl", "browser_test")
+
+copy_to_bin(
+    name = "srcs",
+    srcs = glob([
+        "*.js",
+        "*.mjs",
+        "*.html",
+    ]),
+)
+
+# The host module (wasm-bindgen glue and its wasm), imported by worker.js from ./host
+copy_to_directory(
+    name = "host",
+    srcs = ["//packages/dbdcx-testhost-web:bindgen"],
+    out = "host",
+    root_paths = ["packages/dbdcx-testhost-web/bindgen"],
+)
+
+# The mock pages that the extension fetches: pages/<n>.txt holds "page <n>"
+PAGES = 32
+
+genrule(
+    name = "pages",
+    outs = ["public/pages/%d.txt" % page for page in range(PAGES)],
+    cmd = " && ".join([
+        "printf 'page %d' > $(location public/pages/%d.txt)" % (page, page)
+        for page in range(PAGES)
+    ]),
+)
+
+# The extension under test, next to the pages
+genrule(
+    name = "extension",
+    srcs = ["//packages/dbdcx-testhost-native/workers/suspend"],
+    outs = ["public/suspend.wasm"],
+    cmd = "cp $< $@",
+)
+
+# The test site, a static bundle with relative paths; the same files can be published on GitHub Pages
+vite_bin.vite(
+    name = "site",
+    srcs = [
+        ":extension",
+        ":host",
+        ":pages",
+        ":srcs",
+        "//:node_modules/mocha",
+        "//:node_modules/vite",
+    ],
+    args = [
+        "build",
+        "--config",
+        "vite.config.mjs",
+        "--outDir",
+        "site",
+    ],
+    chdir = package_name(),
+    out_dirs = ["site"],
+    visibility = ["//visibility:public"],
+)
+
+[
+    browser_test(
+        name = "test_" + browser,
+        browser = browser,
+        bundle = ":site",
+        entry_point = "driver.mjs",
+    )
+    for browser in [
+        "chromium",
+        "firefox",
+        "webkit",
+    ]
+]

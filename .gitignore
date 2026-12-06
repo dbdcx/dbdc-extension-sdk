@@ -1,0 +1,7 @@
+/bazel-*
+.bazelrc.user
+*.wasm
+!tests/**/*.wasm
+# rust-analyzer flycheck of editors
+/target
+node_modules/

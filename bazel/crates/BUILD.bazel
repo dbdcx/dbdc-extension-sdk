@@ -1,0 +1,2 @@
+# The Cargo lockfile of the crate universe declared in crates.MODULE.bazel
+exports_files(["lock/Cargo.lock"])

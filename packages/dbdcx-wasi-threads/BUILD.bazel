@@ -1,0 +1,14 @@
+# The thread attach for wasi-libc, assembled for wasm32-wasip1-threads by the clang of wasi-sdk. Linked into every
+# Rust worker by rust_worker (bazel/wasm.bzl); exported from the worker as dbdcx_thread_attach.
+genrule(
+    name = "thread_attach",
+    srcs = ["src/thread_attach.s"],
+    outs = ["thread_attach.o"],
+    # Objects linked into a shared memory need the atomics and bulk-memory features
+    cmd = "$(execpath //bazel:wasi_clang) --target=wasm32-wasip1-threads -matomics -mbulk-memory -c $< -o $@",
+    tools = [
+        "//bazel:wasi_clang",
+        "//bazel:wasi_sdk",
+    ],
+    visibility = ["//visibility:public"],
+)

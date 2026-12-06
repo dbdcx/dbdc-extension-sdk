@@ -1,0 +1,10 @@
+{
+    "name": "dbdcx-sdk",
+    "private": true,
+    "type": "module",
+    "devDependencies": {
+        "mocha": "^12.0.3",
+        "playwright-core": "1.65.1",
+        "vite": "^8.3.8"
+    }
+}

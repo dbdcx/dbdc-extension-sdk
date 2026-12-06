@@ -1,0 +1,15 @@
+load("//bazel:lint.bzl", "rustfmt_test")
+load("//bazel:wasm.bzl", "rust_worker")
+
+# Test worker of the conformance host: table functions that suspend on HTTP, emit, yield, spin and hold locks
+rust_worker(
+    name = "suspend",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_suspend",
+    visibility = [
+        "//packages/dbdcx-testhost-native:__pkg__",
+        "//packages/dbdcx-testhost-web/test:__pkg__",
+    ],
+)
+
+rustfmt_test()
