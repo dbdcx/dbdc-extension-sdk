@@ -91,7 +91,8 @@ class InstanceWorker {
 }
 
 /// Holds every response until `needed` requests were sent, so that many morsels wait on HTTP at once whatever the
-/// timing. If it never opens, responses are released after a minute and `opened` stays false.
+/// timing. If it never opens, the run hangs and the test fails with its timeout. It has no timer to release responses:
+/// a timer also wakes the host worker and so hides hangs of later tests.
 class Gate {
     opened: boolean;
     private sent = 0;
@@ -107,10 +108,7 @@ class Gate {
             for (const release of this.waiting.splice(0)) release();
         }
         if (this.opened) return Promise.resolve();
-        return new Promise(resolve => {
-            this.waiting.push(resolve);
-            setTimeout(resolve, 60_000);
-        });
+        return new Promise(resolve => this.waiting.push(resolve));
     }
 }
 
@@ -138,7 +136,8 @@ export class Engine {
         options: { instances: number; base: string; gateRequests?: number; yieldOnDispatch?: boolean },
     ): Promise<Engine> {
         const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
-        const module = await WebAssembly.compile(bytes);
+        // Synchronously, which workers may: WebKit can fail to wake an idle worker when WebAssembly.compile is done
+        const module = new WebAssembly.Module(bytes);
         const [initial, maximum] = host.memoryLimits(bytes);
         const memory = new WebAssembly.Memory({ initial, maximum, shared: true });
         const owner = new InstanceWorker(host);

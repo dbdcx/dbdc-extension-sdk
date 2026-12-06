@@ -1,12 +1,18 @@
 // The host worker: the host module (dbdcx-test-core compiled to wasm32) and the engine of the extension's instance
 // workers. The page sends scenarios; the host module runs them with its scheduler.
 
-import init, * as host from '../wasm/dbdcx_test_web';
+import * as host from '../wasm/dbdcx_test_web';
 import { Engine } from './engine';
 import type { HostRequest, HostResponse, WorkerScope } from './protocol';
 
 const scope = self as unknown as WorkerScope<HostRequest, HostResponse>;
-const ready = init();
+const ready = load();
+
+/// Loads the host module. Compiled and instantiated synchronously, like the extension (engine.ts).
+async function load(): Promise<void> {
+    const response = await fetch(new URL('../wasm/dbdcx_test_web_bg.wasm', import.meta.url));
+    host.initSync({ module: await response.arrayBuffer() });
+}
 
 interface ExtensionArgs {
     extension: string;

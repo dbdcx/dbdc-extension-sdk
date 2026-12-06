@@ -25,7 +25,7 @@ let exports: Record<string, Export> = {};
 let reservation: { startArgument: number | null } | null = null;
 let lastThreadId = 0;
 
-function instantiate(message: Extract<ToInstance, { type: 'init' }>): Promise<WebAssembly.Instance> {
+function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembly.Instance {
     const signal = new Int32Array(message.channel, 0, 1);
     const value = new BigInt64Array(message.channel, 8, 1);
     // A synchronous call of the host: post it and wait until the host worker wrote the value
@@ -52,13 +52,14 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): Promise<We
         wasi_snapshot_preview1: preview1(message.module, message.memory),
         'dbdcx:worker/http': http,
     };
-    return WebAssembly.instantiate(message.module, imports as unknown as WebAssembly.Imports);
+    // Synchronously, like the compilation in engine.ts
+    return new WebAssembly.Instance(message.module, imports as unknown as WebAssembly.Imports);
 }
 
 async function handle(message: ToInstance): Promise<void> {
     switch (message.type) {
         case 'init': {
-            const instance = await instantiate(message);
+            const instance = instantiate(message);
             exports = instance.exports as unknown as Record<string, Export>;
             if (message.role === 'owner') exports._initialize();
             else exports.dbdcx_thread_attach(message.startArgument);

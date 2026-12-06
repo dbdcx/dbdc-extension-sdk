@@ -147,6 +147,8 @@ The browser test host maps the same model onto workers:
   workers, never on the page's main thread.
 - The host worker keeps a reference to every instance worker until it terminates it. Firefox may collect a worker that
   only its own pending calls refer to, and those calls then never complete.
+- Both kinds of workers compile and instantiate modules synchronously, which is allowed in workers. WebKit can fail to
+  wake an idle worker when `WebAssembly.compile` is done; the worker then sleeps until another event arrives.
 - Shared memory needs cross-origin isolation (COOP and COEP headers).
 - There is no preemption: the yield flag and short steps are all a browser host has. Browsers also throttle timers in
   workers (WebKit heavily), so nothing may depend on them.
