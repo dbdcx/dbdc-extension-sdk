@@ -10,7 +10,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, LocalSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit};
+use dbdcx::functions::{
+    Context, Description, Function, LocalStepSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit,
+};
 use dbdcx::worker::http::Request;
 
 /// Metric of wait_for_yield_request: how often it yielded.
@@ -42,13 +44,13 @@ pub struct FetchPages {
 
 impl Function for FetchPages {
     type StepState = ();
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(metadata: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(metadata: &Metadata) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
         Ok(Self {
             next: AtomicU32::new(0),
@@ -56,7 +58,7 @@ impl Function for FetchPages {
         })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(Some(
             Step::new(1, "fetch")
                 .emits()
@@ -65,11 +67,11 @@ impl Function for FetchPages {
         ))
     }
 
-    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
+    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
         Ok(())
     }
 
@@ -98,26 +100,26 @@ impl Function for Rendezvous {
     /// The morsels that arrived
     type StepState = AtomicU32;
     /// Whether this local's morsel met the others
-    type LocalState = bool;
+    type LocalStepState = bool;
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(metadata: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(metadata: &Metadata) -> Result<Self, Error> {
         let parties = u32::try_from(setting(metadata, "parties")?).map_err(|_| Error::new("too many parties"))?;
         Ok(Self { parties })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "rendezvous").emits()))
     }
 
-    fn setup_step(&self, _: &StepSetup) -> Result<AtomicU32, Error> {
+    fn prepare_step(&self, _: &StepSetup) -> Result<AtomicU32, Error> {
         Ok(AtomicU32::new(0))
     }
 
-    fn setup_local(&self, _: &AtomicU32, _: &LocalSetup) -> Result<bool, Error> {
+    fn prepare_local_step_state(&self, _: &AtomicU32, _: &LocalStepSetup) -> Result<bool, Error> {
         Ok(false)
     }
 
@@ -142,27 +144,27 @@ pub struct WaitForYieldRequest {
 
 impl Function for WaitForYieldRequest {
     type StepState = ();
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(_: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "wait for a yield request").emits()))
     }
 
-    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
+    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
         Ok(())
     }
 
@@ -186,27 +188,27 @@ pub struct SpinUntilFlag {
 
 impl Function for SpinUntilFlag {
     type StepState = ();
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(_: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "spin until the flag").emits()))
     }
 
-    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
+    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
         Ok(())
     }
 
@@ -220,8 +222,8 @@ impl Function for SpinUntilFlag {
     }
 }
 
-/// A chain of `steps` work steps: `start` returns step 1, each `finish_step` the next. Every step has one morsel, which
-/// emits `step <id>`; the step state holds the id that the host passed to `setup_step`. Setting: `steps`.
+/// A chain of `steps` work steps: `first_work_step` returns step 1, each `finish_step` the next. Every step has one morsel, which
+/// emits `step <id>`; the step state holds the id that the host passed to `prepare_step`. Setting: `steps`.
 pub struct Chain {
     steps: u32,
 }
@@ -238,22 +240,22 @@ fn chain_step(id: u32) -> Step {
 
 impl Function for Chain {
     type StepState = ChainStep;
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(metadata: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(metadata: &Metadata) -> Result<Self, Error> {
         let steps = u32::try_from(setting(metadata, "steps")?).map_err(|_| Error::new("too many steps"))?;
         Ok(Self { steps })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok((self.steps > 0).then(|| chain_step(1)))
     }
 
-    fn setup_step(&self, setup: &StepSetup) -> Result<ChainStep, Error> {
+    fn prepare_step(&self, setup: &StepSetup) -> Result<ChainStep, Error> {
         match &setup.kind {
             StepKind::Work(step) => Ok(ChainStep {
                 id: step.id,
@@ -263,7 +265,7 @@ impl Function for Chain {
         }
     }
 
-    fn setup_local(&self, _: &ChainStep, _: &LocalSetup) -> Result<(), Error> {
+    fn prepare_local_step_state(&self, _: &ChainStep, _: &LocalStepSetup) -> Result<(), Error> {
         Ok(())
     }
 
@@ -293,27 +295,27 @@ pub struct LockHold {
 
 impl Function for LockHold {
     type StepState = ();
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(_: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "lock hold").emits()))
     }
 
-    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
+    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
         Ok(())
     }
 
@@ -343,27 +345,27 @@ pub struct LockTouch {
 
 impl Function for LockTouch {
     type StepState = ();
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn setup_query(_: &Metadata) -> Result<Self, Error> {
+    fn prepare_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Option<Step>, Error> {
+    fn first_work_step(&self) -> Result<Option<Step>, Error> {
         Ok(Some(Step::new(1, "lock touch").emits()))
     }
 
-    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
+    fn prepare_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<(), Error> {
         Ok(())
     }
 

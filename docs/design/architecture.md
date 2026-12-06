@@ -105,15 +105,15 @@ struct Integers { next: AtomicI64, stop: i64 }
 
 impl Function for Integers {
     type StepState = ();
-    type LocalState = ();
+    type LocalStepState = ();
 
     fn describe(meta: &Metadata) -> Result<Description> { Description::from_result_columns(meta) }
-    fn setup_query(meta: &Metadata) -> Result<Self> { /* read `count` */ }
-    fn start(&self) -> Result<Option<Step>> {
+    fn prepare_query(meta: &Metadata) -> Result<Self> { /* read `count` */ }
+    fn first_work_step(&self) -> Result<Option<Step>> {
         Ok(Some(Step::new(1, "integers").emits().unit(Unit::Rows).estimate(self.stop as u64)))
     }
-    fn setup_step(&self, _: &StepSetup) -> Result<()> { Ok(()) }
-    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<()> { Ok(()) }
+    fn prepare_step(&self, _: &StepSetup) -> Result<()> { Ok(()) }
+    fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup) -> Result<()> { Ok(()) }
 
     async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel> {
         let first = self.next.fetch_add(1024, Ordering::Relaxed);

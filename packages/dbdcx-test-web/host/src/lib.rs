@@ -241,18 +241,18 @@ fn to_js(error: Error) -> JsValue {
 
 /// Sets up a query, its first work step and one local of it, on instance 0.
 async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<(u32, u32, u32)> {
-    let query = functions::setup_query(engine, 0, metadata).await?;
-    let first = functions::start(engine, 0, query)
+    let query = functions::prepare_query(engine, 0, metadata).await?;
+    let first = functions::first_work_step(engine, 0, query)
         .await?
         .ok_or_else(|| Error::new("no work step"))?;
-    let (step, locals) = functions::setup_work_step(engine, query, &first, 1).await?;
+    let (step, locals) = functions::prepare_work_step(engine, query, &first, 1).await?;
     let local = locals.first().copied().ok_or_else(|| Error::new("no local"))?;
     Ok((query, step, local))
 }
 
 /// Destroys what `call_site` set up, children first.
 async fn destroy_call_site(engine: &WebEngine, query: u32, step: u32, local: u32) -> dbdcx_test_core::Result<()> {
-    functions::destroy_local(engine, 0, local).await?;
+    functions::destroy_local_step_state(engine, 0, local).await?;
     functions::destroy_step(engine, 0, step).await?;
     functions::destroy_query(engine, 0, query).await
 }

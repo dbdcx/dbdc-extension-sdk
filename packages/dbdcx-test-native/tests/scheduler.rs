@@ -76,9 +76,12 @@ fn a_continuation_resumes_on_another_instance() {
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let metadata = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
-        let query = functions::setup_query(&pool, 0, &metadata).await.unwrap();
-        let first = functions::start(&pool, 0, query).await.unwrap().expect("a work step");
-        let (step, locals) = functions::setup_work_step(&pool, query, &first, 1).await.unwrap();
+        let query = functions::prepare_query(&pool, 0, &metadata).await.unwrap();
+        let first = functions::first_work_step(&pool, 0, query)
+            .await
+            .unwrap()
+            .expect("a work step");
+        let (step, locals) = functions::prepare_work_step(&pool, query, &first, 1).await.unwrap();
         let local = locals[0];
 
         // Suspends on instance 0 ...
@@ -103,7 +106,7 @@ fn a_continuation_resumes_on_another_instance() {
             panic!("expected the end of the morsel");
         };
         assert_eq!(report.progress, 1);
-        functions::destroy_local(&pool, 0, local).await.unwrap();
+        functions::destroy_local_step_state(&pool, 0, local).await.unwrap();
         functions::destroy_step(&pool, 0, step).await.unwrap();
         functions::destroy_query(&pool, 0, query).await.unwrap();
     });

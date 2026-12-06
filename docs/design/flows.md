@@ -6,9 +6,9 @@ Representative data flows during execution, from the contracts ([worker](../cont
 
 ## A Call Site Starts
 
-The metadata travels once, to `setup-query`; the guest copies what it keeps, the host frees the input when the step
+The metadata travels once, to `prepare-query`; the guest copies what it keeps, the host frees the input when the step
 returns. Handles and steps come back through the result record; the host tells each step and local what it knows in
-`StepSetup` and `LocalSetup`.
+`StepSetup` and `LocalStepSetup`.
 
 ```mermaid
 sequenceDiagram
@@ -17,19 +17,19 @@ sequenceDiagram
     participant W as Worker (instance 0)
     H->>W: dbdcx_worker_alloc(n)
     H->>M: write Metadata (name, kind, arguments) and Arrow parts (scalar arguments, settings, schemas)
-    H->>W: step(setup-query, input = metadata)
+    H->>W: step(prepare-query, input = metadata)
     W->>M: parse Metadata, decode Arrow settings and constants
     W->>M: query state, registered under a handle
     W-->>H: 0, record.value = query handle
     H->>W: dbdcx_worker_free(metadata)
-    H->>W: step(start, query)
+    H->>W: step(first-work-step, query)
     W->>M: Step FlatBuffer as terminal payload (or none)
     W-->>H: 0, record = {payload, length}
     H->>M: copy Step
     H->>W: dbdcx_worker_free(payload)
-    H->>W: step(setup-step, query, input = StepSetup {work, step, parallelism})
+    H->>W: step(prepare-step, query, input = StepSetup {work, step, parallelism})
     W-->>H: 0, record.value = step handle
-    H->>W: step(setup-local, step, input = LocalSetup {index})
+    H->>W: step(prepare-local-step-state, step, input = LocalStepSetup {index})
     W-->>H: 0, record.value = local handle
 ```
 
@@ -85,32 +85,32 @@ sequenceDiagram
 ## A Call Site: Steps And Morsels
 
 A function is an operator made of steps, each parallel inside. The host runs the input steps of its plan; each step's
-`finish-step` names at most one next work step; `start` begins the final chain once every input is done. `finish-*`
-runs on the success path, `destroy-*` always.
+`finish-step` names at most one next work step; `first-work-step` begins the final chain once every input is
+done. `finish-*` runs on the success path, `destroy-*` always.
 
 ```mermaid
 flowchart TD
-    query[setup-query] --> inputs
+    query[prepare-query] --> inputs
     subgraph inputs [input steps, planned by the host]
         breaking[breaking inputs, possibly in parallel] --> pipelined[pipelined input]
     end
-    inputs --> start[start → step?]
-    start -- step --> setupstep
+    inputs --> first[first-work-step → step?]
+    first -- step --> preparestep
     subgraph one [one step]
-        setupstep[setup-step] --> locals[setup-local × n]
+        preparestep[prepare-step] --> locals[prepare-local-step-state × n]
         locals --> morsels{input step?}
         morsels -- yes --> consume[consume batch]
         morsels -- no --> work[work → report]
         consume --> consume
         work -- more --> work
-        consume -- input exhausted --> finishlocal[finish-local, destroy-local]
+        consume -- input exhausted --> finishlocal[finish-local-step-state, destroy-local-step-state]
         work -- done --> finishlocal
         finishlocal --> finishstep[finish-step → next step?]
         finishstep --> destroystep[destroy-step]
     end
-    destroystep -- next step --> setupstep
+    destroystep -- next step --> preparestep
     destroystep -- none --> destroy[destroy-query]
-    start -- none --> destroy
+    first -- none --> destroy
 ```
 
 ## A Morsel That Suspends

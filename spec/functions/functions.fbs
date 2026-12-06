@@ -1,8 +1,9 @@
 // Payloads of the functions capability of dbdcx 0.1.0.
 // Normative description: docs/contract/functions/v0.1.0.md
 //
-// Metadata, StepSetup and LocalSetup are written by the host and read by the guest; Description and Step are written
-// by the guest and read by the host. Types and values are Arrow; secrets and the report layout are in worker.fbs.
+// Metadata, StepSetup and LocalStepSetup are written by the host and read by the guest; Description and Step are
+// written by the guest and read by the host. Types and values are Arrow; secrets and the report layout are in
+// worker.fbs.
 
 include "../worker/worker.fbs";
 
@@ -15,14 +16,14 @@ namespace dbdcx.functions;
 enum Operation : ushort {
     /// 0x0100
     Describe = 256,
-    SetupQuery,
-    Start,
-    SetupStep,
-    SetupLocal,
+    PrepareQuery,
+    FirstWorkStep,
+    PrepareStep,
+    PrepareLocalStepState,
     Consume,
     Work,
-    FinishLocal,
-    DestroyLocal,
+    FinishLocalStepState,
+    DestroyLocalStepState,
     FinishStep,
     DestroyStep,
     /// 0x010b
@@ -175,7 +176,7 @@ enum ProgressUnit : ubyte {
     Items,
 }
 
-/// A work step, returned by `start` and `finish-step`: morsels that the extension claims, without input.
+/// A work step, returned by `first-work-step` and `finish-step`: morsels that the extension claims, without input.
 table Step {
     /// Chosen by the extension; the same step may run again.
     id: uint;
@@ -194,7 +195,7 @@ enum StepKind : ubyte {
     Work,
 }
 
-/// What the host tells `setup-step` about the step it starts.
+/// What the host tells `prepare-step` about the step it starts.
 table StepSetup {
     kind: StepKind;
     /// Kind Input: the input index.
@@ -207,8 +208,8 @@ table StepSetup {
     estimated_rows: ulong = null;
 }
 
-/// What the host tells `setup-local` about the local it starts.
-table LocalSetup {
+/// What the host tells `prepare-local-step-state` about the local it starts.
+table LocalStepSetup {
     /// The index of the local among the step's locals, from 0.
     index: uint;
 }

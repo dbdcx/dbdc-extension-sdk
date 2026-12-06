@@ -25,7 +25,7 @@ pub enum Unit {
     Items,
 }
 
-/// A work step, returned by `start` and `finish_step`: morsels that the extension claims, without input.
+/// A work step, returned by `first_work_step` and `finish_step`: morsels that the extension claims, without input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: u32,
@@ -110,7 +110,7 @@ impl Step {
     }
 }
 
-/// The step that `setup_step` starts.
+/// The step that `prepare_step` starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepKind {
     /// The host consumes this table input through the step.
@@ -119,7 +119,7 @@ pub enum StepKind {
     Work(Step),
 }
 
-/// What the host tells `setup_step`.
+/// What the host tells `prepare_step`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepSetup {
     pub kind: StepKind,
@@ -150,17 +150,17 @@ impl StepSetup {
     }
 }
 
-/// What the host tells `setup_local`.
+/// What the host tells `prepare_local_step_state`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LocalSetup {
+pub struct LocalStepSetup {
     /// The index of the local among the step's locals, from 0.
     pub index: u32,
 }
 
-impl LocalSetup {
+impl LocalStepSetup {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let setup =
-            flatbuffers::root::<fb::LocalSetup>(bytes).map_err(|e| Error::new(format!("invalid LocalSetup: {e}")))?;
+        let setup = flatbuffers::root::<fb::LocalStepSetup>(bytes)
+            .map_err(|e| Error::new(format!("invalid LocalStepSetup: {e}")))?;
         Ok(Self { index: setup.index() })
     }
 }

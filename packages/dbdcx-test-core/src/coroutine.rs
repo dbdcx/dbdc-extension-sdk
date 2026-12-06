@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::functions::{self, OP_FINISH_LOCAL, OP_WORK, Step};
+use crate::functions::{self, OP_FINISH_LOCAL_STEP_STATE, OP_WORK, Step};
 use crate::{Engine, EngineExt, Error, HttpRequest, HttpResponse, HttpTable, Report, Result, Status};
 
 /// Sends HTTP requests: a mock natively, `fetch` in a browser.
@@ -51,7 +51,7 @@ enum Job {
     Work {
         local: u32,
     },
-    /// finish-local, then destroy-local
+    /// finish-local-step-state, then destroy-local-step-state
     Finish {
         local: u32,
     },
@@ -73,7 +73,7 @@ impl Job {
     fn operation(&self) -> u32 {
         match self {
             Job::Work { .. } => OP_WORK,
-            Job::Finish { .. } => OP_FINISH_LOCAL,
+            Job::Finish { .. } => OP_FINISH_LOCAL_STEP_STATE,
             Job::Resume { operation, .. } => *operation,
         }
     }
@@ -89,7 +89,7 @@ enum Event {
     Response(u32, HttpResponse),
 }
 
-/// Runs a call site without table input to completion: the chain of work steps from `start`, each step with
+/// Runs a call site without table input to completion: the chain of work steps from `first_work_step`, each step with
 /// `locals` locals, then destroys the query. Input steps belong to hosts that feed table input.
 pub async fn run_call_site(
     engine: &dyn Engine,
@@ -98,8 +98,8 @@ pub async fn run_call_site(
     metadata: &[u8],
     options: &Options,
 ) -> Result<Run> {
-    let query = functions::setup_query(engine, 0, metadata).await?;
-    let mut next = functions::start(engine, 0, query).await?;
+    let query = functions::prepare_query(engine, 0, metadata).await?;
+    let mut next = functions::first_work_step(engine, 0, query).await?;
     let mut run = Run::default();
     while let Some(step) = next {
         next = run_work_step(engine, http, transport, query, &step, options, &mut run).await?;
@@ -112,8 +112,8 @@ pub async fn run_call_site(
 async fn run_job(engine: &dyn Engine, instance: usize, job: Job) -> Finished {
     let status = match job {
         Job::Work { local } => engine.step_raw(instance, OP_WORK, local, 0, 0).await,
-        Job::Finish { local } => match engine.step_raw(instance, OP_FINISH_LOCAL, local, 0, 0).await {
-            Ok(Status::Done { value, payload, report }) => functions::destroy_local(engine, instance, local)
+        Job::Finish { local } => match engine.step_raw(instance, OP_FINISH_LOCAL_STEP_STATE, local, 0, 0).await {
+            Ok(Status::Done { value, payload, report }) => functions::destroy_local_step_state(engine, instance, local)
                 .await
                 .map(|()| Status::Done { value, payload, report }),
             other => other,
@@ -135,7 +135,7 @@ async fn run_work_step(
 ) -> Result<Option<Step>> {
     let lock = || http.lock().map_err(|_| Error::new("the HTTP table is poisoned"));
     let locals = options.locals.max(1) as u32;
-    let (handle, locals) = functions::setup_work_step(engine, query, step, locals).await?;
+    let (handle, locals) = functions::prepare_work_step(engine, query, step, locals).await?;
     let mut ready: VecDeque<Job> = locals.into_iter().map(|local| Job::Work { local }).collect();
     let mut active = ready.len();
     let mut idle: VecDeque<usize> = (0..engine.instances()).collect();
@@ -195,7 +195,7 @@ async fn run_work_step(
             Status::Done { report, .. } => {
                 let done = report.as_ref().is_some_and(|report| report.done);
                 run.reports.extend(report);
-                if operation == OP_FINISH_LOCAL {
+                if operation == OP_FINISH_LOCAL_STEP_STATE {
                     active -= 1;
                 } else if done {
                     ready.push_back(Job::Finish { local });
