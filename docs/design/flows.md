@@ -3,41 +3,6 @@
 Representative data flows during execution, from the contracts ([worker](../contract/worker/v0.1.0.md),
 [functions](../contract/functions/v0.1.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
 
-## Where The Bytes Live
-
-Everything crosses between host and worker through the shared heap. Who allocates a region also decides when it is
-released; the host never frees what the guest keeps, and the guest never frees what the host owns.
-
-```mermaid
-flowchart LR
-    subgraph heap [Shared heap of the worker]
-        meta[Operation input<br/>Metadata FlatBuffer + Arrow parts]
-        input[Input buffer of a local<br/>one Arrow IPC stream]
-        record[Result record<br/>one per instance, 16 bytes]
-        output[Offered output<br/>Arrow IPC stream]
-        payload[Terminal payload<br/>Step, Description, error text]
-        report[Report buffer<br/>one per local]
-        flag[Yield flag<br/>one per instance]
-        state[Shared and local state<br/>suspended futures]
-    end
-    host((Host))
-    guest((Worker))
-    host -- "alloc, write, free after the operation" --> meta
-    host -- "dbdcx_worker_input, write" --> input
-    host -- "read after every step" --> record
-    host -- "copy at -1" --> output
-    host -- "copy, then dbdcx_worker_free" --> payload
-    host -- "read at morsel boundaries" --> report
-    host -- "write 0 or 1" --> flag
-    guest -- "parse, copy what it keeps" --> meta
-    guest -- "decode, borrowed until the morsel ends" --> input
-    guest -- "write on every step" --> record
-    guest -- "keeps until resume or cancel" --> output
-    guest -- "allocates" --> payload
-    guest -- "rewrites, valid until the next operation" --> report
-    guest -- "atomic load" --> flag
-    guest -- "owns" --> state
-```
 
 ## A Call Site Starts
 
@@ -51,7 +16,7 @@ sequenceDiagram
     participant M as Shared heap
     participant W as Worker (instance 0)
     H->>W: dbdcx_worker_alloc(n)
-    H->>M: write Metadata (name, kind, arguments; Arrow: scalar arguments, settings, schemas)
+    H->>M: write Metadata (name, kind, arguments) and Arrow parts (scalar arguments, settings, schemas)
     H->>W: step(setup-query, input = metadata)
     W->>M: parse Metadata, decode Arrow settings and constants
     W->>M: query state, registered under a handle
