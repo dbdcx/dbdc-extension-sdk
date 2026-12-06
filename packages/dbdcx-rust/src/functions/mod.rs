@@ -31,7 +31,7 @@ use step::{AnyQuery, LocalOperation, Operation, Query, RunningStep};
 use crate::worker::abi::{self, Error, Terminal, WorkerResult};
 use crate::worker::http::{self, Request, Response};
 use crate::worker::registry::Registry;
-use crate::worker::task;
+use crate::worker::{secrets, task};
 
 // The operation numbers come from the schema (functions.fbs, Operation)
 pub const OP_DESCRIBE_CALL: u32 = fb_ops::Operation::DescribeCall.0 as u32;
@@ -98,6 +98,13 @@ impl HostContext {
     /// Sends an HTTP request through the host.
     pub async fn http(&self, request: Request) -> Result<Response, Error> {
         http::send(request).await
+    }
+
+    /// Reads a field of a secret, e.g. for a login whose request body holds it; the type of the secret and the secret
+    /// must be readable. `binding` is from [`Metadata::secret`], `url` is what the value is used for: it selects the
+    /// secret unless the user named one. Prefer [`Request::secret`], which keeps the value out of the extension.
+    pub fn read_secret(&self, binding: u32, field: &str, url: &str) -> Result<String, Error> {
+        secrets::read(binding, field, url)
     }
 }
 

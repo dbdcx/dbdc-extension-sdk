@@ -153,6 +153,21 @@ pub fn int64_output(output: &[u8]) -> Result<(String, Vec<Option<i64>>)> {
     Ok((field.name().clone(), values.iter().collect()))
 }
 
+/// The values of an output with one Varchar column.
+pub fn string_output(output: &[u8]) -> Result<Vec<Option<String>>> {
+    let mut reader = StreamReader::try_new(output, None).map_err(Error::other)?;
+    let batch = reader
+        .next()
+        .ok_or_else(|| Error::new("the output has no batch"))?
+        .map_err(Error::other)?;
+    let values = batch
+        .columns()
+        .first()
+        .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+        .ok_or_else(|| Error::new("the output has no Varchar column"))?;
+    Ok(values.iter().map(|value| value.map(str::to_owned)).collect())
+}
+
 /// The schema of the table inputs in the tests: one BigInt column.
 fn input_schema() -> Schema {
     Schema::new(vec![Field::new("value", DataType::Int64, false)])

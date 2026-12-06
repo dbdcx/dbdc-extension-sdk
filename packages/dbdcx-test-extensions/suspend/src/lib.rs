@@ -9,9 +9,10 @@ mod inputs;
 mod simple;
 
 use std::hint::spin_loop;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
+use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
@@ -483,6 +484,39 @@ impl SourceFunction for InferSchema {
     }
 }
 
+/// Reads the field in its first argument, of the secret of type `credentials` for the URL in its second, and emits two
+/// rows: the value and a NULL.
+pub struct ReadSecret;
+
+impl SourceFunction for ReadSecret {
+    type GlobalState = (String, AtomicBool);
+    type LocalState = ();
+
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Utf8, true)]))
+    }
+
+    async fn prepare_global_state(metadata: &Metadata, cx: &HostContext) -> Result<Self::GlobalState, Error> {
+        let (field, url) = (metadata.string_argument(0)?, metadata.string_argument(1)?);
+        let binding = metadata.secret("credentials").ok_or("the call has no credentials")?;
+        Ok((cx.read_secret(binding, &field, &url)?, AtomicBool::new(false)))
+    }
+
+    fn options(_: &Self::GlobalState) -> StepOptions {
+        StepOptions::new("read secret")
+    }
+
+    async fn work((value, claimed): &Self::GlobalState, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if claimed.swap(true, Ordering::Relaxed) {
+            return Ok(Morsel::Done);
+        }
+        let values = Arc::new(StringArray::from(vec![Some(value.as_str()), None])) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
+        cx.emit_batch(&batch).await?;
+        Ok(Morsel::More)
+    }
+}
+
 /// A lock in the shared heap, held by lock_hold and taken by lock_touch.
 static LOCK: Mutex<u64> = Mutex::new(0);
 /// 1 while lock_hold holds LOCK; the host reads it at the address that lock_hold emits first.
@@ -581,4 +615,5 @@ dbdcx::export! {
     table "chain" => Chain,
     table "fetch_in_lifecycle" => FetchInLifecycle,
     source "infer_schema" => InferSchema,
+    source "read_secret" => ReadSecret,
 }

@@ -16,8 +16,10 @@ pub mod functions;
 mod heap;
 pub mod http;
 pub mod pool;
+mod secrets;
 mod step;
 
+use dbdcx_test_core::SecretTable;
 pub use dbdcx_test_core::{Report, Status};
 pub use heap::Heap;
 
@@ -51,6 +53,7 @@ pub struct Worker {
     linker: Linker<()>,
     reservations: Arc<Mutex<Reservations>>,
     http: Arc<Mutex<http::HttpTable>>,
+    secrets: Arc<Mutex<SecretTable>>,
     options: WorkerOptions,
 }
 
@@ -96,6 +99,8 @@ impl Worker {
         let http = Arc::new(Mutex::new(http::HttpTable::default()));
         let mut linker = host_functions(&engine, &module, &heap, &reservations)?;
         http::define(&mut linker, &heap, &http)?;
+        let secrets = Arc::new(Mutex::new(SecretTable::default()));
+        secrets::define(&mut linker, &heap, &secrets)?;
         Ok(Self {
             engine,
             module,
@@ -103,6 +108,7 @@ impl Worker {
             linker,
             reservations,
             http,
+            secrets,
             options,
         })
     }
@@ -118,6 +124,11 @@ impl Worker {
     /// The HTTP requests of the worker (`dbdcx:worker/http`).
     pub fn http(&self) -> &Arc<Mutex<http::HttpTable>> {
         &self.http
+    }
+
+    /// The secrets that the worker can read (`dbdcx:worker/secrets`).
+    pub fn secrets(&self) -> &Arc<Mutex<SecretTable>> {
+        &self.secrets
     }
 
     /// Instantiates the worker on the shared heap without initializing it.

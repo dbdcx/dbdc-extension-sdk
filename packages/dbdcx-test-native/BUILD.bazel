@@ -46,6 +46,7 @@ rust_test(
         "lifecycle",
         "preemption",
         "scheduler",
+        "secrets",
         "simple",
     ]
 ]
@@ -59,6 +60,7 @@ clippy_test(deps = [
     ":lifecycle_test",
     ":preemption_test",
     ":scheduler_test",
+    ":secrets_test",
     ":simple_test",
     ":threads_test",
 ])

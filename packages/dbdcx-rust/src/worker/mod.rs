@@ -7,6 +7,7 @@ pub mod abi;
 mod exports;
 pub mod http;
 pub(crate) mod registry;
+pub(crate) mod secrets;
 pub mod task;
 
 pub use abi::Error;

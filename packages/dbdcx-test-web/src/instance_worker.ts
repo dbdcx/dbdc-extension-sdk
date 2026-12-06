@@ -51,6 +51,7 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
         },
         wasi_snapshot_preview1: preview1(message.module, message.memory),
         'dbdcx:worker/http': http,
+        'dbdcx:worker/secrets': { read: (...args: number[]) => Number(hostCall('secrets_read', args)) },
     };
     // Synchronously, like the compilation in engine.ts
     return new WebAssembly.Instance(message.module, imports as unknown as WebAssembly.Imports);

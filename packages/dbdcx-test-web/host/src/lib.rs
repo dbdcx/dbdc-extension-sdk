@@ -14,7 +14,7 @@ use std::sync::{LazyLock, Mutex};
 use dbdcx_test_core::coroutine::{self, Options, Run};
 use dbdcx_test_core::functions::{self, Kind, OP_WORK};
 use dbdcx_test_core::{
-    Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, Status, Transport,
+    Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, SecretTable, Status, Transport,
 };
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
@@ -457,4 +457,24 @@ pub fn http_read_body(request: u32, destination: u32, capacity: u32, read: u32) 
 #[wasm_bindgen]
 pub fn http_drop(request: u32) {
     with_table(|table, _| table.drop_request(request), ())
+}
+
+/// The import of `dbdcx:worker/secrets`. No browser test creates a secret, so there is none to read.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn secrets_read(
+    binding: u32,
+    fp: u32,
+    fl: u32,
+    up: u32,
+    ul: u32,
+    value: u32,
+    capacity: u32,
+    value_len: u32,
+) -> i32 {
+    let secrets = SecretTable::default();
+    let read = |_: &mut HttpTable, heap: &dyn Heap| {
+        secrets.read(heap, binding, (fp, fl), (up, ul), value, capacity, value_len)
+    };
+    with_table(read, -1)
 }
