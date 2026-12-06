@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
 # The crate `dbdcx`. Its worker exports are meant for wasm32; workers link it through dbdcx_rust (bazel/defs.bzl).
@@ -17,6 +17,20 @@ rust_library(
     ],
 )
 
+rust_test(
+    name = "unit_test",
+    crate = ":dbdcx",
+)
+
+# Includes what must not compile
+rust_doc_test(
+    name = "doc_test",
+    crate = ":dbdcx",
+)
+
 rustfmt_test()
 
-clippy_test(deps = [":dbdcx"])
+clippy_test(deps = [
+    ":dbdcx",
+    ":unit_test",
+])

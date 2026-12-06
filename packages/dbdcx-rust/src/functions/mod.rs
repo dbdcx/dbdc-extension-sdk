@@ -7,6 +7,47 @@
 //! and a local ([`WorkStep::LocalState`]). An operation on a local leases the local's state: the operation's task owns
 //! it while it runs or is suspended, and returns it when it completes or is canceled, so a local runs one morsel at a
 //! time. Destroying a level is dropping its state.
+//!
+//! An operation that waits may go on in another instance, on another thread. So what it keeps across an await must be
+//! `Send`. An `Arc` is:
+//!
+//! ```
+//! # use dbdcx::{Error, arrow_schema::DataType, functions::{HostContext, Metadata, ScalarFunction}};
+//! # use dbdcx::arrow_array::{ArrayRef, RecordBatch};
+//! # struct Yields;
+//! # impl ScalarFunction for Yields {
+//! #     type GlobalState = ();
+//! #     type LocalState = ();
+//! async fn result_type(_: &Metadata, cx: &HostContext) -> Result<DataType, Error> {
+//!     let kept = std::sync::Arc::new(DataType::Int64);
+//!     cx.yield_now().await;
+//!     Ok(DataType::clone(&kept))
+//! }
+//! #     async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
+//! #         Ok(batch.column(0).clone())
+//! #     }
+//! # }
+//! ```
+//!
+//! An `Rc` is not, nor is the guard of a lock, and the function does not compile:
+//!
+//! ```compile_fail
+//! # use dbdcx::{Error, arrow_schema::DataType, functions::{HostContext, Metadata, ScalarFunction}};
+//! # use dbdcx::arrow_array::{ArrayRef, RecordBatch};
+//! # struct Yields;
+//! # impl ScalarFunction for Yields {
+//! #     type GlobalState = ();
+//! #     type LocalState = ();
+//! async fn result_type(_: &Metadata, cx: &HostContext) -> Result<DataType, Error> {
+//!     let kept = std::rc::Rc::new(DataType::Int64);
+//!     cx.yield_now().await;
+//!     Ok(DataType::clone(&kept))
+//! }
+//! #     async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
+//! #         Ok(batch.column(0).clone())
+//! #     }
+//! # }
+//! ```
 
 mod model;
 mod simple;
@@ -31,7 +72,7 @@ use step::{AnyQuery, LocalOperation, Operation, Query, RunningStep};
 use crate::worker::abi::{self, Error, Terminal, WorkerResult};
 use crate::worker::http::{self, Request, Response, ResponseStream};
 use crate::worker::registry::Registry;
-use crate::worker::{secrets, task};
+use crate::worker::{memory, secrets, task};
 
 // The operation numbers come from the schema (functions.fbs, Operation)
 pub const OP_DESCRIBE_CALL: u32 = fb_ops::Operation::DescribeCall.0 as u32;
@@ -60,11 +101,11 @@ pub enum Kind {
 pub trait Function: Sized + Send + Sync + 'static {
     /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
     /// `prepare_query`. May infer the schema over HTTP, e.g. from the header of a remote file.
-    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
+    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
 
     /// The query state. Load here what every step needs, e.g. a model over HTTP. `Metadata::plan_data` holds what
     /// `describe_call` left for the execution.
-    fn prepare_query(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>>;
+    fn prepare_query(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
 
     /// The step that consumes a table input, numbered from 0. Pipelined inputs start when every breaking input and its
     /// tail are done.
@@ -74,7 +115,7 @@ pub trait Function: Sized + Send + Sync + 'static {
 
     /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_query`.
     /// Returns the first work step, or none; the `finish` of each step returns the next one.
-    fn begin_work(&self, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep<Self>>, Error>> {
+    fn begin_work(&self, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep<Self>>, Error>> + Send {
         async { Ok(None) }
     }
 }
@@ -231,33 +272,20 @@ fn prepare_query<F: Function>(metadata: Metadata) -> Operation<Arc<dyn AnyQuery>
 #[macro_export]
 macro_rules! export {
     ($($kind:ident $name:literal => $function:ty),* $(,)?) => {
+        /// Performs one operation (worker contract, Step ABI).
         #[unsafe(no_mangle)]
-        pub fn __dbdcx_functions() -> &'static [$crate::functions::Registration] {
-            static REGISTRATIONS: &[$crate::functions::Registration] = &[
+        pub extern "C" fn dbdcx_worker_step(operation: u32, handle: u32, input: u32, length: u32, result: u32) -> i32 {
+            static FUNCTIONS: &[$crate::functions::Registration] = &[
                 $($crate::functions::Registration::$kind::<$function>($name)),*
             ];
-            REGISTRATIONS
+            $crate::worker::step(FUNCTIONS, operation, handle, input, length, result)
         }
     };
 }
 
-#[cfg(target_arch = "wasm32")]
-unsafe extern "Rust" {
-    /// Defined by `dbdcx::export!` in the worker crate.
-    fn __dbdcx_functions() -> &'static [Registration];
-}
-
-fn registrations() -> &'static [Registration] {
-    #[cfg(target_arch = "wasm32")]
-    // SAFETY: defined by export! with this signature
-    return unsafe { __dbdcx_functions() };
-    #[cfg(not(target_arch = "wasm32"))]
-    &[]
-}
-
-fn registration(metadata: &Metadata) -> Result<&'static Registration, Error> {
+fn registration(functions: &'static [Registration], metadata: &Metadata) -> Result<&'static Registration, Error> {
     let (name, kind) = (metadata.name(), metadata.kind()?);
-    registrations()
+    functions
         .iter()
         .find(|r| r.name == name && r.kind == kind)
         .ok_or_else(|| Error::new(format!("no {kind:?} function named {name:?}")))
@@ -419,12 +447,11 @@ fn step_in_use(handle: u32) -> Error {
 }
 
 /// Copies an operation input; the guest keeps nothing that points into it.
-fn input_bytes(input: u32, length: u32) -> Vec<u8> {
+fn input_bytes(input: u32, length: u32) -> Result<Vec<u8>, Error> {
     if input == 0 || length == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    // SAFETY: the host passes a range of the shared heap that stays valid during the operation
-    unsafe { std::slice::from_raw_parts(input as usize as *const u8, length as usize) }.to_vec()
+    memory::read(input, length as usize).ok_or_else(|| Error::new("the input is not in an allocation of the worker"))
 }
 
 /// The payload of an encoded step, or none.
@@ -437,7 +464,7 @@ fn next_step(step: Option<Vec<u8>>) -> Result<Terminal, Error> {
 
 /// Runs an operation that may suspend, unless its arguments were invalid.
 fn run(
-    operation: Result<impl Future<Output = Result<Terminal, Error>> + 'static, Error>,
+    operation: Result<impl Future<Output = Result<Terminal, Error>> + Send + 'static, Error>,
     result: &mut WorkerResult,
 ) -> i32 {
     match operation {
@@ -446,26 +473,37 @@ fn run(
     }
 }
 
-pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, result: &mut WorkerResult) -> i32 {
+pub(crate) fn dispatch(
+    functions: &'static [Registration],
+    operation: u32,
+    handle: u32,
+    input: u32,
+    length: u32,
+    result: &mut WorkerResult,
+) -> i32 {
     let outcome = match operation {
         OP_DESCRIBE_CALL => {
-            let operation = Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
-                let registration = registration(&metadata)?;
-                Ok(async move {
-                    let description = (registration.describe_call)(metadata).await?;
-                    Terminal::payload(&description.encode())
-                })
-            });
+            let operation = input_bytes(input, length)
+                .and_then(Metadata::parse)
+                .and_then(|metadata| {
+                    let registration = registration(functions, &metadata)?;
+                    Ok(async move {
+                        let description = (registration.describe_call)(metadata).await?;
+                        Terminal::payload(&description.encode())
+                    })
+                });
             return run(operation, result);
         }
         OP_PREPARE_QUERY => {
-            let operation = Metadata::parse(input_bytes(input, length)).and_then(|metadata| {
-                let registration = registration(&metadata)?;
-                Ok(async move {
-                    let query = (registration.prepare)(metadata).await?;
-                    Ok(Terminal::handle(QUERIES.insert(query)))
-                })
-            });
+            let operation = input_bytes(input, length)
+                .and_then(Metadata::parse)
+                .and_then(|metadata| {
+                    let registration = registration(functions, &metadata)?;
+                    Ok(async move {
+                        let query = (registration.prepare)(metadata).await?;
+                        Ok(Terminal::handle(QUERIES.insert(query)))
+                    })
+                });
             return run(operation, result);
         }
         OP_BEGIN_WORK => {
@@ -474,7 +512,7 @@ pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, res
         }
         OP_PREPARE_STEP => {
             let operation = query(handle).and_then(|query| {
-                let (kind, setup) = StepSetup::decode(&input_bytes(input, length))?;
+                let (kind, setup) = StepSetup::decode(&input_bytes(input, length)?)?;
                 Ok(async move {
                     let step = Some(query.clone().prepare_step(kind, setup).await?);
                     let users = Arc::new(());
@@ -489,7 +527,7 @@ pub(crate) fn dispatch(operation: u32, handle: u32, input: u32, length: u32, res
         }
         OP_PREPARE_LOCAL_STEP_STATE => {
             let operation = step(handle).and_then(|(step, _user)| {
-                let setup = LocalStepSetup::decode(&input_bytes(input, length))?;
+                let setup = LocalStepSetup::decode(&input_bytes(input, length)?)?;
                 Ok(async move {
                     let state = step.clone().prepare_local_state(setup).await?;
                     let idle = Some(LocalState::new(state));

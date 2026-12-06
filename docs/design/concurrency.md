@@ -114,7 +114,8 @@ Two rules follow, and the SDKs enforce them:
 - **No stack or TLS pointers across an await.** A continuation may resume on another instance, with another stack and
   other thread-locals.
 - **No lock across an await.** A suspended operation must not hold a lock of the shared heap; otherwise another instance
-  could wait for a lock that nobody will release soon (clippy's `await_holding_lock` in Rust).
+  could wait for a lock that nobody will release soon. In Rust the futures of functions must be `Send`, and the guards of
+  locks are not.
 
 ## Locks, Waiting And Preemption
 

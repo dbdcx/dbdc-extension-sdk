@@ -25,7 +25,7 @@ pub trait ScalarFunction: Sized + 'static {
     type LocalState: Send + 'static;
 
     /// Planning one call: the type of the result.
-    fn result_type(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<DataType, Error>>;
+    fn result_type(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<DataType, Error>> + Send;
 
     /// Planning one call: how many batches are evaluated at the same time at most, e.g. to limit the requests to an
     /// API; 0 = no limit, 1 = serial.
@@ -38,7 +38,7 @@ pub trait ScalarFunction: Sized + 'static {
     fn prepare_global_state(
         _metadata: &Metadata,
         _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::GlobalState, Error>> {
+    ) -> impl Future<Output = Result<Self::GlobalState, Error>> + Send {
         async { no_state() }
     }
 
@@ -47,7 +47,7 @@ pub trait ScalarFunction: Sized + 'static {
         _global: &Self::GlobalState,
         _setup: &LocalStepSetup,
         _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>> {
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send {
         async { no_state() }
     }
 
@@ -58,7 +58,7 @@ pub trait ScalarFunction: Sized + 'static {
         local: &mut Self::LocalState,
         batch: &RecordBatch,
         cx: &HostContext,
-    ) -> impl Future<Output = Result<ArrayRef, Error>>;
+    ) -> impl Future<Output = Result<ArrayRef, Error>> + Send;
 }
 
 /// A table function without table inputs and with one work step, which emits. Registered with `source "name" => Type`
@@ -71,13 +71,13 @@ pub trait SourceFunction: Sized + 'static {
     type LocalState: Send + 'static;
 
     /// Planning one call, like [`Function::describe_call`].
-    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
+    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
 
     /// The global state, once per query. May load it over HTTP. Can be left out if `GlobalState` is `()`.
     fn prepare_global_state(
         _metadata: &Metadata,
         _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::GlobalState, Error>> {
+    ) -> impl Future<Output = Result<Self::GlobalState, Error>> + Send {
         async { no_state() }
     }
 
@@ -89,7 +89,7 @@ pub trait SourceFunction: Sized + 'static {
         _global: &Self::GlobalState,
         _setup: &LocalStepSetup,
         _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>> {
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send {
         async { no_state() }
     }
 
@@ -98,7 +98,7 @@ pub trait SourceFunction: Sized + 'static {
         global: &Self::GlobalState,
         local: &mut Self::LocalState,
         cx: &mut Context,
-    ) -> impl Future<Output = Result<Morsel, Error>>;
+    ) -> impl Future<Output = Result<Morsel, Error>> + Send;
 }
 
 /// A scalar function as a [`Function`].

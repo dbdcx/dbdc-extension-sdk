@@ -103,7 +103,7 @@ Each SDK implements the worker side of the contracts:
 - **Executor.** Every operation is a stackless task: a Rust future, a C++ coroutine. A step polls it once with a
   no-op waker; the leaf futures record why they are pending: `emit` stores the output (`-1`), an HTTP wait its request
   (`-2`), a yield nothing (`-3`). The continuation id refers to the stored task. Tasks hold no stack or TLS references
-  and no locks across awaits (clippy `await_holding_lock` is denied in workers), so they can resume on any instance.
+  and no locks across awaits (in Rust they are `Send`), so they can resume on any instance.
 - **Yielding.** The context exposes `should_yield()`, an atomic load of the instance's yield flag, and
   `yield_now()`; the SDK's loops and iteration helpers check the flag.
 - **Payloads.** Metadata, descriptions and steps are FlatBuffers of `spec/<capability>/*.fbs`, generated with a

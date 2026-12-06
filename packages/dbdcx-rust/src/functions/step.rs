@@ -23,7 +23,7 @@ pub trait WorkStep<F: Function>: Sized + Send + Sync + 'static {
     fn options(&self) -> StepOptions;
 
     /// Before the first local, once the host knows how it runs the step.
-    fn prepare(&mut self, _setup: &StepSetup, _cx: &HostContext) -> impl Future<Output = Result<(), Error>> {
+    fn prepare(&mut self, _setup: &StepSetup, _cx: &HostContext) -> impl Future<Output = Result<(), Error>> + Send {
         async { Ok(()) }
     }
 
@@ -32,25 +32,33 @@ pub trait WorkStep<F: Function>: Sized + Send + Sync + 'static {
         &self,
         _setup: &LocalStepSetup,
         _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>> {
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send {
         async { no_state() }
     }
 
     /// Claims one morsel and does it, or returns [`Morsel::Done`].
-    fn work(&self, local: &mut Self::LocalState, cx: &mut Context) -> impl Future<Output = Result<Morsel, Error>>;
+    fn work(
+        &self,
+        local: &mut Self::LocalState,
+        cx: &mut Context,
+    ) -> impl Future<Output = Result<Morsel, Error>> + Send;
 
     /// The local leaves the step on the success path: flush, or merge into the step.
     fn finish_local_state(
         &self,
         _local: &mut Self::LocalState,
         _cx: &mut Context,
-    ) -> impl Future<Output = Result<(), Error>> {
+    ) -> impl Future<Output = Result<(), Error>> + Send {
         async { Ok(()) }
     }
 
     /// The barrier of the step on the success path, after every local is gone: the next work step, or none. The step
     /// can move its state into the next one, or leave a result in the function.
-    fn finish(self, _function: &F, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep<F>>, Error>> {
+    fn finish(
+        self,
+        _function: &F,
+        _cx: &HostContext,
+    ) -> impl Future<Output = Result<Option<BoxedWorkStep<F>>, Error>> + Send {
         async { Ok(None) }
     }
 
@@ -69,7 +77,7 @@ pub trait InputStep<F: Function>: Sized + Send + Sync + 'static {
     type LocalState: Send + 'static;
 
     /// Before the first local, once the host knows how it runs the step.
-    fn prepare(&mut self, _setup: &StepSetup, _cx: &HostContext) -> impl Future<Output = Result<(), Error>> {
+    fn prepare(&mut self, _setup: &StepSetup, _cx: &HostContext) -> impl Future<Output = Result<(), Error>> + Send {
         async { Ok(()) }
     }
 
@@ -78,7 +86,7 @@ pub trait InputStep<F: Function>: Sized + Send + Sync + 'static {
         &self,
         _setup: &LocalStepSetup,
         _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>> {
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send {
         async { no_state() }
     }
 
@@ -88,20 +96,24 @@ pub trait InputStep<F: Function>: Sized + Send + Sync + 'static {
         local: &mut Self::LocalState,
         cx: &mut Context,
         input: &[u8],
-    ) -> impl Future<Output = Result<(), Error>>;
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     /// The input is exhausted and the local leaves the step on the success path: flush, or merge into the step.
     fn finish_local_state(
         &self,
         _local: &mut Self::LocalState,
         _cx: &mut Context,
-    ) -> impl Future<Output = Result<(), Error>> {
+    ) -> impl Future<Output = Result<(), Error>> + Send {
         async { Ok(()) }
     }
 
     /// The barrier of the step on the success path, after every local is gone: the first work step of the input's tail,
     /// or none. What [`Function::begin_work`] needs goes into the function.
-    fn finish(self, _function: &F, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep<F>>, Error>> {
+    fn finish(
+        self,
+        _function: &F,
+        _cx: &HostContext,
+    ) -> impl Future<Output = Result<Option<BoxedWorkStep<F>>, Error>> + Send {
         async { Ok(None) }
     }
 
@@ -120,7 +132,7 @@ pub struct BoxedWorkStep<F: Function> {
 pub struct BoxedInputStep<F: Function>(Box<dyn StepObject<F>>);
 
 /// An operation that may suspend. It owns what it uses, so its parents stay until it completes or is canceled.
-pub(super) type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
+pub(super) type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
 /// An operation on a local that has a report.
 #[derive(Clone, Copy)]
@@ -149,12 +161,12 @@ pub(super) fn no_state<T: 'static>() -> Result<T, Error> {
 trait Hooks<F: Function>: Sized + Send + Sync + 'static {
     type LocalState: Send + 'static;
 
-    fn prepare(&mut self, setup: &StepSetup, cx: &HostContext) -> impl Future<Output = Result<(), Error>>;
+    fn prepare(&mut self, setup: &StepSetup, cx: &HostContext) -> impl Future<Output = Result<(), Error>> + Send;
     fn prepare_local_state(
         &self,
         setup: &LocalStepSetup,
         cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>>;
+    ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send;
     /// Returns whether the local claims no further morsels.
     fn operate(
         &self,
@@ -162,8 +174,12 @@ trait Hooks<F: Function>: Sized + Send + Sync + 'static {
         local: &mut Self::LocalState,
         cx: &mut Context,
         input: &[u8],
-    ) -> impl Future<Output = Result<bool, Error>>;
-    fn finish(self, function: &F, cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep<F>>, Error>>;
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    fn finish(
+        self,
+        function: &F,
+        cx: &HostContext,
+    ) -> impl Future<Output = Result<Option<BoxedWorkStep<F>>, Error>> + Send;
 }
 
 struct Work<S>(S);
@@ -232,12 +248,12 @@ impl<F: Function, S: InputStep<F>> Hooks<F> for Input<S> {
 
 /// A step of a function that is not prepared yet, with the type of the step erased.
 trait StepObject<F: Function>: Send + Sync {
-    fn prepare<'a>(&'a mut self, setup: &'a StepSetup) -> Pin<Box<dyn Future<Output = Result<(), Error>> + 'a>>;
+    fn prepare<'a>(&'a mut self, setup: &'a StepSetup) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
     fn start(self: Box<Self>, query: Arc<Query<F>>) -> Arc<dyn RunningStep>;
 }
 
 impl<F: Function, H: Hooks<F>> StepObject<F> for H {
-    fn prepare<'a>(&'a mut self, setup: &'a StepSetup) -> Pin<Box<dyn Future<Output = Result<(), Error>> + 'a>> {
+    fn prepare<'a>(&'a mut self, setup: &'a StepSetup) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(async move { Hooks::prepare(self, setup, &HostContext::default()).await })
     }
 
@@ -256,7 +272,7 @@ pub(super) trait RunningStep: Send + Sync {
         local: &'a mut (dyn Any + Send),
         cx: &'a mut Context,
         input: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>>;
     /// Consumes the step; returns the encoded next step, or none. The caller holds the only reference.
     fn finish(self: Arc<Self>) -> Operation<Option<Vec<u8>>>;
 }
@@ -280,7 +296,7 @@ impl<F: Function, H: Hooks<F>> RunningStep for Running<F, H> {
         local: &'a mut (dyn Any + Send),
         cx: &'a mut Context,
         input: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
         Box::pin(async move {
             let local = local
                 .downcast_mut::<H::LocalState>()

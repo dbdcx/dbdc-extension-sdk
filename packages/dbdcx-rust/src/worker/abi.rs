@@ -18,13 +18,24 @@ pub const STATUS_HTTP: i32 = worker::StepStatus::Http.0;
 pub const STATUS_YIELD: i32 = worker::StepStatus::Yield.0;
 
 /// The host-owned result record of every step.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkerResult {
     pub value: u32,
     pub length: u32,
     pub continuation: u32,
     pub report: u32,
+}
+
+impl WorkerResult {
+    /// The record as the host reads it, little-endian.
+    pub(crate) fn to_bytes(self) -> [u8; 16] {
+        let fields = [self.value, self.length, self.continuation, self.report];
+        let mut bytes = [0; 16];
+        for (target, field) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+            *target = field.to_le_bytes();
+        }
+        bytes
+    }
 }
 
 /// An expected failure: becomes an error status with the message as payload.

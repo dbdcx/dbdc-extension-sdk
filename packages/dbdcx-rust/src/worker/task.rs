@@ -78,19 +78,18 @@ pub(crate) async fn offer(bytes: Vec<u8>) -> Result<(), Error> {
     Ok(())
 }
 
-type TaskFuture = Pin<Box<dyn Future<Output = Result<Terminal, Error>>>>;
-
-/// A suspended task. Tasks are polled by one instance at a time: the host serializes the steps of a continuation.
-struct Task(TaskFuture);
-
-// SAFETY: all instances share one address space; a task is only polled by the step that checked it out
-unsafe impl Send for Task {}
+/// A suspended task. It may resume on another instance and so on another thread, hence `Send`: the compiler rejects
+/// operations that keep e.g. an `Rc` or the guard of a lock across an await.
+type Task = Pin<Box<dyn Future<Output = Result<Terminal, Error>> + Send>>;
 
 static TASKS: Registry<Task> = Registry::new();
 
 /// Runs a new operation: polls it once and suspends it if it is pending.
-pub(crate) fn run(future: impl Future<Output = Result<Terminal, Error>> + 'static, result: &mut WorkerResult) -> i32 {
-    poll(Task(Box::pin(future)), None, result)
+pub(crate) fn run(
+    future: impl Future<Output = Result<Terminal, Error>> + Send + 'static,
+    result: &mut WorkerResult,
+) -> i32 {
+    poll(Box::pin(future), None, result)
 }
 
 pub(crate) fn resume(handle: u32, result: &mut WorkerResult) -> i32 {
@@ -113,7 +112,7 @@ pub(crate) fn cancel(handle: u32, result: &mut WorkerResult) -> i32 {
 
 fn poll(mut task: Task, handle: Option<u32>, result: &mut WorkerResult) -> i32 {
     SUSPEND.set(None);
-    let polled = task.0.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    let polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     match polled {
         Poll::Ready(outcome) => {
             if let Some(handle) = handle {

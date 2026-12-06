@@ -1,0 +1,118 @@
+//! The allocations that the host owns (`dbdcx_worker_alloc`): inputs, result records and terminal payloads. They are
+//! buffers in a table by their address, so an address that the host got wrong is an error and corrupts nothing.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+
+/// The unit of allocations; its alignment is the one that the worker contract requires.
+type Word = u128;
+const WORD: usize = size_of::<Word>();
+const _: () = assert!(align_of::<Word>() == 16);
+
+static ALLOCATIONS: Mutex<BTreeMap<u32, Vec<Word>>> = Mutex::new(BTreeMap::new());
+
+fn allocations() -> MutexGuard<'static, BTreeMap<u32, Vec<Word>>> {
+    ALLOCATIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Allocates `size` zeroed bytes; None without memory.
+pub(crate) fn allocate(size: usize) -> Option<u32> {
+    let words = size.div_ceil(WORD).max(1);
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(words).ok()?;
+    buffer.resize(words, 0);
+    let address = buffer.as_mut_ptr() as usize as u32;
+    allocations().insert(address, buffer);
+    Some(address)
+}
+
+/// Frees an allocation; other addresses are ignored.
+pub(crate) fn free(address: u32) {
+    let buffer = allocations().remove(&address);
+    drop(buffer);
+}
+
+/// Runs `f` on every word that overlaps the range, with the bytes of the word that belong to it. None if the range is
+/// not within an allocation.
+fn for_each_word(address: u32, length: usize, mut f: impl FnMut(&mut [u8])) -> Option<()> {
+    let mut allocations = allocations();
+    let (start, buffer) = allocations.range_mut(..=address).next_back()?;
+    let begin = (address - start) as usize;
+    let end = begin.checked_add(length)?;
+    if end > buffer.len() * WORD {
+        return None;
+    }
+    for (index, word) in buffer
+        .iter_mut()
+        .enumerate()
+        .take(end.div_ceil(WORD))
+        .skip(begin / WORD)
+    {
+        let mut bytes = word.to_ne_bytes();
+        let offset = index * WORD;
+        f(&mut bytes[begin.saturating_sub(offset)..WORD.min(end - offset)]);
+        *word = Word::from_ne_bytes(bytes);
+    }
+    Some(())
+}
+
+/// Copies bytes out of an allocation.
+pub(crate) fn read(address: u32, length: usize) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    for_each_word(address, length, |bytes| copy.extend_from_slice(bytes))?;
+    Some(copy)
+}
+
+/// Copies bytes into an allocation.
+pub(crate) fn write(address: u32, bytes: &[u8]) -> Option<()> {
+    let mut rest = bytes;
+    for_each_word(address, bytes.len(), |target| {
+        let (next, remaining) = rest.split_at(target.len());
+        target.copy_from_slice(next);
+        rest = remaining;
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Addresses are those of wasm32: native tests get the low half of an address, which the table does not look into
+
+    #[test]
+    fn allocations_hold_what_was_written() {
+        let address = allocate(40).unwrap();
+        assert_eq!(read(address, 40).unwrap(), [0; 40]);
+        let bytes: Vec<u8> = (1..=33).collect();
+        // Across words, at an address within the allocation
+        write(address + 5, &bytes).unwrap();
+        assert_eq!(read(address + 5, 33).unwrap(), bytes);
+        assert_eq!(read(address, 6).unwrap(), [0, 0, 0, 0, 0, 1]);
+        assert_eq!(read(address + 37, 3).unwrap(), [33, 0, 0]);
+        assert_eq!(read(address + 8, 0).unwrap(), []);
+        free(address);
+        assert_eq!(read(address, 1), None);
+    }
+
+    #[test]
+    fn other_ranges_are_refused() {
+        let address = allocate(16).unwrap();
+        assert_eq!(read(address, 17), None);
+        assert_eq!(read(address + 8, 9), None);
+        assert_eq!(write(address + 16, &[1]), None);
+        assert_eq!(read(address, usize::MAX), None);
+        // Only the address that was returned frees it
+        free(address + 1);
+        assert_eq!(read(address, 16).unwrap(), [0; 16]);
+        free(address);
+        free(address);
+        assert_eq!(write(address, &[1]), None);
+    }
+
+    #[test]
+    fn an_allocation_of_nothing_has_an_address() {
+        let address = allocate(0).unwrap();
+        assert_ne!(address, 0);
+        free(address);
+    }
+}

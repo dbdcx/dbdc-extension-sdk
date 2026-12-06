@@ -115,3 +115,37 @@ fn concurrent_allocation_across_instances() {
         worker.release(&mut owner, instance, thread).unwrap();
     }
 }
+
+#[test]
+fn wrong_addresses_of_the_host_are_errors() {
+    const DESCRIBE_CALL: u32 = 0x0100;
+    // In the static data of the module, not in an allocation
+    const STATIC: u32 = 1024;
+    let worker = probe();
+    let heap = worker.heap();
+    let mut owner = worker.owner().unwrap();
+    let mut step = |input: u32, length: u32, result: u32| -> i32 {
+        let arguments = (DESCRIBE_CALL, 0u32, input, length, result);
+        owner.call("dbdcx_worker_step", arguments).unwrap()
+    };
+    let before = heap.read(STATIC, 16).unwrap();
+    assert!(step(0, 0, STATIC) > 0, "no result record");
+    assert!(step(0, 0, 0) > 0, "no result record");
+    assert_eq!(heap.read(STATIC, 16).unwrap(), before);
+
+    let result: u32 = owner.call("dbdcx_worker_alloc", 16u32).unwrap();
+    let wrong_input = (DESCRIBE_CALL, 0u32, STATIC, 64u32, result);
+    let message = |owner: &mut dbdcx_test_native::Instance| {
+        assert!(owner.call::<_, i32>("dbdcx_worker_step", wrong_input).unwrap() > 0);
+        let (pointer, length) = (heap.read_u32(result).unwrap(), heap.read_u32(result + 4).unwrap());
+        (pointer, String::from_utf8(heap.read(pointer, length).unwrap()).unwrap())
+    };
+    let (pointer, text) = message(&mut owner);
+    assert!(text.contains("not in an allocation"), "{text}");
+
+    // Freeing twice, or what was never allocated, changes nothing
+    for address in [pointer, pointer, result + 4, STATIC, u32::MAX] {
+        owner.call::<u32, ()>("dbdcx_worker_free", address).unwrap();
+    }
+    assert_eq!(message(&mut owner).1, text);
+}

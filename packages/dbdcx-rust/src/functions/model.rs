@@ -295,8 +295,7 @@ impl Metadata {
 
     /// The FlatBuffer, for everything the helpers do not cover.
     pub fn root(&self) -> fb::Metadata<'_> {
-        // SAFETY: verified in parse
-        unsafe { fb::root_as_metadata_unchecked(&self.bytes) }
+        fb::root_as_metadata(&self.bytes).expect("parse verified the metadata")
     }
 
     pub fn bytes(&self) -> &[u8] {

@@ -3,6 +3,9 @@
 //! The contracts in `docs/contract/` are normative. `worker` implements the worker side of the worker contract
 //! (exports, step ABI, executor, HTTP), `functions` the functions capability.
 
+// Allowed only where the worker meets the host: the names of exports, and imports that get addresses
+#![deny(unsafe_code)]
+
 pub mod functions;
 pub mod worker;
 
