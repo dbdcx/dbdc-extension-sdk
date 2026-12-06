@@ -1,6 +1,6 @@
 //! Steps, step and local setups, descriptions and metadata, and their FlatBuffers (spec/functions/functions.fbs).
 
-use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch};
+use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::Schema;
 use dbdcx_schemas::functions as fb;
@@ -338,6 +338,43 @@ impl Metadata {
         }
         cast_integer(column.as_ref())
     }
+
+    /// A string setting; None if it is missing, NULL or not a string.
+    pub fn setting_string(&self, name: &str) -> Option<String> {
+        let settings = self.settings().ok()??;
+        string_value(settings.column_by_name(name)?.as_ref())
+    }
+
+    /// The value of the string argument at this position of the call; an error if it is missing, NULL, not a string or
+    /// not known yet.
+    pub fn string_argument(&self, position: usize) -> Result<String, Error> {
+        let invalid = |problem: &str| Error::new(format!("argument {} {problem}", position + 1));
+        let arguments = self.root().arguments().unwrap_or_default();
+        if position >= arguments.len() {
+            return Err(invalid("is missing"));
+        }
+        let argument = arguments
+            .get(position)
+            .data_as_scalar_argument()
+            .ok_or_else(|| invalid("is not a scalar"))?;
+        if argument.source() != fb::ArgumentSource::Metadata || !argument.value_available() {
+            return Err(invalid("must be known when the query is planned"));
+        }
+        let values = self.root().scalar_arguments().ok_or_else(|| invalid("has no value"))?;
+        let values = read_batch(values.bytes())?;
+        values
+            .columns()
+            .get(argument.field() as usize)
+            .and_then(|column| string_value(column.as_ref()))
+            .ok_or_else(|| invalid("must be a string that is not NULL"))
+    }
+
+    /// The binding of a secret type, for [`Request::secret`](crate::worker::http::Request::secret); None if the call
+    /// site has none of this type.
+    pub fn secret(&self, secret_type: &str) -> Option<u32> {
+        let mut secrets = self.root().secrets()?.iter();
+        secrets.find(|s| s.type_() == Some(secret_type)).map(|s| s.binding())
+    }
 }
 
 /// The record batch of an Arrow IPC stream with one batch, e.g. of the input of [`InputStep::consume`].
@@ -363,6 +400,12 @@ pub(crate) fn write_stream(schema: &Schema, batch: Option<&RecordBatch>) -> Resu
     writer.finish().map_err(invalid)?;
     drop(writer);
     Ok(stream)
+}
+
+/// The first value of a string column.
+fn string_value(column: &dyn Array) -> Option<String> {
+    let values = column.as_any().downcast_ref::<StringArray>()?;
+    values.iter().next()?.map(str::to_owned)
 }
 
 /// The first value of an integer column as i64.

@@ -3,7 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use dbdcx_test_core::{Call, Engine, Error};
+use dbdcx_test_core::coroutine::{Options, Run, run_call_site};
+use dbdcx_test_core::{Call, Engine, Error, Transport};
 use wasmtime::Result;
 
 use crate::{Instance, ReservedThread, Worker};
@@ -67,6 +68,16 @@ impl<'w> Pool<'w> {
             self.worker.release(&mut owner, instance, thread)?;
         }
         Ok(())
+    }
+
+    /// Plans and runs a call site to its end with the scheduler of the host core, on a tokio runtime of its own.
+    pub fn run(&self, transport: &dyn Transport, metadata: &[u8], options: &Options) -> dbdcx_test_core::Result<Run> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .map_err(Error::other)?;
+        runtime.block_on(run_call_site(self, self.worker.http(), transport, metadata, options))
     }
 
     /// Runs a call on an instance on a blocking thread.

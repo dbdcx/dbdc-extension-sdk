@@ -16,7 +16,6 @@ fn each_step_names_the_next_one() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
     let run = run(
-        &worker,
         &pool,
         &GatedPages::new(0),
         &metadata("chain", Kind::Table, &[("steps", 3)]),
@@ -40,7 +39,6 @@ fn prepare_begin_and_finish_wait_on_http() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
     let run = run(
-        &worker,
         &pool,
         &GatedPages::new(0),
         &metadata("fetch_in_lifecycle", Kind::Table, &[]),
@@ -68,7 +66,7 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
     let infer = metadata("infer_schema", Kind::Table, &[]);
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 2).unwrap();
-    let run = run(&worker, &pool, &GatedPages::new(0), &infer, 1);
+    let run = run(&pool, &GatedPages::new(0), &infer, 1);
     assert_eq!(
         run.description.columns,
         ["page 0"],
@@ -105,7 +103,6 @@ fn a_step_gets_at_most_max_parallelism_locals() {
     // (max_parallelism of the step, the locals it gets when the host wants 4)
     for (max_parallelism, locals) in [(0, 4), (1, 1), (2, 2), (9, 4)] {
         let run = run(
-            &worker,
             &pool,
             &GatedPages::new(0),
             &metadata("count_locals", Kind::Table, &[("max_parallelism", max_parallelism)]),

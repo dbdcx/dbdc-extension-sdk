@@ -29,7 +29,7 @@ fn a_breaking_input_is_consumed_before_work_begins() {
     // (max_parallelism of the input, the locals it gets when the host wants 4)
     for (max_parallelism, locals) in [(0, 4), (1, 1), (2, 2)] {
         let call = sum_rows(max_parallelism, 0);
-        let run = try_run(&worker, &pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
+        let run = try_run(&pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
         assert_eq!(
             sorted(&run.outputs),
             [format!("sum 28, 7 rows, 4 batches, {locals} locals")],
@@ -43,7 +43,7 @@ fn a_breaking_input_is_consumed_before_work_begins() {
 fn an_empty_input_finishes_without_locals() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
-    let run = try_run(&worker, &pool, &GatedPages::new(0), &sum_rows(0, 0), 4, &[vec![]]).unwrap();
+    let run = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 4, &[vec![]]).unwrap();
     assert_eq!(sorted(&run.outputs), ["sum 0, 0 rows, 0 batches, 0 locals"]);
     pool.release().unwrap();
 }
@@ -53,7 +53,7 @@ fn a_breaking_input_must_not_emit() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
     let input = vec![vec![1]];
-    let error = try_run(&worker, &pool, &GatedPages::new(0), &sum_rows(0, 1), 1, &[input]).unwrap_err();
+    let error = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 1), 1, &[input]).unwrap_err();
     assert!(error.0.contains("must not emit"), "{error:?}");
 }
 
@@ -61,7 +61,7 @@ fn a_breaking_input_must_not_emit() {
 fn a_call_needs_an_input_per_descriptor() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
-    let error = try_run(&worker, &pool, &GatedPages::new(0), &sum_rows(0, 0), 1, &[]).unwrap_err();
+    let error = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 1, &[]).unwrap_err();
     assert!(error.0.contains("0 table inputs, its description 1"), "{error:?}");
     pool.release().unwrap();
 }
@@ -74,7 +74,7 @@ fn the_build_side_and_its_tail_finish_before_the_probe_side() {
     let probe = vec![vec![1, 2, 3], vec![4, 5], vec![6, 7, 8]];
     let build = vec![vec![2, 4], vec![6, 9]];
     let call = metadata("enrich_rows", Kind::Table, &[]);
-    let run = try_run(&worker, &pool, &GatedPages::new(0), &call, 4, &[probe, build]).unwrap();
+    let run = try_run(&pool, &GatedPages::new(0), &call, 4, &[probe, build]).unwrap();
     assert_eq!(sorted(&run.outputs), ["2", "4", "6"]);
     pool.release().unwrap();
 }
@@ -87,7 +87,7 @@ fn morsels_wait_on_http_while_they_consume() {
     let pages = GatedPages::new(LOCALS);
     let input: Vec<Vec<i64>> = (0..6).map(|i| vec![2 * i, 2 * i + 1]).collect();
     let call = metadata("fetch_rows", Kind::Table, &[]);
-    let run = try_run(&worker, &pool, &pages, &call, LOCALS, &[input]).unwrap();
+    let run = try_run(&pool, &pages, &call, LOCALS, &[input]).unwrap();
     let mut expected: Vec<String> = (0..12).map(|value| format!("{value}: page {value}")).collect();
     expected.sort();
     assert_eq!(

@@ -18,7 +18,6 @@ fn every_instance_runs_and_waiting_morsels_hold_none() {
     let pool = Pool::new(&worker, 2).unwrap();
     let pages = GatedPages::new(LOCALS);
     let run = run(
-        &worker,
         &pool,
         &pages,
         &metadata("fetch_pages", Kind::Table, &[("pages", PAGES as i64)]),
@@ -59,7 +58,6 @@ fn morsels_on_different_instances_run_at_the_same_time() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 1).unwrap();
     let run = run(
-        &worker,
         &pool,
         &GatedPages::new(0),
         &metadata("rendezvous", Kind::Table, &[("parties", 2)]),
@@ -122,7 +120,6 @@ fn the_yield_flag_hands_the_instance_back() {
     let pool = Pool::new(&worker, 1).unwrap();
     let setter = YieldSetter::start(worker.heap(), pool.yield_flags());
     let run = run(
-        &worker,
         &pool,
         &GatedPages::new(0),
         &metadata("wait_for_yield_request", Kind::Table, &[]),

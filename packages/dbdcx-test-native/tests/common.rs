@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use dbdcx_test_core::coroutine::{Options, Run, run_call_site};
+use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::batch;
 use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
@@ -76,13 +76,12 @@ impl Transport for GatedPages {
 }
 
 /// Runs a call site without table input with the host core's scheduler: each instance on its own blocking thread.
-pub fn run(worker: &Worker, pool: &Pool, transport: &dyn Transport, metadata: &[u8], locals: usize) -> Run {
-    try_run(worker, pool, transport, metadata, locals, &[]).unwrap()
+pub fn run(pool: &Pool, transport: &dyn Transport, metadata: &[u8], locals: usize) -> Run {
+    try_run(pool, transport, metadata, locals, &[]).unwrap()
 }
 
 /// Like `run`, with the batches of every table input, each a list of values; returns errors.
 pub fn try_run(
-    worker: &Worker,
     pool: &Pool,
     transport: &dyn Transport,
     metadata: &[u8],
@@ -93,14 +92,7 @@ pub fn try_run(
         .iter()
         .map(|batches| batches.iter().map(|values| batch(values)).collect())
         .collect::<dbdcx_test_core::Result<_>>()?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_time()
-        .build()
-        .unwrap();
-    let table = worker.http().clone();
-    let options = Options { locals, inputs };
-    runtime.block_on(run_call_site(pool, &table, transport, metadata, &options))
+    pool.run(transport, metadata, &Options { locals, inputs })
 }
 
 /// A thread that sets yield flags until it is dropped: whenever a step starts (and resets its flag), the flag is set

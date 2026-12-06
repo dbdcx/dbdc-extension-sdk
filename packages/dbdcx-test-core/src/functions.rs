@@ -3,11 +3,12 @@
 use dbdcx_schemas::functions as fb_ops;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::functions as fb;
+use dbdcx_schemas::worker;
 use flatbuffers::FlatBufferBuilder;
 
 use crate::{EngineExt, Error, Host, Result, Status};
@@ -38,95 +39,92 @@ pub fn metadata(name: &str, kind: Kind, settings: &[(&str, i64)]) -> Result<Vec<
         Kind::Scalar => fb::FunctionKind::Scalar,
         Kind::Table => fb::FunctionKind::Table,
     };
-    encode_metadata(name, kind, &one_row(settings)?, 0, None)
+    let mut metadata = fb::MetadataT::default();
+    metadata.name = Some(name.to_owned());
+    metadata.kind = kind;
+    metadata.settings = Some(one_row(settings)?);
+    Ok(encode_metadata(&metadata))
 }
 
-/// The same metadata with `inputs` table inputs, each with the schema of [`batch`]. A scalar function has one, the
-/// batches of its argument column.
-pub fn with_inputs(metadata: &[u8], inputs: usize) -> Result<Vec<u8>> {
+/// The metadata of a table function call with constant string arguments, string settings and the bindings of secret
+/// types.
+pub fn table_metadata(
+    name: &str,
+    arguments: &[&str],
+    settings: &[(&str, &str)],
+    secrets: &[(&str, u32)],
+) -> Result<Vec<u8>> {
+    let mut metadata = fb::MetadataT::default();
+    metadata.name = Some(name.to_owned());
+    metadata.kind = fb::FunctionKind::Table;
+    let values: Vec<_> = arguments.iter().map(|value| ("argument", *value)).collect();
+    metadata.scalar_arguments = Some(one_string_row(&values)?);
+    metadata.settings = Some(one_string_row(settings)?);
+    let arguments = (0..arguments.len()).map(|field| {
+        let mut argument = fb::ScalarArgumentT::default();
+        argument.field = field as u32;
+        argument.constant = true;
+        argument.source = fb::ArgumentSource::Metadata;
+        argument.value_available = true;
+        argument_of(fb::ArgumentDataT::ScalarArgument(Box::new(argument)))
+    });
+    metadata.arguments = Some(arguments.collect());
+    let secrets = secrets.iter().map(|(secret_type, binding)| {
+        let mut secret = worker::SecretBindingT::default();
+        secret.type_ = Some((*secret_type).to_owned());
+        secret.binding = *binding;
+        secret
+    });
+    metadata.secrets = Some(secrets.collect());
+    Ok(encode_metadata(&metadata))
+}
+
+fn argument_of(data: fb::ArgumentDataT) -> fb::ArgumentT {
+    let mut argument = fb::ArgumentT::default();
+    argument.data = data;
+    argument
+}
+
+fn encode_metadata(metadata: &fb::MetadataT) -> Vec<u8> {
+    let mut builder = FlatBufferBuilder::new();
+    let metadata = metadata.pack(&mut builder);
+    builder.finish(metadata, None);
+    builder.finished_data().to_vec()
+}
+
+fn decode_metadata(metadata: &[u8]) -> Result<fb::MetadataT> {
     let metadata = fb::root_as_metadata(metadata).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
-    let settings = metadata.settings().map(|s| s.bytes()).unwrap_or_default();
-    encode_metadata(
-        metadata.name().unwrap_or_default(),
-        metadata.kind(),
-        settings,
-        inputs,
-        None,
-    )
+    Ok(metadata.unpack())
+}
+
+/// The same metadata with `inputs` table inputs after its arguments, each with the schema of [`batch`]. A scalar
+/// function has one, the batches of its argument column.
+pub fn with_inputs(metadata: &[u8], inputs: usize) -> Result<Vec<u8>> {
+    let mut metadata = decode_metadata(metadata)?;
+    let arguments = metadata.arguments.get_or_insert_default();
+    for input in 0..inputs {
+        let data = if metadata.kind == fb::FunctionKind::Scalar {
+            // A column of input 0; its type is field 0 of the scalar arguments
+            metadata.scalar_arguments = Some(null_argument()?);
+            let mut argument = fb::ScalarArgumentT::default();
+            argument.source = fb::ArgumentSource::Input;
+            fb::ArgumentDataT::ScalarArgument(Box::new(argument))
+        } else {
+            let mut table = fb::TableInputT::default();
+            table.input = input as u32;
+            table.schema = Some(stream(&input_schema(), None)?);
+            fb::ArgumentDataT::TableInput(Box::new(table))
+        };
+        arguments.push(argument_of(data));
+    }
+    Ok(encode_metadata(&metadata))
 }
 
 /// The metadata for `prepare-query`: that of `describe-call` with the plan data of its description.
 pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u8>> {
-    let metadata = fb::root_as_metadata(metadata).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
-    let settings = metadata.settings().map(|s| s.bytes()).unwrap_or_default();
-    encode_metadata(
-        metadata.name().unwrap_or_default(),
-        metadata.kind(),
-        settings,
-        metadata.arguments().map_or(0, |arguments| arguments.len()),
-        plan_data,
-    )
-}
-
-/// The fields of `Metadata` that the test hosts use. The arguments are table inputs, or the BigInt column of a scalar
-/// function.
-fn encode_metadata(
-    name: &str,
-    kind: fb::FunctionKind,
-    settings: &[u8],
-    inputs: usize,
-    plan_data: Option<&[u8]>,
-) -> Result<Vec<u8>> {
-    let mut builder = FlatBufferBuilder::new();
-    let scalar = kind == fb::FunctionKind::Scalar;
-    let mut arguments = Vec::new();
-    for input in 0..inputs {
-        let (data_type, data) = if scalar {
-            // A column of input 0; its type is field 0 of the scalar arguments
-            let argument = fb::ScalarArgumentArgs {
-                source: fb::ArgumentSource::Input,
-                ..Default::default()
-            };
-            let argument = fb::ScalarArgument::create(&mut builder, &argument);
-            (fb::ArgumentData::ScalarArgument, argument.as_union_value())
-        } else {
-            let schema = builder.create_vector(&stream(&input_schema(), None)?);
-            let input = fb::TableInputArgs {
-                input: input as u32,
-                schema: Some(schema),
-                ..Default::default()
-            };
-            let input = fb::TableInput::create(&mut builder, &input);
-            (fb::ArgumentData::TableInput, input.as_union_value())
-        };
-        let data = Some(data);
-        arguments.push(fb::Argument::create(
-            &mut builder,
-            &fb::ArgumentArgs { data_type, data },
-        ));
-    }
-    let scalar_arguments = match scalar {
-        true => Some(builder.create_vector(&null_argument()?)),
-        false => None,
-    };
-    let arguments = builder.create_vector(&arguments);
-    let settings = builder.create_vector(settings);
-    let name = builder.create_string(name);
-    let plan_data = plan_data.map(|bytes| builder.create_vector(bytes));
-    let metadata = fb::Metadata::create(
-        &mut builder,
-        &fb::MetadataArgs {
-            name: Some(name),
-            kind,
-            arguments: Some(arguments),
-            scalar_arguments,
-            settings: Some(settings),
-            plan_data,
-            ..Default::default()
-        },
-    );
-    builder.finish(metadata, None);
-    Ok(builder.finished_data().to_vec())
+    let mut metadata = decode_metadata(metadata)?;
+    metadata.plan_data = plan_data.map(<[u8]>::to_vec);
+    Ok(encode_metadata(&metadata))
 }
 
 /// The scalar arguments of a function with one BigInt argument that is a column: its type, and no value.
@@ -182,14 +180,21 @@ fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
 
 /// An Arrow IPC stream with one non-null BigInt column per value and one row.
 pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
-    let fields: Vec<Field> = values
-        .iter()
-        .map(|(name, _)| Field::new(*name, DataType::Int64, false))
-        .collect();
-    let columns: Vec<ArrayRef> = values
-        .iter()
-        .map(|(_, value)| Arc::new(Int64Array::from(vec![*value])) as ArrayRef)
-        .collect();
+    let column = |value: i64| Arc::new(Int64Array::from(vec![value])) as ArrayRef;
+    row(values.iter().map(|(name, value)| (*name, column(*value))))
+}
+
+/// The same with Varchar columns.
+fn one_string_row(values: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let column = |value: &str| Arc::new(StringArray::from(vec![value])) as ArrayRef;
+    row(values.iter().map(|(name, value)| (*name, column(value))))
+}
+
+/// An Arrow IPC stream with one row, given its columns.
+fn row<'a>(columns: impl Iterator<Item = (&'a str, ArrayRef)>) -> Result<Vec<u8>> {
+    let (fields, columns): (Vec<_>, Vec<_>) = columns
+        .map(|(name, column)| (Field::new(name, column.data_type().clone(), false), column))
+        .unzip();
     let schema = Arc::new(Schema::new(fields));
     // One row also without columns: a zero-column batch needs its row count
     let options = RecordBatchOptions::new().with_row_count(Some(1));

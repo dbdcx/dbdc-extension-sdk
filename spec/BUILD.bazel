@@ -11,7 +11,7 @@ genrule(
     ],
     # One file with every namespace (--gen-all), so the functions code finds the worker types
     outs = ["schemas_generated.rs"],
-    cmd = "$(execpath @flatbuffers//:flatc) --rust --gen-all -o $(RULEDIR) $(location functions/functions.fbs) && mv $(RULEDIR)/functions_generated.rs $@",
+    cmd = "$(execpath @flatbuffers//:flatc) --rust --gen-all --gen-object-api -o $(RULEDIR) $(location functions/functions.fbs) && mv $(RULEDIR)/functions_generated.rs $@",
     tools = ["@flatbuffers//:flatc"],
 )
 
