@@ -21,7 +21,7 @@ use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Res
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Locals per work step: the morsels in flight.
+    /// Locals per work step, within the step's `max_parallelism`: the morsels in flight.
     pub locals: usize,
 }
 
@@ -87,8 +87,8 @@ enum Event {
 }
 
 /// Plans a call site without table input and runs it to completion: `describe-call`, `prepare-query` with its plan
-/// data, the chain of work steps from `begin-work`, each step with `locals` locals, then destroys the query. Input
-/// steps belong to hosts that feed table input.
+/// data, the chain of work steps from `begin-work`, each step with up to `locals` locals, then destroys the query.
+/// Input steps belong to hosts that feed table input.
 pub async fn run_call_site(
     engine: &dyn Engine,
     http: &Mutex<HttpTable>,
@@ -141,7 +141,7 @@ async fn run_work_step(
 ) -> Result<Option<Step>> {
     let (engine, transport) = (host.engine, host.transport);
     let lock = || host.requests();
-    let locals = options.locals.max(1) as u32;
+    let locals = step.locals(options.locals as u32);
     let (handle, locals) = functions::prepare_work_step(host, query, step, locals).await?;
     let mut ready: VecDeque<Job> = locals.into_iter().map(|local| Job::Work { local }).collect();
     let mut active = ready.len();

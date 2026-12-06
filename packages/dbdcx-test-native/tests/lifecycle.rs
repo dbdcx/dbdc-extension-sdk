@@ -1,10 +1,11 @@
 //! Planning and the lifecycle of a call site (functions contract, Planning, Lifecycle): inferred schemas, chains of
-//! work steps that each step names, operations around the morsels that wait on HTTP, and state at three levels that is
-//! destroyed children first.
+//! work steps that each step names, limits on their parallelism, operations around the morsels that
+//! wait on HTTP, and state at three levels that is destroyed children first.
 
 mod common;
 
-use dbdcx_test_native::functions::{Kind, OP_WORK, metadata, with_plan_data};
+use dbdcx_test_core::functions::{Input, parse_description};
+use dbdcx_test_native::functions::{Kind, OP_DESCRIBE_CALL, OP_WORK, metadata, with_plan_data};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Status, WorkerOptions};
 
@@ -95,6 +96,49 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
     assert_eq!(output, b"planned page 0");
     assert!(matches!(owner.resume(continuation).unwrap(), Status::Done { .. }));
     owner.destroy_call_site(site).unwrap();
+}
+
+#[test]
+fn a_step_gets_at_most_max_parallelism_locals() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    // (max_parallelism of the step, the locals it gets when the host wants 4)
+    for (max_parallelism, locals) in [(0, 4), (1, 1), (2, 2), (9, 4)] {
+        let run = run(
+            &worker,
+            &pool,
+            &GatedPages::new(0),
+            &metadata("count_locals", Kind::Table, &[("max_parallelism", max_parallelism)]),
+            4,
+        );
+        let mut outputs: Vec<String> = run
+            .outputs
+            .iter()
+            .map(|o| String::from_utf8(o.clone()).unwrap())
+            .collect();
+        outputs.sort();
+        let expected: Vec<String> = (0..locals).map(|index| format!("local {index} of {locals}")).collect();
+        assert_eq!(outputs, expected, "max_parallelism {max_parallelism}");
+    }
+    pool.release().unwrap();
+}
+
+#[test]
+fn a_description_limits_the_parallelism_of_its_inputs() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let mut owner = worker.owner().unwrap();
+    let call = metadata("describe_inputs", Kind::Table, &[]);
+    let Status::Done { payload, .. } = owner.step(OP_DESCRIBE_CALL, 0, &call).unwrap() else {
+        panic!("expected a description");
+    };
+    let input = |breaking, max_parallelism| Input {
+        breaking,
+        max_parallelism,
+    };
+    assert_eq!(
+        parse_description(&payload).unwrap().inputs,
+        [input(true, 1), input(false, 4), input(false, 0)]
+    );
 }
 
 #[test]

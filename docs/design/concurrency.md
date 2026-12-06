@@ -98,7 +98,7 @@ Three numbers that are independent of each other:
 | --- | --- | --- |
 | Host threads | The threads that call into instances | The host's thread pool |
 | Instances | Executors with their own stack and TLS; each runs one step at a time | Steps that run at the same time |
-| Morsels in flight | Locals with a morsel that is running or suspended | `max_parallel`; memory |
+| Morsels in flight | Locals with a morsel that is running or suspended | `max_parallelism`; memory |
 
 A step is a short synchronous call into an instance. Every suspension (`-1` output, `-2` HTTP, `-3` yield) returns
 from that call: the instance's stack is empty again, and the morsel's state is a stackless coroutine (a Rust future, a

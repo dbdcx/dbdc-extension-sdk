@@ -123,6 +123,23 @@ describe('the host module', () => {
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
+    it('creates at most max_parallelism locals for a step', async () => {
+        const locals = async (maxParallelism: number) => {
+            const run = await host.run<RunSummary>('runCallSite', {
+                extension,
+                base,
+                instances: 2,
+                name: 'count_locals',
+                settings: { max_parallelism: maxParallelism },
+                locals: 3,
+            });
+            return [...run.outputs].sort();
+        };
+        assertEqual(await locals(1), ['local 0 of 1'], 'a serial step has one local');
+        const all = ['local 0 of 3', 'local 1 of 3', 'local 2 of 3'];
+        assertEqual(await locals(0), all, 'without a limit, the host gets the locals it wants');
+    });
+
     it('cancels a morsel that waits on HTTP from another instance', async () => {
         const result = await host.run('cancelHttpWait', { extension, base, instances: 2 });
         assertEqual(result, { liveRequests: 0, droppedRequests: 1 }, 'canceling dropped the request');

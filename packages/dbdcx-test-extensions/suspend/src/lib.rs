@@ -12,7 +12,8 @@ use std::sync::{Mutex, OnceLock};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
-    Context, Description, Function, HostContext, LocalStepSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit,
+    Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata, Morsel, Step, StepKind,
+    StepSetup, Unit,
 };
 use dbdcx::worker::http::Request;
 
@@ -141,6 +142,98 @@ impl Function for Rendezvous {
         *met = true;
         cx.emit(b"met".to_vec()).await?;
         Ok(Morsel::More)
+    }
+}
+
+/// One morsel per local, which emits `local <index> of <locals>` from the setups of the local and its step, so the
+/// outputs show how many locals the host created. Setting: `max_parallelism`, the limit of the step, 0 for none.
+pub struct CountLocals {
+    max_parallelism: u32,
+}
+
+/// The local step state of count_locals.
+pub struct CountedLocal {
+    index: u32,
+    emitted: bool,
+}
+
+impl Function for CountLocals {
+    /// The locals that the host plans
+    type StepState = u32;
+    type LocalStepState = CountedLocal;
+
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
+    }
+
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        let max_parallelism = u32::try_from(setting(metadata, "max_parallelism")?)
+            .map_err(|_| Error::new("max_parallelism is too large"))?;
+        Ok(Self { max_parallelism })
+    }
+
+    async fn begin_work(&self, _: &HostContext) -> Result<Option<Step>, Error> {
+        Ok(Some(
+            Step::new(1, "count").emits().max_parallelism(self.max_parallelism),
+        ))
+    }
+
+    async fn prepare_step(&self, setup: &StepSetup, _: &HostContext) -> Result<u32, Error> {
+        Ok(setup.parallelism)
+    }
+
+    async fn prepare_local_step_state(
+        &self,
+        _: &u32,
+        setup: &LocalStepSetup,
+        _: &HostContext,
+    ) -> Result<CountedLocal, Error> {
+        Ok(CountedLocal {
+            index: setup.index,
+            emitted: false,
+        })
+    }
+
+    async fn work(&self, locals: &u32, local: &mut CountedLocal, cx: &mut Context) -> Result<Morsel, Error> {
+        if local.emitted {
+            return Ok(Morsel::Done);
+        }
+        local.emitted = true;
+        cx.emit(format!("local {} of {locals}", local.index).into_bytes())
+            .await?;
+        Ok(Morsel::More)
+    }
+}
+
+/// Only for planning: describes a serial breaking input, a pipelined input with at most 4 locals and one without a
+/// limit.
+pub struct DescribeInputs;
+
+impl Function for DescribeInputs {
+    type StepState = ();
+    type LocalStepState = ();
+
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        Ok(Description {
+            inputs: vec![
+                InputDescriptor::breaking().max_parallelism(1),
+                InputDescriptor::pipelined().max_parallelism(4),
+                InputDescriptor::pipelined(),
+            ],
+            ..no_columns()?
+        })
+    }
+
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self)
+    }
+
+    async fn prepare_step(&self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn prepare_local_step_state(&self, _: &(), _: &LocalStepSetup, _: &HostContext) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -534,6 +627,8 @@ impl Function for LockTouch {
 dbdcx::export! {
     table "fetch_pages" => FetchPages,
     table "rendezvous" => Rendezvous,
+    table "count_locals" => CountLocals,
+    table "describe_inputs" => DescribeInputs,
     table "wait_for_yield_request" => WaitForYieldRequest,
     table "spin_until_flag" => SpinUntilFlag,
     table "lock_hold" => LockHold,

@@ -33,7 +33,7 @@ pub struct Step {
     pub id: u32,
     pub label: String,
     pub emits: bool,
-    pub max_parallel: u32,
+    pub max_parallelism: u32,
     pub unit: Unit,
     pub estimated_total: Option<u64>,
 }
@@ -44,7 +44,7 @@ impl Step {
             id,
             label: label.into(),
             emits: false,
-            max_parallel: 0,
+            max_parallelism: 0,
             unit: Unit::None,
             estimated_total: None,
         }
@@ -55,8 +55,9 @@ impl Step {
         self
     }
 
-    pub fn max_parallel(mut self, morsels: u32) -> Self {
-        self.max_parallel = morsels;
+    /// Limits the locals of the step, and so its morsels in flight; 0 = no limit, 1 = serial.
+    pub fn max_parallelism(mut self, locals: u32) -> Self {
+        self.max_parallelism = locals;
         self
     }
 
@@ -85,7 +86,7 @@ impl Step {
                 id: self.id,
                 label: Some(label),
                 emits: self.emits,
-                max_parallel: self.max_parallel,
+                max_parallelism: self.max_parallelism,
                 unit,
                 estimated_total: self.estimated_total,
             },
@@ -105,7 +106,7 @@ impl Step {
             id: step.id(),
             label: step.label().unwrap_or_default().to_owned(),
             emits: step.emits(),
-            max_parallel: step.max_parallel(),
+            max_parallelism: step.max_parallelism(),
             unit,
             estimated_total: step.estimated_total(),
         }
@@ -191,13 +192,45 @@ pub enum InputMode {
     Pipelined,
 }
 
-/// The result of planning a call: the output schema, whether the operator breaks each input, the metrics and plan data.
+/// How the operator consumes a table input: `InputDescriptor::breaking().max_parallelism(1)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputDescriptor {
+    pub mode: InputMode,
+    /// The most locals of the input step, and so morsels in flight; 0 = no limit, 1 = serial.
+    pub max_parallelism: u32,
+}
+
+impl InputDescriptor {
+    /// A breaking input without a limit.
+    pub fn breaking() -> Self {
+        Self {
+            mode: InputMode::Breaking,
+            max_parallelism: 0,
+        }
+    }
+
+    /// A pipelined input without a limit.
+    pub fn pipelined() -> Self {
+        Self {
+            mode: InputMode::Pipelined,
+            max_parallelism: 0,
+        }
+    }
+
+    /// Limits the locals of the input step. With 1, one local consumes the whole input, one batch after the other.
+    pub fn max_parallelism(mut self, locals: u32) -> Self {
+        self.max_parallelism = locals;
+        self
+    }
+}
+
+/// The result of planning a call: the output schema, how each input is consumed, the metrics and plan data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
     /// Schema-only Arrow IPC stream of the output.
     pub schema: Vec<u8>,
-    /// One mode per table input, in input order.
-    pub inputs: Vec<InputMode>,
+    /// One per table input, in input order. A scalar function may describe its input 0.
+    pub inputs: Vec<InputDescriptor>,
     pub metrics: Vec<MetricDescriptor>,
     /// Bytes for `prepare_query` ([`Metadata::plan_data`]). They may be cached with the plan and used in other workers:
     /// no handles, addresses, secret bindings or secret values.
@@ -221,12 +254,16 @@ impl Description {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut builder = FlatBufferBuilder::new();
         let schema = builder.create_vector(&self.schema);
-        let inputs: Vec<fb::InputMode> = self
+        let inputs: Vec<_> = self
             .inputs
             .iter()
-            .map(|mode| match mode {
-                InputMode::Breaking => fb::InputMode::Breaking,
-                InputMode::Pipelined => fb::InputMode::Pipelined,
+            .map(|input| {
+                let mode = match input.mode {
+                    InputMode::Breaking => fb::InputMode::Breaking,
+                    InputMode::Pipelined => fb::InputMode::Pipelined,
+                };
+                let max_parallelism = input.max_parallelism;
+                fb::InputDescriptor::create(&mut builder, &fb::InputDescriptorArgs { mode, max_parallelism })
             })
             .collect();
         let inputs = builder.create_vector(&inputs);

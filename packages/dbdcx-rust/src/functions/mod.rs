@@ -18,8 +18,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub use model::{
-    Description, InputMode, LocalStepSetup, Metadata, MetricDescriptor, MetricKind, Morsel, Step, StepKind, StepSetup,
-    Unit,
+    Description, InputDescriptor, InputMode, LocalStepSetup, Metadata, MetricDescriptor, MetricKind, Morsel, Step,
+    StepKind, StepSetup, Unit,
 };
 
 use crate::worker::abi::{self, Error, Terminal, WorkerResult};

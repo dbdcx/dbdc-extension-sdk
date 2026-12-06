@@ -95,11 +95,20 @@ pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
     Ok(stream)
 }
 
+/// How a table input is consumed (`InputDescriptor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub breaking: bool,
+    /// 0 = no limit
+    pub max_parallelism: u32,
+}
+
 /// What the test hosts use of the `Description` that `describe-call` returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
     /// The names of the output columns
     pub columns: Vec<String>,
+    pub inputs: Vec<Input>,
     pub plan_data: Option<Vec<u8>>,
 }
 
@@ -108,7 +117,24 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
         flatbuffers::root::<fb::Description>(bytes).map_err(|e| Error::new(format!("invalid description: {e}")))?;
     let schema = description.schema().map(|s| s.bytes()).unwrap_or_default();
     let reader = StreamReader::try_new(schema, None).map_err(|e| Error::new(format!("invalid output schema: {e}")))?;
+    let inputs = description
+        .inputs()
+        .into_iter()
+        .flatten()
+        .map(|input| {
+            let breaking = match input.mode() {
+                fb::InputMode::Breaking => true,
+                fb::InputMode::Pipelined => false,
+                other => return Err(Error::new(format!("unknown input mode {}", other.0))),
+            };
+            Ok(Input {
+                breaking,
+                max_parallelism: input.max_parallelism(),
+            })
+        })
+        .collect::<Result<_>>()?;
     Ok(Description {
+        inputs,
         columns: reader.schema().fields().iter().map(|f| f.name().clone()).collect(),
         plan_data: description.plan_data().map(|bytes| bytes.bytes().to_vec()),
     })
@@ -120,8 +146,20 @@ pub struct Step {
     pub id: u32,
     pub label: String,
     pub emits: bool,
-    pub max_parallel: u32,
+    pub max_parallelism: u32,
     pub estimated_total: Option<u64>,
+}
+
+impl Step {
+    /// The locals of the step if the host wants `wanted`: at least one, at most `max_parallelism`.
+    pub fn locals(&self, wanted: u32) -> u32 {
+        let limit = if self.max_parallelism == 0 {
+            u32::MAX
+        } else {
+            self.max_parallelism
+        };
+        wanted.clamp(1, limit)
+    }
 }
 
 pub fn parse_step(bytes: &[u8]) -> Result<Step> {
@@ -130,7 +168,7 @@ pub fn parse_step(bytes: &[u8]) -> Result<Step> {
         id: step.id(),
         label: step.label().unwrap_or_default().to_owned(),
         emits: step.emits(),
-        max_parallel: step.max_parallel(),
+        max_parallelism: step.max_parallelism(),
         estimated_total: step.estimated_total(),
     })
 }
@@ -154,7 +192,7 @@ pub fn work_step_setup(step: &Step, parallelism: u32) -> Vec<u8> {
             id: step.id,
             label: Some(label),
             emits: step.emits,
-            max_parallel: step.max_parallel,
+            max_parallelism: step.max_parallelism,
             unit: fb::ProgressUnit::None,
             estimated_total: step.estimated_total,
         },
