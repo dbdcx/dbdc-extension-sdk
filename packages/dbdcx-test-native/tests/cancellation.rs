@@ -16,21 +16,17 @@ fn cancellation_releases_every_kind_of_suspension() {
 
     // -2: a request that never gets an answer
     let pages = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
-    let shared = owner.create_shared(&pages).unwrap();
-    let step = owner.start(shared).unwrap();
-    let local = owner.create_local(shared, step.id, &pages).unwrap();
-    let Status::Http { continuation, .. } = owner.step_raw(OP_WORK, local, 0, 0).unwrap() else {
+    let site = owner.call_site(&pages).unwrap();
+    let Status::Http { continuation, .. } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
         panic!("expected an HTTP wait");
     };
     assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
     assert_eq!(worker.http().lock().unwrap().live(), 0, "canceling dropped the request");
-    owner.drop_local(local).unwrap();
-    owner.drop_shared(shared).unwrap();
+    owner.destroy_call_site(site).unwrap();
 
     // -1: offered output
-    let shared = owner.create_shared(&pages).unwrap();
-    let local = owner.create_local(shared, step.id, &pages).unwrap();
-    let Status::Http { continuation, request } = owner.step_raw(OP_WORK, local, 0, 0).unwrap() else {
+    let site = owner.call_site(&pages).unwrap();
+    let Status::Http { continuation, request } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
         panic!("expected an HTTP wait");
     };
     let response = HttpResponse {
@@ -44,20 +40,16 @@ fn cancellation_releases_every_kind_of_suspension() {
     };
     assert_eq!(output, b"page 0");
     assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
-    owner.drop_local(local).unwrap();
-    owner.drop_shared(shared).unwrap();
+    owner.destroy_call_site(site).unwrap();
 
     // -3: a yield; the morsel spins until the setter asks for it
     let wait = metadata("wait_for_yield_request", Kind::Table, &[]);
-    let shared = owner.create_shared(&wait).unwrap();
-    let step = owner.start(shared).unwrap();
-    let local = owner.create_local(shared, step.id, &wait).unwrap();
+    let site = owner.call_site(&wait).unwrap();
     let setter = YieldSetter::start(worker.heap(), vec![owner.yield_flag()]);
-    let Status::Yield { continuation } = owner.step_raw(OP_WORK, local, 0, 0).unwrap() else {
+    let Status::Yield { continuation } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
         panic!("expected a yield");
     };
     drop(setter);
     assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
-    owner.drop_local(local).unwrap();
-    owner.drop_shared(shared).unwrap();
+    owner.destroy_call_site(site).unwrap();
 }

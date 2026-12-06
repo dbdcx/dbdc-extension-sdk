@@ -3,7 +3,7 @@
 
 mod common;
 
-use dbdcx_test_core::{EngineExt, HttpResponse, Status};
+use dbdcx_test_core::{EngineExt, HttpResponse, Status, functions};
 use dbdcx_test_native::WorkerOptions;
 use dbdcx_test_native::functions::{Kind, OP_WORK, metadata};
 use dbdcx_test_native::pool::Pool;
@@ -76,13 +76,10 @@ fn a_continuation_resumes_on_another_instance() {
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let metadata = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
-        let shared = dbdcx_test_core::functions::create_shared(&pool, 0, &metadata)
-            .await
-            .unwrap();
-        let step = dbdcx_test_core::functions::start(&pool, 0, shared).await.unwrap();
-        let local = dbdcx_test_core::functions::create_local(&pool, 0, shared, step.id, &metadata)
-            .await
-            .unwrap();
+        let query = functions::setup_query(&pool, 0, &metadata).await.unwrap();
+        let first = functions::start(&pool, 0, query).await.unwrap().expect("a work step");
+        let (step, locals) = functions::setup_work_step(&pool, query, &first, 1).await.unwrap();
+        let local = locals[0];
 
         // Suspends on instance 0 ...
         let Status::Http { continuation, request } = pool.step_raw(0, OP_WORK, local, 0, 0).await.unwrap() else {
@@ -106,6 +103,9 @@ fn a_continuation_resumes_on_another_instance() {
             panic!("expected the end of the morsel");
         };
         assert_eq!(report.progress, 1);
+        functions::destroy_local(&pool, 0, local).await.unwrap();
+        functions::destroy_step(&pool, 0, step).await.unwrap();
+        functions::destroy_query(&pool, 0, query).await.unwrap();
     });
     pool.release().unwrap();
 }

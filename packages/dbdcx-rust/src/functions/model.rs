@@ -1,4 +1,4 @@
-//! Steps, descriptions and metadata, and their FlatBuffers (spec/functions/functions.fbs).
+//! Steps, step and local setups, descriptions and metadata, and their FlatBuffers (spec/functions/functions.fbs).
 
 use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch};
 use dbdcx_schemas::functions as fb;
@@ -16,14 +16,6 @@ pub enum Morsel {
     Done,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepKind {
-    /// Morsels are batches of this input, delivered by the host.
-    Input(u32),
-    /// Morsels are claimed by the extension.
-    Work,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Unit {
     #[default]
@@ -33,12 +25,11 @@ pub enum Unit {
     Items,
 }
 
-/// A step of the operator (functions contract, Steps).
+/// A work step, returned by `start` and `finish_step`: morsels that the extension claims, without input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: u32,
     pub label: String,
-    pub kind: StepKind,
     pub emits: bool,
     pub max_parallel: u32,
     pub unit: Unit,
@@ -46,19 +37,10 @@ pub struct Step {
 }
 
 impl Step {
-    pub fn work(id: u32, label: impl Into<String>) -> Self {
-        Self::new(id, label, StepKind::Work)
-    }
-
-    pub fn input(id: u32, label: impl Into<String>, input: u32) -> Self {
-        Self::new(id, label, StepKind::Input(input))
-    }
-
-    fn new(id: u32, label: impl Into<String>, kind: StepKind) -> Self {
+    pub fn new(id: u32, label: impl Into<String>) -> Self {
         Self {
             id,
             label: label.into(),
-            kind,
             emits: false,
             max_parallel: 0,
             unit: Unit::None,
@@ -89,10 +71,6 @@ impl Step {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut builder = FlatBufferBuilder::new();
         let label = builder.create_string(&self.label);
-        let (kind, input) = match self.kind {
-            StepKind::Input(input) => (fb::StepKind::Input, input),
-            StepKind::Work => (fb::StepKind::Work, 0),
-        };
         let unit = match self.unit {
             Unit::None => fb::ProgressUnit::None,
             Unit::Rows => fb::ProgressUnit::Rows,
@@ -104,8 +82,6 @@ impl Step {
             &fb::StepArgs {
                 id: self.id,
                 label: Some(label),
-                kind,
-                input,
                 emits: self.emits,
                 max_parallel: self.max_parallel,
                 unit,
@@ -114,6 +90,78 @@ impl Step {
         );
         builder.finish(step, None);
         builder.finished_data().to_vec()
+    }
+
+    fn decode(step: fb::Step<'_>) -> Self {
+        let unit = match step.unit() {
+            fb::ProgressUnit::Rows => Unit::Rows,
+            fb::ProgressUnit::Bytes => Unit::Bytes,
+            fb::ProgressUnit::Items => Unit::Items,
+            _ => Unit::None,
+        };
+        Self {
+            id: step.id(),
+            label: step.label().unwrap_or_default().to_owned(),
+            emits: step.emits(),
+            max_parallel: step.max_parallel(),
+            unit,
+            estimated_total: step.estimated_total(),
+        }
+    }
+}
+
+/// The step that `setup_step` starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// The host consumes this table input through the step.
+    Input(u32),
+    /// A work step that the extension returned.
+    Work(Step),
+}
+
+/// What the host tells `setup_step`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepSetup {
+    pub kind: StepKind,
+    /// The locals the host plans for the step; 0 = unknown.
+    pub parallelism: u32,
+    /// The host's estimate of the input rows of an input step.
+    pub estimated_rows: Option<u64>,
+}
+
+impl StepSetup {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let setup =
+            flatbuffers::root::<fb::StepSetup>(bytes).map_err(|e| Error::new(format!("invalid StepSetup: {e}")))?;
+        let kind = match setup.kind() {
+            fb::StepKind::Input => StepKind::Input(setup.input()),
+            fb::StepKind::Work => StepKind::Work(Step::decode(
+                setup
+                    .step()
+                    .ok_or_else(|| Error::new("a work StepSetup without its step"))?,
+            )),
+            other => return Err(Error::new(format!("unknown step kind {}", other.0))),
+        };
+        Ok(Self {
+            kind,
+            parallelism: setup.parallelism(),
+            estimated_rows: setup.estimated_rows(),
+        })
+    }
+}
+
+/// What the host tells `setup_local`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalSetup {
+    /// The index of the local among the step's locals, from 0.
+    pub index: u32,
+}
+
+impl LocalSetup {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let setup =
+            flatbuffers::root::<fb::LocalSetup>(bytes).map_err(|e| Error::new(format!("invalid LocalSetup: {e}")))?;
+        Ok(Self { index: setup.index() })
     }
 }
 
@@ -132,13 +180,22 @@ pub struct MetricDescriptor {
     pub kind: MetricKind,
 }
 
-/// The result of planning: the output schema, the pipeline shape and the metrics.
+/// Whether the operator is a pipeline breaker for a table input; the database plans the input's pipeline from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputMode {
+    /// The input's pipeline ends at the operator: its input step emits nothing; output comes later from work steps.
+    Breaking,
+    /// The operator runs inside the input's pipeline: output may flow while the input arrives.
+    Pipelined,
+}
+
+/// The result of planning: the output schema, whether the operator breaks each input, and the metrics.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
     /// Schema-only Arrow IPC stream of the output.
     pub schema: Vec<u8>,
-    /// Inputs whose pipelines the output may stream into.
-    pub streaming_inputs: Vec<u32>,
+    /// One mode per table input, in input order.
+    pub inputs: Vec<InputMode>,
     pub metrics: Vec<MetricDescriptor>,
 }
 
@@ -146,7 +203,15 @@ impl Description {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut builder = FlatBufferBuilder::new();
         let schema = builder.create_vector(&self.schema);
-        let streaming_inputs = builder.create_vector(&self.streaming_inputs);
+        let inputs: Vec<fb::InputMode> = self
+            .inputs
+            .iter()
+            .map(|mode| match mode {
+                InputMode::Breaking => fb::InputMode::Breaking,
+                InputMode::Pipelined => fb::InputMode::Pipelined,
+            })
+            .collect();
+        let inputs = builder.create_vector(&inputs);
         let metrics: Vec<_> = self
             .metrics
             .iter()
@@ -174,7 +239,7 @@ impl Description {
             &mut builder,
             &fb::DescriptionArgs {
                 schema: Some(schema),
-                streaming_inputs: Some(streaming_inputs),
+                inputs: Some(inputs),
                 metrics: Some(metrics),
             },
         );
@@ -232,8 +297,7 @@ impl Metadata {
         if column.is_null(0) {
             return None;
         }
-        let column = cast_integer(column.as_ref())?;
-        Some(column)
+        cast_integer(column.as_ref())
     }
 }
 

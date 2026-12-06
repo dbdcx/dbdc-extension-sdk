@@ -103,14 +103,19 @@ Rust (sketch):
 ```rust
 struct Integers { next: AtomicI64, stop: i64 }
 
-impl TableFunction for Integers {
-    type Local = ();
+impl Function for Integers {
+    type StepState = ();
+    type LocalState = ();
 
     fn describe(meta: &Metadata) -> Result<Description> { Description::from_result_columns(meta) }
-    fn create_shared(meta: &Metadata) -> Result<Self> { /* read `count` */ }
-    fn start(&self) -> Step { Step::work("integers").emits().unit(Unit::Rows).estimate(self.stop as u64) }
+    fn setup_query(meta: &Metadata) -> Result<Self> { /* read `count` */ }
+    fn start(&self) -> Result<Option<Step>> {
+        Ok(Some(Step::new(1, "integers").emits().unit(Unit::Rows).estimate(self.stop as u64)))
+    }
+    fn setup_step(&self, _: &StepSetup) -> Result<()> { Ok(()) }
+    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<()> { Ok(()) }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel> {
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel> {
         let first = self.next.fetch_add(1024, Ordering::Relaxed);
         if first >= self.stop { return Ok(Morsel::Done) }
         let last = (first + 1024).min(self.stop);
@@ -178,7 +183,7 @@ publish the crates, the CLI binaries and the C++ package.
 
 ## Open Questions
 
-- Whether `create-local` needs metadata, or runtime parameters can always be resolved before `create-shared`.
+- Input steps in the test hosts: they run only call sites without table input so far.
 - Wait-any for HTTP fan-out, and consuming several inputs at once with backpressure.
 - A component wrapper with Component Model native async, if a host ever needs one.
 - Spilling materialized state beyond the guest heap.

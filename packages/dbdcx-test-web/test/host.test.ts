@@ -82,6 +82,18 @@ describe('the host module', () => {
         assertEqual(run.metrics['1'], 1, 'the yields metric counts the yield');
     });
 
+    it('runs a chain of steps in which each step names the next one', async () => {
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension,
+            base,
+            instances: 2,
+            name: 'chain',
+            settings: { steps: 3 },
+            locals: 2,
+        });
+        assertEqual(run.outputs, ['step 1', 'step 2', 'step 3'], 'the steps ran in chain order');
+    });
+
     it('cancels a morsel that waits on HTTP from another instance', async () => {
         const result = await host.run('cancelHttpWait', { extension, base, instances: 2 });
         assertEqual(result, { liveRequests: 0, droppedRequests: 1 }, 'canceling dropped the request');

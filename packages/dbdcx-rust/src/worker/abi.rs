@@ -1,17 +1,21 @@
 //! Numbers and layouts of the step ABI (worker contract, Step ABI).
 
-/// Resume a suspended operation.
-pub const OP_RESUME: u32 = 0x0000;
-/// Cancel a suspended operation.
-pub const OP_CANCEL: u32 = 0x0001;
-/// The capability number of functions (operations `0x01xx`).
-pub const CAPABILITY_FUNCTIONS: u32 = 0x01;
+use dbdcx_schemas::{functions, worker};
 
-pub const STATUS_OK: i32 = 0;
-pub const STATUS_ERROR: i32 = 1;
-pub const STATUS_OUTPUT: i32 = -1;
-pub const STATUS_HTTP: i32 = -2;
-pub const STATUS_YIELD: i32 = -3;
+// The numbers come from the schemas (worker.fbs: WorkerOperation, StepStatus; functions.fbs: Operation)
+
+/// Resume a suspended operation.
+pub const OP_RESUME: u32 = worker::WorkerOperation::Resume.0 as u32;
+/// Cancel a suspended operation.
+pub const OP_CANCEL: u32 = worker::WorkerOperation::Cancel.0 as u32;
+/// The capability number of functions: the high byte of its operations.
+pub const CAPABILITY_FUNCTIONS: u32 = functions::Operation::Describe.0 as u32 >> 8;
+
+pub const STATUS_OK: i32 = worker::StepStatus::Ok.0;
+pub const STATUS_ERROR: i32 = worker::StepStatus::Error.0;
+pub const STATUS_OUTPUT: i32 = worker::StepStatus::Output.0;
+pub const STATUS_HTTP: i32 = worker::StepStatus::Http.0;
+pub const STATUS_YIELD: i32 = worker::StepStatus::Yield.0;
 
 /// The host-owned result record of every step.
 #[repr(C)]

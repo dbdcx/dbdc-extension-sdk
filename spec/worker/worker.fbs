@@ -4,6 +4,27 @@
 namespace dbdcx.worker;
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Step ABI: the numbers of `dbdcx_worker_step`. Never serialized; the schema is their single source for every language.
+
+/// The operations of the worker contract, the range 0x0000-0x00ff of every capability's operations.
+enum WorkerOperation : ushort {
+    Resume = 0,
+    Cancel = 1,
+}
+
+/// The statuses that `dbdcx_worker_step` returns. Every positive status is an error; `Error` is the one the SDKs use.
+enum StepStatus : int {
+    /// Suspended, yielded to the host
+    Yield = -3,
+    /// Suspended, waiting on an HTTP request
+    Http = -2,
+    /// Suspended, output offered
+    Output = -1,
+    Ok = 0,
+    Error = 1,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Manifest: the custom section `dbdcx-manifest`, read by the host without running the worker
 
 table Capability {

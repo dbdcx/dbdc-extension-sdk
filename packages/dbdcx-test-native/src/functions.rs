@@ -1,11 +1,11 @@
-//! The functions capability on wasmtime instances. Metadata, steps and operations are the host core's
+//! The functions capability on wasmtime instances. Metadata, setups, steps and operations are the host core's
 //! (`dbdcx_test_core::functions`).
 
 pub use dbdcx_test_core::functions::{
-    Kind, OP_CONSUME, OP_CREATE_LOCAL, OP_CREATE_SHARED, OP_DESCRIBE, OP_DROP_LOCAL, OP_DROP_SHARED, OP_FINISH_LOCAL,
-    OP_FINISH_STEP, OP_START, OP_WORK, Step, StepKind, parse_step,
+    Kind, OP_CONSUME, OP_DESCRIBE, OP_DESTROY_LOCAL, OP_DESTROY_QUERY, OP_DESTROY_STEP, OP_FINISH_LOCAL,
+    OP_FINISH_STEP, OP_SETUP_LOCAL, OP_SETUP_QUERY, OP_SETUP_STEP, OP_START, OP_WORK, Step, local_setup, parse_step,
+    work_step_setup,
 };
-use wasmtime::error::Context;
 use wasmtime::{Result, bail};
 
 use crate::{Instance, Status};
@@ -29,41 +29,74 @@ fn expect_done(status: Status, what: &str) -> Result<()> {
     }
 }
 
+fn next_step(status: Status, what: &str) -> Result<Option<Step>> {
+    match status {
+        Status::Done { payload, .. } if payload.is_empty() => Ok(None),
+        Status::Done { payload, .. } => Ok(Some(parse_step(&payload)?)),
+        other => bail!("{what}: {other:?}"),
+    }
+}
+
+/// The handles of a started call site: its query, its first step and one local of that step.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSite {
+    pub query: u32,
+    pub step: u32,
+    pub local: u32,
+}
+
 impl Instance {
-    pub fn create_shared(&mut self, metadata: &[u8]) -> Result<u32> {
-        expect_handle(self.step(OP_CREATE_SHARED, 0, metadata)?, "create-shared")
+    pub fn setup_query(&mut self, metadata: &[u8]) -> Result<u32> {
+        expect_handle(self.step(OP_SETUP_QUERY, 0, metadata)?, "setup-query")
     }
 
-    pub fn start(&mut self, shared: u32) -> Result<Step> {
-        let (_, payload, _) = self.step(OP_START, shared, &[])?.done().context("start")?;
-        Ok(parse_step(&payload)?)
+    pub fn start(&mut self, query: u32) -> Result<Option<Step>> {
+        next_step(self.step(OP_START, query, &[])?, "start")
     }
 
-    pub fn create_local(&mut self, shared: u32, step: u32, metadata: &[u8]) -> Result<u32> {
-        let mut input = Vec::with_capacity(8 + metadata.len());
-        input.extend(step.to_le_bytes());
-        input.extend(0u32.to_le_bytes());
-        input.extend(metadata);
-        expect_handle(self.step(OP_CREATE_LOCAL, shared, &input)?, "create-local")
+    /// Starts a work step with the given number of planned locals.
+    pub fn setup_step(&mut self, query: u32, step: &Step, parallelism: u32) -> Result<u32> {
+        expect_handle(
+            self.step(OP_SETUP_STEP, query, &work_step_setup(step, parallelism))?,
+            "setup-step",
+        )
     }
 
-    pub fn finish_step(&mut self, shared: u32, step: u32) -> Result<Option<Step>> {
-        let (_, payload, _) = self
-            .step_raw(OP_FINISH_STEP, shared, step, 0)?
-            .done()
-            .context("finish-step")?;
-        if payload.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(parse_step(&payload)?))
-        }
+    pub fn setup_local(&mut self, step: u32, index: u32) -> Result<u32> {
+        expect_handle(self.step(OP_SETUP_LOCAL, step, &local_setup(index))?, "setup-local")
     }
 
-    pub fn drop_local(&mut self, local: u32) -> Result<()> {
-        expect_done(self.step(OP_DROP_LOCAL, local, &[])?, "drop-local")
+    pub fn destroy_local(&mut self, local: u32) -> Result<()> {
+        expect_done(self.step(OP_DESTROY_LOCAL, local, &[])?, "destroy-local")
     }
 
-    pub fn drop_shared(&mut self, shared: u32) -> Result<()> {
-        expect_done(self.step(OP_DROP_SHARED, shared, &[])?, "drop-shared")
+    pub fn finish_step(&mut self, step: u32) -> Result<Option<Step>> {
+        next_step(self.step(OP_FINISH_STEP, step, &[])?, "finish-step")
+    }
+
+    pub fn destroy_step(&mut self, step: u32) -> Result<()> {
+        expect_done(self.step(OP_DESTROY_STEP, step, &[])?, "destroy-step")
+    }
+
+    pub fn destroy_query(&mut self, query: u32) -> Result<()> {
+        expect_done(self.step(OP_DESTROY_QUERY, query, &[])?, "destroy-query")
+    }
+
+    /// Sets up a query, its first work step and one local of it.
+    pub fn call_site(&mut self, metadata: &[u8]) -> Result<CallSite> {
+        let query = self.setup_query(metadata)?;
+        let Some(first) = self.start(query)? else {
+            bail!("the function has no work step");
+        };
+        let step = self.setup_step(query, &first, 1)?;
+        let local = self.setup_local(step, 0)?;
+        Ok(CallSite { query, step, local })
+    }
+
+    /// Destroys a call site of `call_site`, children first.
+    pub fn destroy_call_site(&mut self, site: CallSite) -> Result<()> {
+        self.destroy_local(site.local)?;
+        self.destroy_step(site.step)?;
+        self.destroy_query(site.query)
     }
 }

@@ -50,10 +50,7 @@ impl Drop for Ticker {
 
 /// Creates a call site and one local of its first step.
 fn local(instance: &mut Instance, name: &str) -> u32 {
-    let metadata = metadata(name, Kind::Table, &[]);
-    let shared = instance.create_shared(&metadata).unwrap();
-    let step = instance.start(shared).unwrap();
-    instance.create_local(shared, step.id, &metadata).unwrap()
+    instance.call_site(&metadata(name, Kind::Table, &[])).unwrap().local
 }
 
 #[test]

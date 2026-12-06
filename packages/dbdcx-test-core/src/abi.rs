@@ -2,8 +2,11 @@
 
 use crate::{Error, Heap, Result};
 
-pub const OP_RESUME: u32 = 0x0000;
-pub const OP_CANCEL: u32 = 0x0001;
+use dbdcx_schemas::worker::{StepStatus, WorkerOperation};
+
+// The numbers come from the schema (worker.fbs: WorkerOperation, StepStatus)
+pub const OP_RESUME: u32 = WorkerOperation::Resume.0 as u32;
+pub const OP_CANCEL: u32 = WorkerOperation::Cancel.0 as u32;
 
 /// The outcome of a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +88,7 @@ pub fn decode(heap: &dyn Heap, record: u32, status: i32) -> Result<Decoded> {
     };
     let free = if length > 0 { value } else { 0 };
     let (status, free) = match status {
-        0 => {
+        status if status == StepStatus::Ok.0 => {
             let payload = terminal()?;
             let report = if report == 0 {
                 None
@@ -95,7 +98,7 @@ pub fn decode(heap: &dyn Heap, record: u32, status: i32) -> Result<Decoded> {
             (Status::Done { value, payload, report }, free)
         }
         status if status > 0 => (Status::Error(String::from_utf8_lossy(&terminal()?).into_owned()), free),
-        -1 => {
+        status if status == StepStatus::Output.0 => {
             check(length > 0, "offered output without bytes")?;
             let output = heap.read(value, length)?;
             (
@@ -106,14 +109,14 @@ pub fn decode(heap: &dyn Heap, record: u32, status: i32) -> Result<Decoded> {
                 0,
             )
         }
-        -2 => (
+        status if status == StepStatus::Http.0 => (
             Status::Http {
                 continuation: suspended(continuation)?,
                 request: value,
             },
             0,
         ),
-        -3 => (
+        status if status == StepStatus::Yield.0 => (
             Status::Yield {
                 continuation: suspended(continuation)?,
             },

@@ -1,5 +1,6 @@
 //! The functions capability from the host side: operations, metadata and steps.
 
+use dbdcx_schemas::functions as fb_ops;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions};
@@ -10,16 +11,19 @@ use flatbuffers::FlatBufferBuilder;
 
 use crate::{EngineExt, Error, Result, Status};
 
-pub const OP_DESCRIBE: u32 = 0x0100;
-pub const OP_CREATE_SHARED: u32 = 0x0101;
-pub const OP_START: u32 = 0x0102;
-pub const OP_CREATE_LOCAL: u32 = 0x0103;
-pub const OP_CONSUME: u32 = 0x0104;
-pub const OP_WORK: u32 = 0x0105;
-pub const OP_FINISH_LOCAL: u32 = 0x0106;
-pub const OP_DROP_LOCAL: u32 = 0x0107;
-pub const OP_FINISH_STEP: u32 = 0x0108;
-pub const OP_DROP_SHARED: u32 = 0x0109;
+// The operation numbers come from the schema (functions.fbs, Operation)
+pub const OP_DESCRIBE: u32 = fb_ops::Operation::Describe.0 as u32;
+pub const OP_SETUP_QUERY: u32 = fb_ops::Operation::SetupQuery.0 as u32;
+pub const OP_START: u32 = fb_ops::Operation::Start.0 as u32;
+pub const OP_SETUP_STEP: u32 = fb_ops::Operation::SetupStep.0 as u32;
+pub const OP_SETUP_LOCAL: u32 = fb_ops::Operation::SetupLocal.0 as u32;
+pub const OP_CONSUME: u32 = fb_ops::Operation::Consume.0 as u32;
+pub const OP_WORK: u32 = fb_ops::Operation::Work.0 as u32;
+pub const OP_FINISH_LOCAL: u32 = fb_ops::Operation::FinishLocal.0 as u32;
+pub const OP_DESTROY_LOCAL: u32 = fb_ops::Operation::DestroyLocal.0 as u32;
+pub const OP_FINISH_STEP: u32 = fb_ops::Operation::FinishStep.0 as u32;
+pub const OP_DESTROY_STEP: u32 = fb_ops::Operation::DestroyStep.0 as u32;
+pub const OP_DESTROY_QUERY: u32 = fb_ops::Operation::DestroyQuery.0 as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -72,18 +76,11 @@ pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
     Ok(stream)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepKind {
-    Input(u32),
-    Work,
-}
-
-/// A step returned by `start` or `finish-step`.
+/// A work step returned by `start` or `finish-step`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: u32,
     pub label: String,
-    pub kind: StepKind,
     pub emits: bool,
     pub max_parallel: u32,
     pub estimated_total: Option<u64>,
@@ -91,19 +88,74 @@ pub struct Step {
 
 pub fn parse_step(bytes: &[u8]) -> Result<Step> {
     let step = flatbuffers::root::<fb::Step>(bytes).map_err(|e| Error::new(format!("invalid step: {e}")))?;
-    let kind = match step.kind() {
-        fb::StepKind::Input => StepKind::Input(step.input()),
-        fb::StepKind::Work => StepKind::Work,
-        other => return Err(Error::new(format!("unknown step kind {}", other.0))),
-    };
     Ok(Step {
         id: step.id(),
         label: step.label().unwrap_or_default().to_owned(),
-        kind,
         emits: step.emits(),
         max_parallel: step.max_parallel(),
         estimated_total: step.estimated_total(),
     })
+}
+
+/// A step payload, or none for `length = 0`.
+fn parse_next_step(bytes: &[u8]) -> Result<Option<Step>> {
+    if bytes.is_empty() {
+        Ok(None)
+    } else {
+        parse_step(bytes).map(Some)
+    }
+}
+
+/// The `StepSetup` of a work step.
+pub fn work_step_setup(step: &Step, parallelism: u32) -> Vec<u8> {
+    let mut builder = FlatBufferBuilder::new();
+    let label = builder.create_string(&step.label);
+    let work = fb::Step::create(
+        &mut builder,
+        &fb::StepArgs {
+            id: step.id,
+            label: Some(label),
+            emits: step.emits,
+            max_parallel: step.max_parallel,
+            unit: fb::ProgressUnit::None,
+            estimated_total: step.estimated_total,
+        },
+    );
+    let setup = fb::StepSetup::create(
+        &mut builder,
+        &fb::StepSetupArgs {
+            kind: fb::StepKind::Work,
+            step: Some(work),
+            parallelism,
+            ..Default::default()
+        },
+    );
+    builder.finish(setup, None);
+    builder.finished_data().to_vec()
+}
+
+/// The `StepSetup` of an input step.
+pub fn input_step_setup(input: u32, parallelism: u32) -> Vec<u8> {
+    let mut builder = FlatBufferBuilder::new();
+    let setup = fb::StepSetup::create(
+        &mut builder,
+        &fb::StepSetupArgs {
+            kind: fb::StepKind::Input,
+            input,
+            parallelism,
+            ..Default::default()
+        },
+    );
+    builder.finish(setup, None);
+    builder.finished_data().to_vec()
+}
+
+/// The `LocalSetup` of the local with this index.
+pub fn local_setup(index: u32) -> Vec<u8> {
+    let mut builder = FlatBufferBuilder::new();
+    let setup = fb::LocalSetup::create(&mut builder, &fb::LocalSetupArgs { index });
+    builder.finish(setup, None);
+    builder.finished_data().to_vec()
 }
 
 fn expect_handle(status: Status, what: &str) -> Result<u32> {
@@ -120,56 +172,60 @@ fn expect_done(status: Status, what: &str) -> Result<()> {
     }
 }
 
-pub async fn create_shared(engine: &(impl EngineExt + ?Sized), instance: usize, metadata: &[u8]) -> Result<u32> {
+pub async fn setup_query(engine: &(impl EngineExt + ?Sized), instance: usize, metadata: &[u8]) -> Result<u32> {
+    expect_handle(engine.step(instance, OP_SETUP_QUERY, 0, metadata).await?, "setup-query")
+}
+
+pub async fn start(engine: &(impl EngineExt + ?Sized), instance: usize, query: u32) -> Result<Option<Step>> {
+    let (_, payload, _) = engine.step(instance, OP_START, query, &[]).await?.done()?;
+    parse_next_step(&payload)
+}
+
+pub async fn setup_step(engine: &(impl EngineExt + ?Sized), instance: usize, query: u32, setup: &[u8]) -> Result<u32> {
+    expect_handle(engine.step(instance, OP_SETUP_STEP, query, setup).await?, "setup-step")
+}
+
+pub async fn setup_local(engine: &(impl EngineExt + ?Sized), instance: usize, step: u32, index: u32) -> Result<u32> {
     expect_handle(
-        engine.step(instance, OP_CREATE_SHARED, 0, metadata).await?,
-        "create-shared",
+        engine.step(instance, OP_SETUP_LOCAL, step, &local_setup(index)).await?,
+        "setup-local",
     )
 }
 
-pub async fn start(engine: &(impl EngineExt + ?Sized), instance: usize, shared: u32) -> Result<Step> {
-    let (_, payload, _) = engine.step(instance, OP_START, shared, &[]).await?.done()?;
-    parse_step(&payload)
-}
-
-pub async fn create_local(
-    engine: &(impl EngineExt + ?Sized),
-    instance: usize,
-    shared: u32,
-    step: u32,
-    metadata: &[u8],
-) -> Result<u32> {
-    let mut input = Vec::with_capacity(8 + metadata.len());
-    input.extend(step.to_le_bytes());
-    input.extend(0u32.to_le_bytes());
-    input.extend(metadata);
-    expect_handle(
-        engine.step(instance, OP_CREATE_LOCAL, shared, &input).await?,
-        "create-local",
+pub async fn destroy_local(engine: &(impl EngineExt + ?Sized), instance: usize, local: u32) -> Result<()> {
+    expect_done(
+        engine.step(instance, OP_DESTROY_LOCAL, local, &[]).await?,
+        "destroy-local",
     )
 }
 
-pub async fn finish_step(
+pub async fn finish_step(engine: &(impl EngineExt + ?Sized), instance: usize, step: u32) -> Result<Option<Step>> {
+    let (_, payload, _) = engine.step(instance, OP_FINISH_STEP, step, &[]).await?.done()?;
+    parse_next_step(&payload)
+}
+
+pub async fn destroy_step(engine: &(impl EngineExt + ?Sized), instance: usize, step: u32) -> Result<()> {
+    expect_done(engine.step(instance, OP_DESTROY_STEP, step, &[]).await?, "destroy-step")
+}
+
+pub async fn destroy_query(engine: &(impl EngineExt + ?Sized), instance: usize, query: u32) -> Result<()> {
+    expect_done(
+        engine.step(instance, OP_DESTROY_QUERY, query, &[]).await?,
+        "destroy-query",
+    )
+}
+
+/// A work step started on instance 0 with `locals` locals: the step handle and the local handles.
+pub async fn setup_work_step(
     engine: &(impl EngineExt + ?Sized),
-    instance: usize,
-    shared: u32,
-    step: u32,
-) -> Result<Option<Step>> {
-    let (_, payload, _) = engine
-        .step_raw(instance, OP_FINISH_STEP, shared, step, 0)
-        .await?
-        .done()?;
-    if payload.is_empty() {
-        Ok(None)
-    } else {
-        parse_step(&payload).map(Some)
+    query: u32,
+    step: &Step,
+    locals: u32,
+) -> Result<(u32, Vec<u32>)> {
+    let handle = setup_step(engine, 0, query, &work_step_setup(step, locals)).await?;
+    let mut handles = Vec::new();
+    for index in 0..locals {
+        handles.push(setup_local(engine, 0, handle, index).await?);
     }
-}
-
-pub async fn drop_local(engine: &(impl EngineExt + ?Sized), instance: usize, local: u32) -> Result<()> {
-    expect_done(engine.step(instance, OP_DROP_LOCAL, local, &[]).await?, "drop-local")
-}
-
-pub async fn drop_shared(engine: &(impl EngineExt + ?Sized), instance: usize, shared: u32) -> Result<()> {
-    expect_done(engine.step(instance, OP_DROP_SHARED, shared, &[]).await?, "drop-shared")
+    Ok((handle, handles))
 }

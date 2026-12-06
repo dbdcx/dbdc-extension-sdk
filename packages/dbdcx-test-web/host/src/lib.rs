@@ -239,6 +239,24 @@ fn to_js(error: Error) -> JsValue {
     JsError::new(&error.0).into()
 }
 
+/// Sets up a query, its first work step and one local of it, on instance 0.
+async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<(u32, u32, u32)> {
+    let query = functions::setup_query(engine, 0, metadata).await?;
+    let first = functions::start(engine, 0, query)
+        .await?
+        .ok_or_else(|| Error::new("no work step"))?;
+    let (step, locals) = functions::setup_work_step(engine, query, &first, 1).await?;
+    let local = locals.first().copied().ok_or_else(|| Error::new("no local"))?;
+    Ok((query, step, local))
+}
+
+/// Destroys what `call_site` set up, children first.
+async fn destroy_call_site(engine: &WebEngine, query: u32, step: u32, local: u32) -> dbdcx_test_core::Result<()> {
+    functions::destroy_local(engine, 0, local).await?;
+    functions::destroy_step(engine, 0, step).await?;
+    functions::destroy_query(engine, 0, query).await
+}
+
 /// The memory limits of a worker module: `[minimum, maximum]` pages of its shared `env.memory`.
 #[wasm_bindgen(js_name = memoryLimits)]
 pub fn memory_limits(module: &[u8]) -> Result<Vec<u32>, JsError> {
@@ -280,11 +298,7 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)]).map_err(to_js)?;
-        let shared = functions::create_shared(&engine, 0, &metadata).await.map_err(to_js)?;
-        let step = functions::start(&engine, 0, shared).await.map_err(to_js)?;
-        let local = functions::create_local(&engine, 0, shared, step.id, &metadata)
-            .await
-            .map_err(to_js)?;
+        let (query, step, local) = call_site(&engine, &metadata).await.map_err(to_js)?;
         let continuation = match engine.step_raw(0, OP_WORK, local, 0, 0).await.map_err(to_js)? {
             Status::Http { continuation, .. } => continuation,
             other => return Err(to_js(Error::new(format!("expected an HTTP wait, got {other:?}")))),
@@ -294,8 +308,7 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
             Status::Done { .. } => {}
             status => return Err(to_js(Error::new(format!("cancel: {status:?}")))),
         }
-        functions::drop_local(&engine, 0, local).await.map_err(to_js)?;
-        functions::drop_shared(&engine, 0, shared).await.map_err(to_js)?;
+        destroy_call_site(&engine, query, step, local).await.map_err(to_js)?;
         let summary = Object::new();
         requests(&summary);
         Ok(summary.into())
@@ -309,11 +322,7 @@ pub fn resume_on_another_instance(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)]).map_err(to_js)?;
-        let shared = functions::create_shared(&engine, 0, &metadata).await.map_err(to_js)?;
-        let step = functions::start(&engine, 0, shared).await.map_err(to_js)?;
-        let local = functions::create_local(&engine, 0, shared, step.id, &metadata)
-            .await
-            .map_err(to_js)?;
+        let (query, step, local) = call_site(&engine, &metadata).await.map_err(to_js)?;
         let continuation = match engine.step_raw(0, OP_WORK, local, 0, 0).await.map_err(to_js)? {
             Status::Http { continuation, .. } => continuation,
             other => return Err(to_js(Error::new(format!("expected an HTTP wait, got {other:?}")))),
@@ -339,8 +348,7 @@ pub fn resume_on_another_instance(js: JsEngine) -> Promise {
                 ))));
             }
         }
-        functions::drop_local(&engine, 0, local).await.map_err(to_js)?;
-        functions::drop_shared(&engine, 0, shared).await.map_err(to_js)?;
+        destroy_call_site(&engine, query, step, local).await.map_err(to_js)?;
         let summary = Object::new();
         set(&summary, "output", String::from_utf8_lossy(&output).into_owned());
         Ok(summary.into())

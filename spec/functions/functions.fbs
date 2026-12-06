@@ -1,12 +1,33 @@
 // Payloads of the functions capability of dbdcx 0.1.0.
 // Normative description: docs/contract/functions/v0.1.0.md
 //
-// Metadata is written by the host and read by the guest; Description and Step are written by the guest and read by
-// the host. Types and values are Arrow; secrets and the report layout are in worker.fbs.
+// Metadata, StepSetup and LocalSetup are written by the host and read by the guest; Description and Step are written
+// by the guest and read by the host. Types and values are Arrow; secrets and the report layout are in worker.fbs.
 
 include "../worker/worker.fbs";
 
 namespace dbdcx.functions;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Operations of the functions capability: the range 0x0100-0x01ff of `dbdcx_worker_step` (functions contract, Step ABI
+// Operations). Never serialized; the schema is their single source for every language.
+
+enum Operation : ushort {
+    /// 0x0100
+    Describe = 256,
+    SetupQuery,
+    Start,
+    SetupStep,
+    SetupLocal,
+    Consume,
+    Work,
+    FinishLocal,
+    DestroyLocal,
+    FinishStep,
+    DestroyStep,
+    /// 0x010b
+    DestroyQuery,
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Metadata
@@ -130,19 +151,21 @@ table MetricDescriptor {
     kind: MetricKind;
 }
 
+/// Whether the operator is a pipeline breaker for a table input; the database plans the input's pipeline from it.
+enum InputMode : ubyte {
+    /// The input's pipeline ends at the operator: its input step emits nothing; output comes later from work steps.
+    /// The operator keeps what it needs (all rows, groups, a count).
+    Breaking,
+    /// The operator runs inside the input's pipeline: its input step may emit while the input arrives.
+    Pipelined,
+}
+
 table Description {
     /// Schema-only Arrow IPC stream of the output.
     schema: [ubyte];
-    /// Inputs whose pipelines the output may stream into; empty means fully blocking.
-    streaming_inputs: [uint];
+    /// One mode per table input, in input order.
+    inputs: [InputMode];
     metrics: [MetricDescriptor];
-}
-
-enum StepKind : ubyte {
-    /// Morsels are batches of `input`, delivered by the host.
-    Input,
-    /// Morsels are claimed by the extension.
-    Work,
 }
 
 enum ProgressUnit : ubyte {
@@ -152,15 +175,40 @@ enum ProgressUnit : ubyte {
     Items,
 }
 
+/// A work step, returned by `start` and `finish-step`: morsels that the extension claims, without input.
 table Step {
+    /// Chosen by the extension; the same step may run again.
     id: uint;
     label: string;
-    kind: StepKind;
-    /// Kind Input: the input index.
-    input: uint;
     emits: bool;
     /// Maximum morsels in flight; 0 = no limit, 1 = serial.
     max_parallel: uint;
     unit: ProgressUnit;
     estimated_total: ulong = null;
+}
+
+enum StepKind : ubyte {
+    /// The host consumes table input `input` through this step.
+    Input,
+    /// A work step that the extension returned.
+    Work,
+}
+
+/// What the host tells `setup-step` about the step it starts.
+table StepSetup {
+    kind: StepKind;
+    /// Kind Input: the input index.
+    input: uint;
+    /// Kind Work: the step as the extension returned it.
+    step: Step;
+    /// The locals the host plans for the step; 0 = unknown.
+    parallelism: uint;
+    /// The host's estimate of the input rows (kind Input), if any.
+    estimated_rows: ulong = null;
+}
+
+/// What the host tells `setup-local` about the local it starts.
+table LocalSetup {
+    /// The index of the local among the step's locals, from 0.
+    index: uint;
 }

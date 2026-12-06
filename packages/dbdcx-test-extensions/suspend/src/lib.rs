@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, Metadata, Morsel, Step, Unit};
+use dbdcx::functions::{Context, Description, Function, LocalSetup, Metadata, Morsel, Step, StepKind, StepSetup, Unit};
 use dbdcx::worker::http::Request;
 
 /// Metric of wait_for_yield_request: how often it yielded.
@@ -41,13 +41,14 @@ pub struct FetchPages {
 }
 
 impl Function for FetchPages {
-    type Local = ();
+    type StepState = ();
+    type LocalState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn create_shared(metadata: &Metadata) -> Result<Self, Error> {
+    fn setup_query(metadata: &Metadata) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
         Ok(Self {
             next: AtomicU32::new(0),
@@ -55,18 +56,24 @@ impl Function for FetchPages {
         })
     }
 
-    fn start(&self) -> Result<Step, Error> {
-        Ok(Step::work(1, "fetch")
-            .emits()
-            .unit(Unit::Items)
-            .estimate(self.pages.into()))
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(
+            Step::new(1, "fetch")
+                .emits()
+                .unit(Unit::Items)
+                .estimate(self.pages.into()),
+        ))
     }
 
-    fn create_local(&self, _: u32, _: &Metadata) -> Result<(), Error> {
+    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         let page = self.next.fetch_add(1, Ordering::Relaxed);
         if page >= self.pages {
             return Ok(Morsel::Done);
@@ -81,43 +88,45 @@ impl Function for FetchPages {
     }
 }
 
-/// One morsel per local; each waits until all `parties` morsels arrived. They only meet if they run at the same time
-/// on different instances. Setting: `parties`.
+/// One morsel per local; each waits until all `parties` morsels of the step arrived. They only meet if they run at the
+/// same time on different instances. The arrivals are step state: shared by the step's locals. Setting: `parties`.
 pub struct Rendezvous {
     parties: u32,
-    arrived: AtomicU32,
 }
 
 impl Function for Rendezvous {
+    /// The morsels that arrived
+    type StepState = AtomicU32;
     /// Whether this local's morsel met the others
-    type Local = bool;
+    type LocalState = bool;
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn create_shared(metadata: &Metadata) -> Result<Self, Error> {
+    fn setup_query(metadata: &Metadata) -> Result<Self, Error> {
         let parties = u32::try_from(setting(metadata, "parties")?).map_err(|_| Error::new("too many parties"))?;
-        Ok(Self {
-            parties,
-            arrived: AtomicU32::new(0),
-        })
+        Ok(Self { parties })
     }
 
-    fn start(&self) -> Result<Step, Error> {
-        Ok(Step::work(1, "rendezvous").emits())
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "rendezvous").emits()))
     }
 
-    fn create_local(&self, _: u32, _: &Metadata) -> Result<bool, Error> {
+    fn setup_step(&self, _: &StepSetup) -> Result<AtomicU32, Error> {
+        Ok(AtomicU32::new(0))
+    }
+
+    fn setup_local(&self, _: &AtomicU32, _: &LocalSetup) -> Result<bool, Error> {
         Ok(false)
     }
 
-    async fn work(&self, met: &mut bool, cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, arrived: &AtomicU32, met: &mut bool, cx: &mut Context) -> Result<Morsel, Error> {
         if *met {
             return Ok(Morsel::Done);
         }
-        self.arrived.fetch_add(1, Ordering::SeqCst);
-        while self.arrived.load(Ordering::SeqCst) < self.parties {
+        arrived.fetch_add(1, Ordering::SeqCst);
+        while arrived.load(Ordering::SeqCst) < self.parties {
             spin_loop();
         }
         *met = true;
@@ -132,27 +141,32 @@ pub struct WaitForYieldRequest {
 }
 
 impl Function for WaitForYieldRequest {
-    type Local = ();
+    type StepState = ();
+    type LocalState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn create_shared(_: &Metadata) -> Result<Self, Error> {
+    fn setup_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Step, Error> {
-        Ok(Step::work(1, "wait for a yield request").emits())
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "wait for a yield request").emits()))
     }
 
-    fn create_local(&self, _: u32, _: &Metadata) -> Result<(), Error> {
+    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -171,33 +185,98 @@ pub struct SpinUntilFlag {
 }
 
 impl Function for SpinUntilFlag {
-    type Local = ();
+    type StepState = ();
+    type LocalState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn create_shared(_: &Metadata) -> Result<Self, Error> {
+    fn setup_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Step, Error> {
-        Ok(Step::work(1, "spin until the flag").emits())
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "spin until the flag").emits()))
     }
 
-    fn create_local(&self, _: u32, _: &Metadata) -> Result<(), Error> {
+    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
         spin_until_yield_requested(cx);
         cx.emit(b"released".to_vec()).await?;
         Ok(Morsel::More)
+    }
+}
+
+/// A chain of `steps` work steps: `start` returns step 1, each `finish_step` the next. Every step has one morsel, which
+/// emits `step <id>`; the step state holds the id that the host passed to `setup_step`. Setting: `steps`.
+pub struct Chain {
+    steps: u32,
+}
+
+/// The step state of a chain step.
+pub struct ChainStep {
+    id: u32,
+    claimed: AtomicBool,
+}
+
+fn chain_step(id: u32) -> Step {
+    Step::new(id, format!("step {id}")).emits()
+}
+
+impl Function for Chain {
+    type StepState = ChainStep;
+    type LocalState = ();
+
+    fn describe(_: &Metadata) -> Result<Description, Error> {
+        describe()
+    }
+
+    fn setup_query(metadata: &Metadata) -> Result<Self, Error> {
+        let steps = u32::try_from(setting(metadata, "steps")?).map_err(|_| Error::new("too many steps"))?;
+        Ok(Self { steps })
+    }
+
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok((self.steps > 0).then(|| chain_step(1)))
+    }
+
+    fn setup_step(&self, setup: &StepSetup) -> Result<ChainStep, Error> {
+        match &setup.kind {
+            StepKind::Work(step) => Ok(ChainStep {
+                id: step.id,
+                claimed: AtomicBool::new(false),
+            }),
+            StepKind::Input(input) => Err(Error::new(format!("chain consumes no input, got input {input}"))),
+        }
+    }
+
+    fn setup_local(&self, _: &ChainStep, _: &LocalSetup) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, step: &ChainStep, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if step.claimed.swap(true, Ordering::Relaxed) {
+            return Ok(Morsel::Done);
+        }
+        cx.emit(format!("step {}", step.id).into_bytes()).await?;
+        Ok(Morsel::More)
+    }
+
+    fn finish_step(&self, step: &ChainStep) -> Result<Option<Step>, Error> {
+        Ok((step.id < self.steps).then(|| chain_step(step.id + 1)))
     }
 }
 
@@ -213,27 +292,32 @@ pub struct LockHold {
 }
 
 impl Function for LockHold {
-    type Local = ();
+    type StepState = ();
+    type LocalState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn create_shared(_: &Metadata) -> Result<Self, Error> {
+    fn setup_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Step, Error> {
-        Ok(Step::work(1, "lock hold").emits())
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "lock hold").emits()))
     }
 
-    fn create_local(&self, _: u32, _: &Metadata) -> Result<(), Error> {
+    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -258,27 +342,32 @@ pub struct LockTouch {
 }
 
 impl Function for LockTouch {
-    type Local = ();
+    type StepState = ();
+    type LocalState = ();
 
     fn describe(_: &Metadata) -> Result<Description, Error> {
         describe()
     }
 
-    fn create_shared(_: &Metadata) -> Result<Self, Error> {
+    fn setup_query(_: &Metadata) -> Result<Self, Error> {
         Ok(Self {
             claimed: AtomicBool::new(false),
         })
     }
 
-    fn start(&self) -> Result<Step, Error> {
-        Ok(Step::work(1, "lock touch").emits())
+    fn start(&self) -> Result<Option<Step>, Error> {
+        Ok(Some(Step::new(1, "lock touch").emits()))
     }
 
-    fn create_local(&self, _: u32, _: &Metadata) -> Result<(), Error> {
+    fn setup_step(&self, _: &StepSetup) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+    fn setup_local(&self, _: &(), _: &LocalSetup) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn work(&self, _: &(), _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
         if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
@@ -295,4 +384,5 @@ dbdcx::export! {
     table "spin_until_flag" => SpinUntilFlag,
     table "lock_hold" => LockHold,
     table "lock_touch" => LockTouch,
+    table "chain" => Chain,
 }

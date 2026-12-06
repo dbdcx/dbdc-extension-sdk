@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::functions::{self, OP_FINISH_LOCAL, OP_WORK, StepKind};
+use crate::functions::{self, OP_FINISH_LOCAL, OP_WORK, Step};
 use crate::{Engine, EngineExt, Error, HttpRequest, HttpResponse, HttpTable, Report, Result, Status};
 
 /// Sends HTTP requests: a mock natively, `fetch` in a browser.
@@ -51,7 +51,7 @@ enum Job {
     Work {
         local: u32,
     },
-    /// finish-local, then drop-local
+    /// finish-local, then destroy-local
     Finish {
         local: u32,
     },
@@ -89,7 +89,8 @@ enum Event {
     Response(u32, HttpResponse),
 }
 
-/// Runs a call site of work steps to completion and drops it.
+/// Runs a call site without table input to completion: the chain of work steps from `start`, each step with
+/// `locals` locals, then destroys the query. Input steps belong to hosts that feed table input.
 pub async fn run_call_site(
     engine: &dyn Engine,
     http: &Mutex<HttpTable>,
@@ -97,22 +98,13 @@ pub async fn run_call_site(
     metadata: &[u8],
     options: &Options,
 ) -> Result<Run> {
-    let shared = functions::create_shared(engine, 0, metadata).await?;
-    let mut step = functions::start(engine, 0, shared).await?;
+    let query = functions::setup_query(engine, 0, metadata).await?;
+    let mut next = functions::start(engine, 0, query).await?;
     let mut run = Run::default();
-    loop {
-        if step.kind != StepKind::Work {
-            return Err(Error::new(format!(
-                "the coroutine scheduler runs work steps only, got {step:?}"
-            )));
-        }
-        run_work_step(engine, http, transport, shared, step.id, metadata, options, &mut run).await?;
-        match functions::finish_step(engine, 0, shared, step.id).await? {
-            Some(next) => step = next,
-            None => break,
-        }
+    while let Some(step) = next {
+        next = run_work_step(engine, http, transport, query, &step, options, &mut run).await?;
     }
-    functions::drop_shared(engine, 0, shared).await?;
+    functions::destroy_query(engine, 0, query).await?;
     Ok(run)
 }
 
@@ -121,7 +113,7 @@ async fn run_job(engine: &dyn Engine, instance: usize, job: Job) -> Finished {
     let status = match job {
         Job::Work { local } => engine.step_raw(instance, OP_WORK, local, 0, 0).await,
         Job::Finish { local } => match engine.step_raw(instance, OP_FINISH_LOCAL, local, 0, 0).await {
-            Ok(Status::Done { value, payload, report }) => functions::drop_local(engine, instance, local)
+            Ok(Status::Done { value, payload, report }) => functions::destroy_local(engine, instance, local)
                 .await
                 .map(|()| Status::Done { value, payload, report }),
             other => other,
@@ -131,24 +123,20 @@ async fn run_job(engine: &dyn Engine, instance: usize, job: Job) -> Finished {
     (instance, job, status)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Runs one work step to its barrier and destroys it; returns the next step of the chain.
 async fn run_work_step(
     engine: &dyn Engine,
     http: &Mutex<HttpTable>,
     transport: &dyn Transport,
-    shared: u32,
-    step: u32,
-    metadata: &[u8],
+    query: u32,
+    step: &Step,
     options: &Options,
     run: &mut Run,
-) -> Result<()> {
+) -> Result<Option<Step>> {
     let lock = || http.lock().map_err(|_| Error::new("the HTTP table is poisoned"));
-    let mut ready = VecDeque::new();
-    for _ in 0..options.locals.max(1) {
-        ready.push_back(Job::Work {
-            local: functions::create_local(engine, 0, shared, step, metadata).await?,
-        });
-    }
+    let locals = options.locals.max(1) as u32;
+    let (handle, locals) = functions::setup_work_step(engine, query, step, locals).await?;
+    let mut ready: VecDeque<Job> = locals.into_iter().map(|local| Job::Work { local }).collect();
     let mut active = ready.len();
     let mut idle: VecDeque<usize> = (0..engine.instances()).collect();
     let mut waiting: HashMap<u32, Vec<Job>> = HashMap::new();
@@ -250,5 +238,7 @@ async fn run_work_step(
             }
         }
     }
-    Ok(())
+    let next = functions::finish_step(engine, 0, handle).await?;
+    functions::destroy_step(engine, 0, handle).await?;
+    Ok(next)
 }
