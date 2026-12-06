@@ -6,9 +6,6 @@ use std::pin::Pin;
 use dbdcx_test_core::{Error, HttpRequest, HttpResponse, Result, Transport};
 use ureq::{Agent, http};
 
-/// The most bytes of a response body (worker contract, HTTP).
-const MAX_BODY: u64 = 16 * 1024 * 1024;
-
 /// Sends requests as they are: it follows no redirects, decodes no bodies and applies no secrets. A request that cannot
 /// be sent gets the status 599 with the reason as its body, like in the browser test host.
 pub struct HttpClient(Agent);
@@ -45,7 +42,8 @@ fn send(agent: &Agent, request: &HttpRequest) -> Result<HttpResponse> {
         body: response
             .body_mut()
             .with_config()
-            .limit(MAX_BODY)
+            // The default is 10 MB, the worker contract has no limit
+            .limit(u64::MAX)
             .read_to_vec()
             .map_err(Error::other)?,
     })

@@ -13,9 +13,10 @@ fn send(request: HttpRequest) -> HttpResponse {
 }
 
 /// Answers one request; returns the URL of the server and the request it got.
-fn serve(response: &'static str) -> (String, JoinHandle<String>) {
+fn serve(response: impl Into<Vec<u8>>) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let response = response.into();
     let server = std::thread::spawn(move || {
         let mut stream = BufReader::new(listener.accept().unwrap().0);
         let mut request = String::new();
@@ -26,7 +27,7 @@ fn serve(response: &'static str) -> (String, JoinHandle<String>) {
         if request.starts_with("POST") {
             stream.read_exact(&mut body).unwrap();
         }
-        stream.get_mut().write_all(response.as_bytes()).unwrap();
+        stream.get_mut().write_all(&response).unwrap();
         request.to_lowercase() + &String::from_utf8_lossy(&body)
     });
     (url, server)
@@ -59,6 +60,21 @@ fn requests_and_responses_are_complete() {
         "{request}"
     );
     assert!(request.ends_with("\r\n\r\nbody"), "{request}");
+}
+
+#[test]
+fn responses_can_be_large() {
+    let length = 20 * 1024 * 1024;
+    let mut response = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n").into_bytes();
+    response.resize(response.len() + length, b'x');
+    let (url, server) = serve(response);
+    let response = send(HttpRequest {
+        method: "GET".into(),
+        url,
+        ..HttpRequest::default()
+    });
+    assert_eq!((response.status, response.body.len()), (200, length));
+    server.join().unwrap();
 }
 
 #[test]
