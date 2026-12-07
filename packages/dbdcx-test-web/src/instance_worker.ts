@@ -8,8 +8,8 @@ import type { CoreValue, FromInstance, HostArgument, ToInstance, WorkerScope } f
 
 const scope = self as unknown as WorkerScope<ToInstance, FromInstance>;
 
-/// The functions of the host in `dbdcx:runtime/http` and `dbdcx:runtime/secrets`, and the exports of the host module that
-/// implement them.
+/// The functions of the host in the interfaces of `dbdcx:runtime`, and the exports of the host module that implement
+/// them.
 const HOST_FUNCTIONS: Record<string, Record<string, string>> = {
     'dbdcx:runtime/http@0.1.0': {
         start: 'http_start',
@@ -18,8 +18,26 @@ const HOST_FUNCTIONS: Record<string, Record<string, string>> = {
         close: 'http_close',
     },
     'dbdcx:runtime/secrets@0.1.0': { read: 'secrets_read' },
+    'dbdcx:runtime/external-sources@0.1.0': {
+        'open-random-reader': 'external_sources_open_random_reader',
+        'open-stream-reader': 'external_sources_open_stream_reader',
+        '[method]random-reader.opened': 'external_sources_opened',
+        '[method]random-reader.size': 'external_sources_size',
+        '[method]random-reader.start-read': 'external_sources_start_read',
+        '[method]pending-read.get': 'external_sources_get_read',
+        '[method]stream-reader.opened': 'external_sources_opened',
+        '[method]stream-reader.next': 'external_sources_next',
+        '[method]stream-reader.start-skip': 'external_sources_start_skip',
+        '[method]pending-skip.get': 'external_sources_get_skip',
+        '[resource-drop]random-reader': 'external_sources_release',
+        '[resource-drop]pending-read': 'external_sources_release',
+        '[resource-drop]stream-reader': 'external_sources_release',
+        '[resource-drop]pending-skip': 'external_sources_release',
+    },
 };
 
+/// A function that the extension imports, whatever its arguments.
+type HostFunction = (...args: never[]) => number | void;
 type Export = (...args: CoreValue[]) => number | undefined;
 
 let exports: Record<string, Export> = {};
@@ -36,11 +54,11 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
         if (Atomics.load(signal, 0) !== 1) throw new Error(`${name} failed`);
         return signal[1];
     };
-    const hostFunctions: Record<string, Record<string, (...args: number[]) => number | void>> = {};
+    const hostFunctions: Record<string, Record<string, HostFunction>> = {};
     for (const [module, functions] of Object.entries(HOST_FUNCTIONS)) {
         hostFunctions[module] = {};
         for (const [name, host] of Object.entries(functions)) {
-            hostFunctions[module][name] = (...args) => void call(host, ...args);
+            hostFunctions[module][name] = (...args: CoreValue[]) => call(host, ...args);
         }
     }
     // The functions for the resources of the extension: `[resource-new]executor` of `[export]<interface>` etc.
@@ -51,12 +69,12 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
         // The type of the resource in the table of the host: `resource_id` of the host core
         const id = `${interfaceName}#${resource}`;
         const functions = (hostFunctions[module] ??= {});
-        if (operation === 'new') functions[name] = address => call('resource_new', id, address);
-        else if (operation === 'rep') functions[name] = handle => call('resource_rep', id, handle);
+        if (operation === 'new') functions[name] = (address: number) => call('resource_new', id, address);
+        else if (operation === 'rep') functions[name] = (handle: number) => call('resource_rep', id, handle);
         else if (operation === 'drop') {
             // The extension drops a resource that it did not return
             const destructor = `${interfaceName}#[dtor]${resource}`;
-            functions[name] = handle => void exports[destructor](call('resource_remove', id, handle));
+            functions[name] = (handle: number) => void exports[destructor](call('resource_remove', id, handle));
         }
     }
     const imports = {

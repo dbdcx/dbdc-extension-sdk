@@ -11,7 +11,7 @@ in custom sections, which engines ignore:
 
 ```
 xlsx.wasm                         a core module: the extension
-├── imports                       the shared memory `env.memory`, HTTP, secrets, WASI threads
+├── imports                       the shared memory `env.memory`, HTTP, secrets, external sources, WASI threads
 ├── exports                       the functions of the WIT interfaces, the thread attach
 ├── code, data, …
 ├── section "dbdcx-manifest"      a FlatBuffer: name, version, capabilities, settings, secret types

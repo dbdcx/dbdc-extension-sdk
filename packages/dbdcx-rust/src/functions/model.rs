@@ -3,11 +3,12 @@
 use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema};
-use dbdcx_schemas::functions as fb;
+use dbdcx_schemas::{functions as fb, runtime};
 use flatbuffers::FlatBufferBuilder;
 
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::runtime::Error;
+use crate::runtime::external_sources::ExternalSource;
 
 /// The name of the output column of scalar functions.
 pub(super) const RESULT: &str = "result";
@@ -168,7 +169,7 @@ pub struct Description {
     pub inputs: Vec<InputDescriptor>,
     pub metrics: Vec<MetricDescriptor>,
     /// Bytes for `prepare_executor` ([`Metadata::plan_data`]). They may be cached with the plan and used in other
-    /// runtimes: no handles, addresses, secret bindings or secret values.
+    /// runtimes: no handles, addresses, bindings or secret values.
     pub plan_data: Option<Vec<u8>>,
 }
 
@@ -295,16 +296,20 @@ impl Metadata {
         string_value(settings.column_by_name(name)?.as_ref())
     }
 
+    fn argument(&self, position: usize) -> Result<fb::Argument<'_>, Error> {
+        let arguments = self.root().arguments().unwrap_or_default();
+        if position >= arguments.len() {
+            return Err(invalid_argument(position, "is missing"));
+        }
+        Ok(arguments.get(position))
+    }
+
     /// The value of the string argument at this position of the call; an error if it is missing, NULL, not a string or
     /// not known yet.
     pub fn string_argument(&self, position: usize) -> Result<String, Error> {
-        let invalid = |problem: &str| Error::new(format!("argument {} {problem}", position + 1));
-        let arguments = self.root().arguments().unwrap_or_default();
-        if position >= arguments.len() {
-            return Err(invalid("is missing"));
-        }
-        let argument = arguments
-            .get(position)
+        let invalid = |problem| invalid_argument(position, problem);
+        let argument = self
+            .argument(position)?
             .data_as_scalar_argument()
             .ok_or_else(|| invalid("is not a scalar"))?;
         if argument.source() != fb::ArgumentSource::Metadata || !argument.value_available() {
@@ -319,6 +324,32 @@ impl Metadata {
             .ok_or_else(|| invalid("must be a string that is not NULL"))
     }
 
+    /// The external sources of the argument at this position of the call, for [`HostContext::open_external_source`] and
+    /// [`HostContext::stream_external_source`]; an error if the argument is missing, not a source or not known yet.
+    /// They are valid for this planning operation or this execution: `prepare_executor` gets its own.
+    ///
+    /// [`HostContext::open_external_source`]: super::HostContext::open_external_source
+    /// [`HostContext::stream_external_source`]: super::HostContext::stream_external_source
+    pub fn external_sources(&self, position: usize) -> Result<Vec<ExternalSource>, Error> {
+        let invalid = |problem| invalid_argument(position, problem);
+        let set = self
+            .argument(position)?
+            .data_as_external_source_argument()
+            .and_then(|argument| argument.source_set())
+            .ok_or_else(|| invalid("is not an external source"))?;
+        let sources = set
+            .sources()
+            .ok_or_else(|| invalid("has sources that are not known yet"))?;
+        let source = |(index, source): (u32, runtime::ExternalSource<'_>)| ExternalSource {
+            binding: set.binding(),
+            index,
+            path: source.path().unwrap_or_default().to_owned(),
+            size: source.size(),
+            random_access: source.random_access(),
+        };
+        Ok((0..).zip(sources).map(source).collect())
+    }
+
     /// The binding of a secret type, for [`Request::secret`](crate::runtime::http::Request::secret); None if the call
     /// site has none of this type.
     pub fn secret(&self, secret_type: &str) -> Option<u32> {
@@ -328,6 +359,10 @@ impl Metadata {
             .lookup_by_key(secret_type, |secret, key| secret.key_compare_with_value(key))?;
         Some(secret.binding())
     }
+}
+
+fn invalid_argument(position: usize, problem: &str) -> Error {
+    Error::new(format!("argument {} {problem}", position + 1))
 }
 
 /// The record batch of an Arrow IPC stream with one batch, e.g. of the input of [`InputStep::consume`].

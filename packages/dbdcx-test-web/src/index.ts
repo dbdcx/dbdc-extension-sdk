@@ -13,12 +13,15 @@ export interface RunSummary {
     metrics: Record<string, number>;
     calls: number;
     httpWaits: number;
+    externalSourceWaits: number;
     yields: number;
     migrations: number;
     maxWaiting: number;
     maxRunning: number;
     liveRequests: number;
     droppedRequests: number;
+    /// The readers, streams and reads of external sources that the extension has not dropped
+    liveExternalSources: number;
     /// The resources that the host has not dropped
     liveResources: number;
     /// Whether the request gate opened because enough requests were in flight

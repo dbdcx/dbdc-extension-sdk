@@ -6,6 +6,7 @@
 
 import { type RunSummary, TestHost } from '../src/index';
 import { assert, assertEqual } from '../src/assert';
+import type { TableArgument } from '../src/protocol';
 
 const base = new URL('./', location.href).href;
 const extension = new URL('./suspend.wasm', location.href).href;
@@ -109,6 +110,39 @@ describe('the host module', () => {
         assertEqual([result.columns, result.rows], [['value'], [['secret'], [null]]], 'the field and a NULL');
         const refused = await call('https://example.org/login').catch((error: Error) => error.message);
         assert(String(refused).includes('cannot be read'), `outside the scope: ${refused}`);
+    });
+
+    it('reads external sources in ranges and as streams', async () => {
+        const call = (name: string, args: TableArgument[]) =>
+            host.run<RunSummary & { rows: (string | null)[][] }>('runTableCall', {
+                extension,
+                base,
+                instances: 2,
+                name,
+                arguments: args,
+                settings: {},
+                secrets: {},
+                locals: 2,
+            });
+        const long = '0123456789'.repeat(10_000);
+        const files = [
+            { path: 's3://bucket/a.csv', content: 'header\n1' },
+            { path: 's3://bucket/b.csv', content: long },
+            { path: 's3://bucket/c.csv.gz', content: new TextEncoder().encode(long), sequential: true },
+        ];
+        const run = await call('read_external_sources', [files]);
+        assertEqual(run.columns, ['header'], 'planning read the first source');
+        const expected = ['s3://bucket/a.csv: header\n1', `s3://bucket/b.csv: ${long}`, `s3://bucket/c.csv.gz: ${long}`];
+        assertEqual(run.rows.map(([row]) => row).sort(), expected, 'every source is read');
+        assert(run.externalSourceWaits > 0, 'the morsels waited for the sources');
+        assertEqual(run.liveExternalSources, 0, 'the extension dropped every reader, stream and read');
+
+        const skipped = await call('read_external_range', [files, 'stream', '7', '0']);
+        assertEqual(skipped.rows, [['7:1']], 'the stream skipped the header');
+        const missing = await call('read_external_range', [[{ path: 'gone' }], 'random', '0', '1']).catch(
+            (error: Error) => error.message,
+        );
+        assert(String(missing).includes('gone does not exist'), `a missing source: ${missing}`);
     });
 
     it('runs a chain of steps in which each step names the next one', async () => {

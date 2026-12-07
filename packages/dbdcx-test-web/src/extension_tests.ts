@@ -4,13 +4,13 @@
 import { assert, assertEqual } from './assert';
 import { type RunSummary, TestHost } from './index';
 import { runMocha } from './mocha';
-import type { Secret } from './protocol';
+import type { Secret, TableArgument } from './protocol';
 
 /// A call of a table function of the extension.
 export interface TableCall {
     /// The selector of the function
     name: string;
-    arguments?: string[];
+    arguments?: TableArgument[];
     settings?: Record<string, string>;
     /// By their type; the extension can read them
     secrets?: Record<string, Secret>;

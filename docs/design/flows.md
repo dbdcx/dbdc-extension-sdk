@@ -158,12 +158,15 @@ stateDiagram-v2
     [*] --> Running: work
     Running --> Output: output(buffer)
     Running --> Http: waiting(http)
+    Running --> Source: waiting(external-source)
     Running --> Yielded: waiting(turn), after the yield flag
     Output --> Running: host took the output → work-resume (any instance)
     Http --> Running: request ready → work-resume (any instance)
+    Source --> Running: bytes there → work-resume (any instance)
     Yielded --> Running: rescheduled → work-resume (any instance)
     Output --> Canceled: local dropped
     Http --> Canceled: local dropped
+    Source --> Canceled: local dropped
     Yielded --> Canceled: local dropped
     Running --> [*]: more(report), done(report) or failed
     Canceled --> [*]
@@ -208,6 +211,35 @@ sequenceDiagram
     API-->>H: 200
     H->>R: the function's -resume
     R->>H: http.get-response, http.read-body, http.close
+```
+
+## An External Source
+
+The user names the file in the call; the host resolves it and keeps the credentials. The extension sees a binding and a
+path without credentials, and reads ranges.
+
+```mermaid
+sequenceDiagram
+    participant R as Runtime
+    participant H as Host
+    participant S as s3://bucket/report.xlsx
+    H->>R: executor(Metadata: argument 0 is {binding 7, sources: [report.xlsx]}): prepare
+    R->>H: open-random-reader(7, 0) → random-reader
+    R->>H: random-reader.opened() → pending
+    R-->>H: the call returns waiting(external-source random-reader)
+    H->>S: HEAD, signed, or from the cache
+    S-->>H: exists
+    H->>R: the function's -resume
+    R->>H: random-reader.opened() → open
+    R->>H: random-reader.start-read(offset, length) → pending-read
+    H->>S: GET with a range, signed, or from the cache
+    R->>H: pending-read.get(empty buffer) → pending
+    R-->>H: the call returns waiting(external-source pending-read)
+    S-->>H: bytes
+    H->>R: the function's -resume
+    R->>H: pending-read.get(empty buffer) → too-small(n)
+    R->>H: pending-read.get(buffer of n bytes) → read(n)
+    R->>H: drop the pending-read
 ```
 
 ## The Test Hosts

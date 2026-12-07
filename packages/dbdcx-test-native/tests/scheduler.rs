@@ -83,6 +83,7 @@ fn a_call_resumes_on_another_instance() {
         engine: &pool,
         http: runtime.http(),
         transport: &pages,
+        external_sources: runtime.external_sources(),
     };
     tokio.block_on(async {
         let metadata = metadata("fetch_pages", &[("pages", 1)]);

@@ -5,8 +5,10 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 
-use dbdcx_test_core::functions::{Kind, batch, int64_output, metadata, with_inputs};
-use dbdcx_test_core::{HttpResponse, functions};
+use dbdcx_test_core::functions::{
+    Kind, batch, int64_output, metadata, string_output, table_metadata, with_external_sources, with_inputs,
+};
+use dbdcx_test_core::{ExternalSourceFile, HttpResponse, functions};
 use dbdcx_test_native::Instance;
 use dbdcx_test_native::trampoline::bindings::dbdcx::functions::types::{Completion, Described};
 use dbdcx_test_native::trampoline::bindings::dbdcx::runtime::types::{Buffer, Wait};
@@ -178,6 +180,9 @@ fn run_locals(
                 }
                 Worked::Waiting(Wait::Http(request)) => answer(component, request),
                 Worked::Waiting(Wait::Turn) => {}
+                Worked::Waiting(Wait::ExternalSource(handle)) => {
+                    component.runtime().external_sources().lock().unwrap().complete(handle)
+                }
                 Worked::More(_) => local.suspended_on = None,
                 Worked::Failed(message) => panic!("{message}"),
                 Worked::Done(_) => {
@@ -281,6 +286,19 @@ fn a_waiting_local_continues_on_another_thread() {
     assert_eq!(outputs, expected);
     assert!(run.migrations > 0, "no local changed its thread");
     assert_eq!(component.runtime().http().lock().unwrap().live(), 0);
+}
+
+#[test]
+fn a_local_waits_for_an_external_source() {
+    let component = load();
+    let files = [ExternalSourceFile::new("a", "0123456789")];
+    let call = table_metadata("read_external_range", &["random", "2", "3"], &[], &[]).unwrap();
+    let call = with_external_sources(&call, 0, 1, Some(&files)).unwrap();
+    let sources = component.runtime().external_sources();
+    sources.lock().unwrap().bind(1, Some(files.to_vec()));
+    let run = run_table(&component, &call, 1, 1);
+    assert_eq!(string_output(&run.outputs[0]).unwrap(), [Some("234".to_owned())]);
+    assert_eq!(sources.lock().unwrap().live(), 0);
 }
 
 #[test]

@@ -232,8 +232,13 @@ impl Host<'_> {
         writeln!(code, "{}pub mod {module} {{", comment(&interface.docs))?;
         writeln!(code, "pub const INTERFACE: &str = {name:?};\n")?;
         for (type_name, id) in &interface.types {
+            let resource = matches!(self.resolve.types[*id].kind, TypeDefKind::Resource);
+            // The resources of an imported interface are those of the host, which does not call them
+            if resource && !exported {
+                continue;
+            }
             self.declare(code, type_name, *id, &name)?;
-            if let TypeDefKind::Resource = self.resolve.types[*id].kind {
+            if resource {
                 self.methods(code, interface, &name, type_name)?;
             }
         }

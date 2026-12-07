@@ -105,6 +105,7 @@ rust_test(
     )
     for test in [
         "cancellation",
+        "external_sources",
         "inputs",
         "lifecycle",
         "preemption",
@@ -121,6 +122,7 @@ clippy_test(deps = [
     ":client_test",
     ":trampoline_test",
     ":dbdcx_test_native",
+    ":external_sources_test",
     ":inputs_test",
     ":lifecycle_test",
     ":preemption_test",

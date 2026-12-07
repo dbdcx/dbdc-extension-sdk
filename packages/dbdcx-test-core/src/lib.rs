@@ -7,7 +7,8 @@
 //! - [`ResourceTable`]: the executors, steps and locals of a runtime, by typed handles.
 //! - [`HttpTable`]: the host side of `dbdcx:runtime/http`, independent of how requests are sent.
 //! - [`SecretTable`]: the host side of `dbdcx:runtime/secrets`.
-//! - [`Host`]: runs a call outside the morsels to its end, through HTTP waits and yields.
+//! - [`ExternalSourceTable`]: the host side of `dbdcx:runtime/external-sources`, on files in memory.
+//! - [`Host`]: runs a call outside the morsels to its end, through waits and yields.
 //! - [`coroutine`]: a scheduler of morsels as one coroutine: it keeps every instance busy with a call, runs HTTP
 //!   requests concurrently as futures, and resumes a morsel that waited on whichever instance is idle.
 //!
@@ -18,6 +19,7 @@ pub mod canonical;
 pub mod coroutine;
 mod engine;
 mod error;
+mod external_sources;
 pub mod functions;
 mod heap;
 mod host;
@@ -30,6 +32,7 @@ mod secrets;
 
 pub use engine::{Call, Create, Engine, EngineExt, Function, Method, Value, with_self};
 pub use error::{Error, Result};
+pub use external_sources::{ExternalSourceFile, ExternalSourceTable};
 pub use functions::Status;
 pub use heap::Heap;
 pub use host::{Host, Transport};

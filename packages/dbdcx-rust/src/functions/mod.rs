@@ -65,6 +65,7 @@ use scalar::{AnyScalar, Scalar};
 use step::{AnyExecutor, Executor};
 
 use crate::bindings::dbdcx::functions::types as wit;
+use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
 use crate::runtime::{Error, secrets, task};
 
@@ -75,7 +76,8 @@ use crate::runtime::{Error, secrets, task};
 /// `Ok(Some(self.boxed()))`.
 pub trait Function: Sized + Send + Sync + 'static {
     /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
-    /// `prepare_executor`. May infer the schema over HTTP, e.g. from the header of a remote file.
+    /// `prepare_executor`. May infer the schema from the data, e.g. from the header of a file that it reads from an
+    /// external source or over HTTP.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
 
     /// The executor state. Load here what every step needs, e.g. a model over HTTP. `Metadata::plan_data` holds what
@@ -96,8 +98,8 @@ pub trait Function: Sized + Send + Sync + 'static {
     }
 }
 
-/// What every asynchronous operation can ask of the host: HTTP and yielding. `describe_call`, the prepare operations,
-/// `begin_work` and the `finish` of a step get only this: they neither emit nor report.
+/// What every asynchronous operation can ask of the host: HTTP, external sources and yielding. `describe_call`, the
+/// prepare operations, `begin_work` and the `finish` of a step get only this: they neither emit nor report.
 #[derive(Debug, Default)]
 pub struct HostContext(());
 
@@ -123,6 +125,16 @@ impl HostContext {
         http::open(request).await
     }
 
+    /// Opens an external source to read ranges of it; an error if it does not exist or has no random access.
+    pub async fn open_external_source(&self, source: &ExternalSource) -> Result<ExternalSourceReader, Error> {
+        external_sources::open(source).await
+    }
+
+    /// Opens an external source to read it from its beginning to its end, also if it has no random access.
+    pub async fn stream_external_source(&self, source: &ExternalSource) -> Result<ExternalSourceStream, Error> {
+        external_sources::stream(source).await
+    }
+
     /// Reads a field of a secret, e.g. for a login whose request body holds it; the type of the secret and the secret
     /// must be readable. `binding` is from [`Metadata::secret`], `url` is what the value is used for: it selects the
     /// secret unless the user named one. Prefer [`Request::secret`], which keeps the value out of the extension.
@@ -131,7 +143,7 @@ impl HostContext {
     }
 }
 
-/// What a morsel reports and how it reaches the host: output, and HTTP and yielding through [`HostContext`].
+/// What a morsel reports and how it reaches the host: output, and the rest through [`HostContext`].
 #[derive(Debug, Default)]
 pub struct Reporter {
     host: HostContext,

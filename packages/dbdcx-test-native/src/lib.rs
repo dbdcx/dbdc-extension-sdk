@@ -14,6 +14,7 @@ use wasmtime::{Result, bail, ensure, format_err};
 
 mod call;
 pub mod client;
+mod external_sources;
 pub mod functions;
 mod heap;
 pub mod http;
@@ -23,8 +24,8 @@ mod secrets;
 pub mod trampoline;
 
 use dbdcx_test_core::interfaces::runtime::heap::YIELD_FLAG;
+use dbdcx_test_core::{ExternalSourceTable, ResourceTable, SecretTable};
 pub use dbdcx_test_core::{Report, Status, Wait};
-use dbdcx_test_core::{ResourceTable, SecretTable};
 pub use heap::Heap;
 
 /// WASI errno `ENOSYS`, returned by every preview1 function the host does not provide.
@@ -60,6 +61,7 @@ pub struct Runtime {
     reservations: Arc<Mutex<Reservations>>,
     http: Arc<Mutex<http::HttpTable>>,
     secrets: Arc<Mutex<SecretTable>>,
+    external_sources: Arc<Mutex<ExternalSourceTable>>,
     resources: Arc<Mutex<ResourceTable>>,
     options: RuntimeOptions,
 }
@@ -113,6 +115,8 @@ impl Runtime {
         http::define(&mut linker, &heap, &http)?;
         let secrets = Arc::new(Mutex::new(SecretTable::default()));
         secrets::define(&mut linker, &heap, &secrets)?;
+        let external_sources = Arc::new(Mutex::new(ExternalSourceTable::default()));
+        external_sources::define(&mut linker, &heap, &external_sources)?;
         let resources = Arc::new(Mutex::new(ResourceTable::default()));
         if options.address_handles {
             resources::define_addresses(&mut linker, &module)?;
@@ -127,6 +131,7 @@ impl Runtime {
             reservations,
             http,
             secrets,
+            external_sources,
             resources,
             options,
         })
@@ -148,6 +153,11 @@ impl Runtime {
     /// The secrets that the extension can read (`dbdcx:runtime/secrets`).
     pub fn secrets(&self) -> &Arc<Mutex<SecretTable>> {
         &self.secrets
+    }
+
+    /// The external sources that the extension can read (`dbdcx:runtime/external-sources`).
+    pub fn external_sources(&self) -> &Arc<Mutex<ExternalSourceTable>> {
+        &self.external_sources
     }
 
     /// The resources of the extension, which the host has not dropped yet.

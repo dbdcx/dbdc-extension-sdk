@@ -1,10 +1,12 @@
 //! Functions that exercise suspension, yielding, parallelism and preemption; settings parametrize them. Functions with
-//! table inputs are in `inputs`, scalar functions and Arrow outputs in `simple`.
+//! table inputs are in `inputs`, scalar functions and Arrow outputs in `simple`, those that read external sources in
+//! `external`.
 //!
 //! None of them depends on timing: every function waits for a condition that the host establishes (a response, a
 //! yield request, a partner morsel), so a correct host makes it finish and a broken one makes it hang, which the test
 //! timeout reports.
 
+mod external;
 mod inputs;
 mod simple;
 
@@ -21,6 +23,7 @@ use dbdcx::functions::{
 };
 use dbdcx::runtime::http::Request;
 
+pub use external::{ReadExternalRange, ReadExternalSources};
 pub use inputs::{EnrichRows, FetchRows, SumRows};
 pub use simple::{BatchNumber, Double, Integers, NumberJson, PageLength};
 
@@ -717,5 +720,7 @@ dbdcx::export! {
     table "fetch_in_lifecycle" => FetchInLifecycle,
     table "infer_schema" => InferSchema,
     table "read_secret" => ReadSecret,
+    table "read_external_sources" => ReadExternalSources,
+    table "read_external_range" => ReadExternalRange,
     table "live_states" => LiveStates,
 }

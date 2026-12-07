@@ -1,5 +1,6 @@
-// The documents that every capability of dbdcx 0.1.0 shares: the extension manifest, and secrets at a call site. Types
-// and values are Arrow (functions contract, Arrow). Normative description: docs/contract/runtime/v0.1.0.md
+// The documents that every capability of dbdcx 0.1.0 shares: the extension manifest, and secrets and external sources
+// at a call site. Types and values are Arrow (functions contract, Arrow). Normative description:
+// docs/contract/runtime/v0.1.0.md
 
 namespace dbdcx.runtime;
 
@@ -88,4 +89,27 @@ table SecretBinding {
     binding: uint;
     /// Set when the user named a secret for the call; otherwise the host resolves one per request.
     explicit: bool;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// External sources at a call site, in the metadata of capabilities
+
+/// A file or an object that the host reads for the extension.
+table ExternalSource {
+    /// Where the source is, e.g. "s3://bucket/report.xlsx", to tell its format and for messages. It has no credentials:
+    /// URLs have no user info, query and fragment. So it cannot be used to fetch the source.
+    path: string;
+    /// In bytes. Absent: unknown; a reader can ask for it (dbdcx:runtime/external-sources).
+    size: ulong = null;
+    /// Whether the source can be opened with `open-random-reader`.
+    random_access: bool;
+}
+
+/// The external sources that an argument stands for, e.g. a location, a list of them or a pattern.
+table ExternalSourceSet {
+    /// Nonzero id, valid for the planning operation or the execution whose metadata holds it. The extension passes it
+    /// to dbdcx:runtime/external-sources, with the index of a source in `sources`.
+    binding: uint;
+    /// Absent: unknown at this stage, and nothing can be read. Empty: known, and there are none.
+    sources: [ExternalSource];
 }

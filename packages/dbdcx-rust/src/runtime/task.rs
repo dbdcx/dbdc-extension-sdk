@@ -62,6 +62,11 @@ pub(crate) async fn wait_for_http(request: u32) {
     Suspension(Some(Suspend::Wait(Wait::Http(request)))).await
 }
 
+/// Waits until something happened to a resource of the host for external sources.
+pub(crate) async fn wait_for_external_source(handle: u32) {
+    Suspension(Some(Suspend::Wait(Wait::ExternalSource(handle)))).await
+}
+
 /// Offers output and waits until the host has taken it. The bytes stay unchanged until then.
 pub(crate) async fn offer(bytes: Vec<u8>) -> Result<(), Error> {
     if bytes.is_empty() {
@@ -111,7 +116,7 @@ impl<T> Progress<T> {
 pub(crate) struct InFlight(AtomicBool);
 
 /// The waiting call of one function of a state. Dropped with the state, which cancels it: the future releases what it
-/// owns, e.g. output and HTTP requests.
+/// owns, e.g. output, HTTP requests and reads.
 pub(crate) struct Task<T>(Mutex<Option<Operation<T>>>);
 
 impl<T> Default for Task<T> {

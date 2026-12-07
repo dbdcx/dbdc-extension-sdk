@@ -12,6 +12,8 @@ interface types {
         http(u32),
         /// Nothing: the host asked for its thread.
         turn,
+        /// The resource of the interface `external-sources` with this handle.
+        external-source(u32),
     }
 }
 
@@ -90,4 +92,99 @@ interface secrets {
     /// Writes a field of a secret into `into`. The binding is from the metadata; `url` selects the secret if the
     /// binding is not explicit.
     read: func(binding: u32, field: string, url: option<string>, into: buffer) -> value;
+}
+
+/// Implemented by the host: reads the external sources that a call got as an argument, e.g. files in S3. The host keeps
+/// their credentials, connections and caches.
+///
+/// Everything is asynchronous, and no function waits. Those that open or start something return its resource at once and
+/// never fail. The others return the outcome, also the errors of opening and starting. While it is `pending`, the
+/// extension returns `waiting(external-source(handle))`, and calls the function again when it is resumed.
+///
+/// The resources belong to the host. Every instance can use them, and no two of them have the same handle. Dropping one
+/// releases it and cancels what is left of it.
+interface external-sources {
+    use types.{buffer};
+
+    enum source-error {
+        /// The source does not exist.
+        not-found,
+        /// The read begins behind the end of the source.
+        out-of-range,
+        /// The sources of the set cannot be read now, e.g. while the query is planned.
+        unavailable,
+        /// The source has no random access.
+        unsupported,
+        /// The extension made a mistake: an unknown binding or index, or an invalid length.
+        invalid,
+        /// Anything else. The host knows the reason and adds it to the error of the query.
+        failed,
+    }
+    variant open-state { pending, open, failed(source-error) }
+    variant size-state { pending, known(u64), failed(source-error) }
+    variant read-state {
+        pending,
+        /// The number of bytes of the read, which are in `into`. Fewer than requested only at the end of the source.
+        read(u32),
+        /// The length that `into` needs.
+        too-small(u32),
+        failed(source-error),
+    }
+    variant next-state {
+        pending,
+        /// The number of bytes in `into`, at least 1.
+        read(u32),
+        end,
+        failed(source-error),
+    }
+
+    variant skip-state {
+        pending,
+        /// The number of bytes that were left out. Fewer than requested only at the end of the source.
+        skipped(u64),
+        failed(source-error),
+    }
+
+    /// Reads any range of a source. Its functions can be called before it is open.
+    resource random-reader {
+        /// Returns whether the source is open. It fails if the source does not exist.
+        opened: func() -> open-state;
+
+        /// Returns the size of the source in bytes.
+        size: func() -> size-state;
+
+        /// Starts to read a range of 1 to 8,388,608 bytes. A reader can have many reads at the same time.
+        start-read: func(offset: u64, length: u32) -> pending-read;
+    }
+
+    /// A range that the host reads. It goes on when its reader is dropped.
+    resource pending-read {
+        /// Writes the bytes into `into`, all at once. With an empty buffer, it returns how many there are.
+        get: func(into: buffer) -> read-state;
+    }
+
+    /// Reads a source from its beginning to its end. Its functions can be called before it is open.
+    resource stream-reader {
+        /// Returns whether the source is open. It fails if the source does not exist.
+        opened: func() -> open-state;
+
+        /// Writes the next bytes into `into`, which has 1 to 65,536 bytes, and returns their number, until `end`.
+        next: func(into: buffer) -> next-state;
+
+        /// Starts to leave out the next bytes. From now on, `next` returns those behind them.
+        start-skip: func(length: u64) -> pending-skip;
+    }
+
+    /// Bytes that the host leaves out of a stream. Dropping it does not bring them back.
+    resource pending-skip {
+        /// Returns how many bytes were left out.
+        get: func() -> skip-state;
+    }
+
+    /// Opens a source to read ranges of it. The binding is from the metadata, the index is that of the source in its
+    /// set.
+    open-random-reader: func(binding: u32, index: u32) -> random-reader;
+
+    /// Opens a source to read it once, also if it has no random access.
+    open-stream-reader: func(binding: u32, index: u32) -> stream-reader;
 }

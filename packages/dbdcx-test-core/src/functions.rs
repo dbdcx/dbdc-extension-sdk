@@ -16,7 +16,9 @@ use crate::interfaces::functions::scalar_function::{self, Evaluated, Reported};
 use crate::interfaces::functions::table_function::{self, AnnouncedStep, Emitted, NextStep, Worked};
 use crate::interfaces::functions::types::{Completion, Described, Report};
 use crate::interfaces::runtime::types::{Buffer, Wait};
-use crate::{Create, EngineExt, Error, Function, Heap, Host, Method, Resource, ResourceType, Result, Value};
+use crate::{
+    Create, EngineExt, Error, ExternalSourceFile, Function, Heap, Host, Method, Resource, ResourceType, Result, Value,
+};
 
 /// Where a call is. A call that failed is an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +226,37 @@ pub fn table_metadata(
     let mut secrets: Vec<_> = secrets.collect();
     secrets.sort_by(|a, b| a.type_.cmp(&b.type_));
     metadata.secrets = Some(secrets);
+    Ok(encode_metadata(&metadata))
+}
+
+/// The same metadata with a source set inserted at this position of its arguments; None if its sources are not known
+/// yet. [`ExternalSourceTable::bind`](crate::ExternalSourceTable::bind) has the files.
+pub fn with_external_sources(
+    metadata: &[u8],
+    position: usize,
+    binding: u32,
+    sources: Option<&[ExternalSourceFile]>,
+) -> Result<Vec<u8>> {
+    let mut metadata = decode_metadata(metadata)?;
+    let arguments = metadata.arguments.get_or_insert_default();
+    if position > arguments.len() {
+        return Err(Error::new(format!("the call has no position {position}")));
+    }
+    let source = |file: &ExternalSourceFile| {
+        let mut source = runtime::ExternalSourceT::default();
+        source.path = Some(file.path.clone());
+        let size = file.content.as_ref().map(|content| content.len() as u64);
+        source.size = size.filter(|_| file.random_access);
+        source.random_access = file.random_access;
+        source
+    };
+    let mut set = runtime::ExternalSourceSetT::default();
+    set.binding = binding;
+    set.sources = sources.map(|sources| sources.iter().map(source).collect());
+    let mut argument = fb::ExternalSourceArgumentT::default();
+    argument.source_set = Some(Box::new(set));
+    let data = fb::ArgumentDataT::ExternalSourceArgument(Box::new(argument));
+    arguments.insert(position, argument_of(data));
     Ok(encode_metadata(&metadata))
 }
 

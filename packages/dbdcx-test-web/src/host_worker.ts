@@ -4,7 +4,7 @@
 import * as host from '../wasm/dbdcx_test_web';
 import { Engine } from './engine';
 import { errorText } from './errors';
-import type { HostRequest, HostResponse, Secret, WorkerScope } from './protocol';
+import type { HostRequest, HostResponse, Secret, TableArgument, WorkerScope } from './protocol';
 
 const scope = self as unknown as WorkerScope<HostRequest, HostResponse>;
 const ready = load();
@@ -34,7 +34,7 @@ interface CallSiteArgs extends ExtensionArgs {
 
 interface TableCallArgs extends ExtensionArgs {
     name: string;
-    arguments: string[];
+    arguments: TableArgument[];
     settings: Record<string, string>;
     secrets: Record<string, Secret>;
     locals: number;
@@ -69,7 +69,7 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         });
     },
 
-    /// A table function with string arguments and settings and with secrets; returns the rows as text.
+    /// A table function with strings or external sources as arguments, string settings and secrets; returns the rows as text.
     runTableCall(args: TableCallArgs) {
         return withEngine(args, async engine => {
             const { name, arguments: values, settings, secrets, locals } = args;

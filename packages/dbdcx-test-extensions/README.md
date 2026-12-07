@@ -5,4 +5,4 @@ native host (`dbdcx-test-native`) loads it from Bazel, the browser site (`dbdcx-
 
 - `probe`: stack, TLS and shared-state probes of the thread handshake
 - `suspend`: scalar functions, and table functions that consume table inputs, suspend on HTTP (in morsels, around them
-  and while the call is planned), emit, yield, chain steps, spin and hold locks
+  and while the call is planned), read external sources, emit, yield, chain steps, spin and hold locks

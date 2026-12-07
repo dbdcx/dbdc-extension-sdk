@@ -23,8 +23,8 @@ use dbdcx_test_core::interfaces::functions::table_function::{
     Executor, WorkStep, WorkStepLocal, executor, work_step_local,
 };
 use dbdcx_test_core::{
-    Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, Resource, ResourceTable,
-    SecretTable, Status, Transport, Value, Wait,
+    Call, Engine, EngineExt, Error, ExternalSourceFile, ExternalSourceTable, Heap, Host, HttpRequest, HttpResponse,
+    HttpTable, Resource, ResourceTable, SecretTable, Status, Transport, Value, Wait,
 };
 use js_sys::{Array, BigInt, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
@@ -184,6 +184,9 @@ static RESOURCES: LazyLock<Mutex<ResourceTable>> = LazyLock::new(Mutex::default)
 /// The secrets that the extension under test can read; reset by every run.
 static SECRETS: LazyLock<Mutex<SecretTable>> = LazyLock::new(Mutex::default);
 
+/// The external sources that the extension under test can read; reset by every run.
+static EXTERNAL_SOURCES: LazyLock<Mutex<ExternalSourceTable>> = LazyLock::new(Mutex::default);
+
 thread_local! {
     /// The heap that the functions of the host read and write.
     static IMPORT_HEAP: RefCell<Option<JsHeap>> = const { RefCell::new(None) };
@@ -203,6 +206,21 @@ fn http_table() -> dbdcx_test_core::Result<MutexGuard<'static, HttpTable>> {
     HTTP.lock().map_err(|_| Error::new("the HTTP table is poisoned"))
 }
 
+fn external_sources() -> dbdcx_test_core::Result<MutexGuard<'static, ExternalSourceTable>> {
+    EXTERNAL_SOURCES
+        .lock()
+        .map_err(|_| Error::new("the external sources are poisoned"))
+}
+
+/// Runs a function of the host that does not need the heap on the external sources.
+fn with_external_sources<T>(
+    f: impl FnOnce(&mut ExternalSourceTable) -> dbdcx_test_core::Result<T>,
+) -> Result<T, JsError> {
+    external_sources()
+        .and_then(|mut table| f(&mut table))
+        .map_err(|error| JsError::new(&error.0))
+}
+
 /// Prepares a run: fresh tables and the heap of its engine.
 fn begin(js: &JsEngine) -> WebEngine {
     if let Ok(mut table) = HTTP.lock() {
@@ -210,6 +228,9 @@ fn begin(js: &JsEngine) -> WebEngine {
     }
     if let Ok(mut table) = SECRETS.lock() {
         *table = SecretTable::default();
+    }
+    if let Ok(mut table) = EXTERNAL_SOURCES.lock() {
+        *table = ExternalSourceTable::default();
     }
     if let Ok(mut table) = RESOURCES.lock() {
         *table = ResourceTable::default();
@@ -281,10 +302,16 @@ fn summarize(run: &Run) -> Object {
     set(&summary, "metrics", metrics);
     set(&summary, "calls", run.calls as u32);
     set(&summary, "httpWaits", run.http_waits as u32);
+    set(&summary, "externalSourceWaits", run.external_source_waits as u32);
     set(&summary, "yields", run.yields as u32);
     set(&summary, "migrations", run.migrations as u32);
     set(&summary, "maxWaiting", run.max_waiting as u32);
     set(&summary, "maxRunning", run.max_running as u32);
+    set(
+        &summary,
+        "liveExternalSources",
+        EXTERNAL_SOURCES.lock().map(|t| t.live()).unwrap_or_default() as u32,
+    );
     requests(&summary);
     summary
 }
@@ -303,6 +330,7 @@ async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Resu
         engine,
         http: &HTTP,
         transport: &transport,
+        external_sources: &EXTERNAL_SOURCES,
     };
     let executor = functions::prepare_executor(host, executor::PREPARE, metadata).await?;
     let first = host.complete(executor::BEGIN_WORK, executor, &[]).await?;
@@ -365,7 +393,13 @@ pub fn run_call_site(
             locals: locals as usize,
             inputs: input_batches(&inputs).map_err(to_js)?,
         };
-        let run = coroutine::run_call_site(&engine, &HTTP, &transport, &metadata, &options)
+        let host = Host {
+            engine: &engine,
+            http: &HTTP,
+            transport: &transport,
+            external_sources: &EXTERNAL_SOURCES,
+        };
+        let run = coroutine::run_call_site(host, &metadata, &options)
             .await
             .map_err(to_js)?;
         Ok(summarize(&run).into())
@@ -427,13 +461,34 @@ fn text_rows(output: &[u8]) -> dbdcx_test_core::Result<Vec<Array>> {
     Ok(rows)
 }
 
-/// Runs a table function with string arguments, string settings (`{name: value}`) and secrets that it can read
-/// (`{type: {scope, fields}}`) on the coroutine scheduler; resolves to a summary with the `rows` of the result as text.
+/// The external sources of an argument: an array of `{path, content, sequential}`.
+fn external_source_files(files: &Array) -> dbdcx_test_core::Result<Vec<ExternalSourceFile>> {
+    let file = |file: JsValue| {
+        let get = |key: &str| Reflect::get(&file, &key.into()).map_err(js_error);
+        let path = get("path")?.as_string();
+        let path = path.ok_or_else(|| Error::new("an external source has no path"))?;
+        let content = get("content")?;
+        Ok(ExternalSourceFile {
+            path,
+            content: match content.as_string() {
+                Some(text) => Some(text.into_bytes()),
+                None if content.is_undefined() => None,
+                None => Some(Uint8Array::new(&content).to_vec()),
+            },
+            random_access: !get("sequential")?.is_truthy(),
+        })
+    };
+    files.iter().map(file).collect()
+}
+
+/// Runs a table function on the coroutine scheduler; resolves to a summary with the `rows` of the result as text. Its
+/// arguments are strings or external sources (arrays of files), its settings strings (`{name: value}`), and it can read
+/// the secrets (`{type: {scope, fields}}`).
 #[wasm_bindgen(js_name = runTableCall)]
 pub fn run_table_call(
     js: JsEngine,
     name: String,
-    arguments: Vec<String>,
+    arguments: Array,
     settings: Object,
     secrets: Object,
     locals: u32,
@@ -452,17 +507,33 @@ pub fn run_table_call(
                 table.bind(binding, &scope, &borrowed(&fields));
                 bindings.push((entry.get(0).as_string().unwrap_or_default(), binding));
             }
-            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            let strings: Vec<String> = arguments.iter().filter_map(|argument| argument.as_string()).collect();
+            let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
             let bindings: Vec<(&str, u32)> = bindings
                 .iter()
                 .map(|(name, binding)| (name.as_str(), *binding))
                 .collect();
-            let metadata = functions::table_metadata(&name, &arguments, &borrowed(&settings), &bindings)?;
+            let mut metadata = functions::table_metadata(&name, &strings, &borrowed(&settings), &bindings)?;
+            for (position, argument) in arguments.iter().enumerate() {
+                if argument.is_string() {
+                    continue;
+                }
+                let files = external_source_files(&Array::from(&argument))?;
+                let binding = position as u32 + 1;
+                metadata = functions::with_external_sources(&metadata, position, binding, Some(&files))?;
+                external_sources()?.bind(binding, Some(files));
+            }
             let options = Options {
                 locals: locals as usize,
                 ..Options::default()
             };
-            coroutine::run_call_site(&engine, &HTTP, &FetchTransport(js), &metadata, &options).await
+            let host = Host {
+                engine: &engine,
+                http: &HTTP,
+                transport: &FetchTransport(js),
+                external_sources: &EXTERNAL_SOURCES,
+            };
+            coroutine::run_call_site(host, &metadata, &options).await
         };
         let run = run.await.map_err(to_js)?;
         let rows = Array::new();
@@ -608,6 +679,61 @@ pub fn secrets_read(
         let secrets = SECRETS.lock().map_err(|_| Error::new("the secrets are poisoned"))?;
         let url = (has_url, url, url_length);
         secrets.read(heap, binding, (field, field_length), url, (into, length), result)
+    })
+}
+
+// The interface `dbdcx:runtime/external-sources`. The functions that open or start something return its handle.
+
+#[wasm_bindgen]
+pub fn external_sources_open_random_reader(binding: u32, index: u32) -> Result<u32, JsError> {
+    with_external_sources(|table| Ok(table.open_random_reader(binding, index)))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_open_stream_reader(binding: u32, index: u32) -> Result<u32, JsError> {
+    with_external_sources(|table| Ok(table.open_stream_reader(binding, index)))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_opened(reader: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| external_sources()?.opened(heap, reader, result))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_size(reader: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| external_sources()?.size(heap, reader, result))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_start_read(reader: u32, offset: u64, length: u32) -> Result<u32, JsError> {
+    with_external_sources(|table| table.start_read(reader, offset, length))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_get_read(read: u32, into: u32, length: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| external_sources()?.get_read(heap, read, (into, length), result))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_next(stream: u32, into: u32, length: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| external_sources()?.next(heap, stream, (into, length), result))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_start_skip(stream: u32, length: u64) -> Result<u32, JsError> {
+    with_external_sources(|table| table.start_skip(stream, length))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_get_skip(skip: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| external_sources()?.get_skip(heap, skip, result))
+}
+
+#[wasm_bindgen]
+pub fn external_sources_release(handle: u32) -> Result<(), JsError> {
+    with_external_sources(|table| {
+        table.release(handle);
+        Ok(())
     })
 }
 

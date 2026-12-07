@@ -73,11 +73,18 @@ table TableReference {
     leaf_tables: [LeafTable];
 }
 
+/// External sources, which the extension reads through the host.
+table ExternalSourceArgument {
+    name: string;
+    source_set: dbdcx.runtime.ExternalSourceSet;
+}
+
 union ArgumentData {
     ScalarArgument,
     TableInput,
     SchemaArgument,
     TableReference,
+    ExternalSourceArgument,
 }
 
 table Argument {
@@ -149,6 +156,6 @@ table Description {
     inputs: [InputDescriptor];
     metrics: [MetricDescriptor];
     /// Bytes that only the extension interprets; the host passes them to `executor`. They may be cached with the plan
-    /// and used in other runtimes: no handles, addresses, secret bindings or secret values.
+    /// and used in other runtimes: no handles, addresses, bindings or secret values.
     plan_data: [ubyte];
 }

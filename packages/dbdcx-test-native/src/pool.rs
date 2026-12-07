@@ -1,10 +1,12 @@
 //! The instances of a runtime as an engine of the host core: the owner and attached instances, each called on a
 //! blocking thread of tokio, so calls on different instances run in parallel.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use dbdcx_test_core::coroutine::{Options, Run, run_call_site};
-use dbdcx_test_core::{Call, Engine, Error, ResourceTable, Transport, Value};
+use dbdcx_test_core::coroutine::{Options, Run, plan_call_site, run_call_site, run_planned};
+use dbdcx_test_core::functions::Description;
+use dbdcx_test_core::{Call, Engine, Error, Host, ResourceTable, Transport, Value};
 use wasmtime::Result;
 
 use crate::{Instance, ReservedThread, Runtime};
@@ -63,14 +65,49 @@ impl<'w> Pool<'w> {
         Ok(())
     }
 
-    /// Plans and runs a call site to its end with the scheduler of the host core, on a tokio runtime of its own.
-    pub fn run(&self, transport: &dyn Transport, metadata: &[u8], options: &Options) -> dbdcx_test_core::Result<Run> {
+    /// Runs a future of the scheduler of the host core on a tokio runtime of its own.
+    fn block_on<T>(&self, future: impl Future<Output = dbdcx_test_core::Result<T>>) -> dbdcx_test_core::Result<T> {
         let tokio = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_time()
             .build()
             .map_err(Error::other)?;
-        tokio.block_on(run_call_site(self, self.runtime.http(), transport, metadata, options))
+        tokio.block_on(future)
+    }
+
+    fn host<'a>(&'a self, transport: &'a dyn Transport) -> Host<'a> {
+        Host {
+            engine: self,
+            http: self.runtime.http(),
+            transport,
+            external_sources: self.runtime.external_sources(),
+        }
+    }
+
+    /// Plans and runs a call site to its end.
+    pub fn run(&self, transport: &dyn Transport, metadata: &[u8], options: &Options) -> dbdcx_test_core::Result<Run> {
+        self.block_on(run_call_site(self.host(transport), metadata, options))
+    }
+
+    /// Only plans a call site, e.g. to change what it reads before [`run_planned`](Self::run_planned).
+    pub fn plan(
+        &self,
+        transport: &dyn Transport,
+        metadata: &[u8],
+        options: &Options,
+    ) -> dbdcx_test_core::Result<Description> {
+        self.block_on(plan_call_site(self.host(transport), metadata, options))
+    }
+
+    /// Runs a call site that was planned before.
+    pub fn run_planned(
+        &self,
+        transport: &dyn Transport,
+        description: Description,
+        metadata: &[u8],
+        options: &Options,
+    ) -> dbdcx_test_core::Result<Run> {
+        self.block_on(run_planned(self.host(transport), description, metadata, options))
     }
 }
 

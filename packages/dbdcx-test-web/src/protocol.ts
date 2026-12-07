@@ -8,8 +8,8 @@
 /// An Int32 signal, which is 0 while the host runs the function, then 1, or 2 if it failed; and an Int32 result.
 export const CHANNEL_BYTES = 8;
 
-/// An argument of a function of the host: those for resources get the name of the resource.
-export type HostArgument = number | string;
+/// An argument of a function of the host: a bigint for 64 bits; those for resources get the name of the resource.
+export type HostArgument = number | bigint | string;
 
 /// An argument of an export: a bigint for 64 bits.
 export type CoreValue = number | bigint;
@@ -39,6 +39,18 @@ export interface Secret {
     scope: string;
     fields: Record<string, string>;
 }
+
+/// A file of an argument with external sources, which the host reads for the extension.
+export interface ExternalSourceFile {
+    path: string;
+    /// Missing: the file does not exist
+    content?: string | Uint8Array;
+    /// Whether it has no random access, and so no known size
+    sequential?: boolean;
+}
+
+/// An argument of a table function: a string, or external sources.
+export type TableArgument = string | ExternalSourceFile[];
 
 export interface HostRequest {
     id: number;

@@ -3,13 +3,13 @@
 //! The coroutine keeps every idle instance busy with a ready morsel: calls on different instances run at the same time,
 //! each instance runs one call at a time. A morsel that waits on HTTP is put aside; its request runs concurrently as a
 //! future of the transport. When a request completes, the morsels waiting on it are ready again and resume on whichever
-//! instance is idle. Outputs are taken at once, yields go to the back of the queue. Between events the coroutine hands
-//! the thread back: to tokio natively, to the event loop of a Web Worker in browsers.
+//! instance is idle. Outputs are taken and external sources are read at once, yields go to the back of the queue.
+//! Between events the coroutine hands the thread back: to tokio natively, to the event loop of a Web Worker in
+//! browsers.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
 
 use futures::StreamExt;
 use futures::future::{Either, select};
@@ -20,7 +20,7 @@ use crate::interfaces::functions::table_function::AnnouncedStep;
 use crate::interfaces::functions::types::Report;
 use crate::interfaces::functions::{scalar_function, table_function};
 use crate::interfaces::runtime::types::Wait;
-use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Resource, ResourceType, Result, Transport};
+use crate::{Engine, EngineExt, Error, Host, HttpResponse, Resource, ResourceType, Result};
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -42,6 +42,8 @@ pub struct Run {
     /// Calls of the functions of locals, resumptions included
     pub calls: usize,
     pub http_waits: usize,
+    /// Waits for external sources
+    pub external_source_waits: usize,
     pub yields: usize,
     /// Resumptions on another instance than the one the morsel suspended on
     pub migrations: usize,
@@ -96,24 +98,23 @@ enum Event<L> {
     Response(u32, HttpResponse),
 }
 
-/// Plans a call site and runs it to completion: describes the call, prepares the executor with the plan data, and runs
-/// the step of a scalar function, or the steps of a table function. Those are the steps of the breaking inputs with
-/// their tails, those of the pipelined inputs, and the chain of work steps from `begin-work`. The inputs are consumed
-/// one after the other; a database may run breaking inputs in parallel.
-pub async fn run_call_site(
-    engine: &dyn Engine,
-    http: &Mutex<HttpTable>,
-    transport: &dyn Transport,
-    metadata: &[u8],
-    options: &Options,
-) -> Result<Run> {
-    let host = Host {
-        engine,
-        http,
-        transport,
-    };
+/// Plans a call site and runs it to completion: [`plan_call_site`], then [`run_planned`].
+pub async fn run_call_site(host: Host<'_>, metadata: &[u8], options: &Options) -> Result<Run> {
+    let description = plan_call_site(host, metadata, options).await?;
+    run_planned(host, description, metadata, options).await
+}
+
+/// Describes a call.
+pub async fn plan_call_site(host: Host<'_>, metadata: &[u8], options: &Options) -> Result<Description> {
     let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
-    let description = functions::describe_call(host, options.kind, &metadata).await?;
+    functions::describe_call(host, options.kind, &metadata).await
+}
+
+/// Runs a planned call site to completion, possibly long after it was planned: prepares the executor with the plan data,
+/// and runs the step of a scalar function, or the steps of a table function. Those are the steps of the breaking inputs
+/// with their tails, those of the pipelined inputs, and the chain of work steps from `begin-work`. The inputs are consumed
+/// one after the other; a database may run breaking inputs in parallel.
+pub async fn run_planned(host: Host<'_>, description: Description, metadata: &[u8], options: &Options) -> Result<Run> {
     if description.inputs.len() != options.inputs.len() {
         return Err(Error::new(format!(
             "the call has {} table inputs, its description {}",
@@ -121,6 +122,7 @@ pub async fn run_call_site(
             description.inputs.len()
         )));
     }
+    let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
     let metadata = functions::with_plan_data(&metadata, description.plan_data.as_deref())?;
     let mut run = Run {
         description,
@@ -408,6 +410,11 @@ async fn run_locals<L: Local>(
             }
             Status::Waiting(Wait::Turn) => {
                 run.yields += 1;
+                ready.push_back(suspended);
+            }
+            Status::Waiting(Wait::ExternalSource(handle)) => {
+                run.external_source_waits += 1;
+                host.complete_external_source(handle)?;
                 ready.push_back(suspended);
             }
             Status::Waiting(Wait::Http(request)) => {

@@ -1,8 +1,8 @@
 # dbdcx SDK Architecture
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine. The contracts are normative:
-[runtime](../contract/runtime/v0.1.0.md) (packaging, module, memory, threads, calls that wait, HTTP) and
-[functions](../contract/functions/v0.1.0.md) (scalar and table functions as steps and morsels). This document is the
+[runtime](../contract/runtime/v0.1.0.md) (packaging, module, memory, threads, calls that wait, HTTP, external sources)
+and [functions](../contract/functions/v0.1.0.md) (scalar and table functions as steps and morsels). This document is the
 map of the SDK that implements them for Rust, C++ and later Go.
 
 ## Layers
@@ -235,10 +235,25 @@ Steps emit unless their options are `silent()`. Batches are Arrow record batches
 `consume`, `Context::emit_batch` encodes an output. `evaluate` gets a `Reporter`, so it can wait on HTTP and report, but
 not emit; the SDK returns the column and checks that it has one value per row.
 
-`describe_call`, the prepare hooks, `begin_work` and `finish` are asynchronous too. They get a `HostContext` (HTTP and
-yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not
-compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which
+`describe_call`, the prepare hooks, `begin_work` and `finish` are asynchronous too. They get a `HostContext` (HTTP,
+external sources and yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside
+a morsel does not compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which
 `prepare_executor` reads with `Metadata::plan_data`.
+
+External sources are arguments that the host reads. `Metadata::external_sources` returns those of an argument, and the
+`HostContext` opens them:
+
+```rust
+let sources = metadata.external_sources(0)?;             // path, size and random_access of each
+let reader = cx.open_external_source(&sources[0]).await?;
+let footer = reader.read(reader.size().await? - 8, 8).await?;
+let ahead = reader.start_read(0, MAX_READ);              // the host reads while the function goes on
+let first = ahead.finish().await?;
+let mut stream = cx.stream_external_source(&sources[0]).await?; // also without random access
+while let Some(piece) = stream.next().await? { /* … */ }
+```
+
+The executor keeps the sources, a step an `ExternalSourceReader` that its locals share, e.g. with a row group per morsel.
 
 C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
 `DBDCX_TABLE("integers", Integers)`.
