@@ -1,20 +1,29 @@
-//! Generates the Rust code of the interfaces: `bindgen guest|host <output> <wit file>…`, a package before those that use
-//! it. `guest` is for extensions, `host` for what calls them.
+//! Generates the Rust code of the interfaces: `bindgen <side> <output> <wit file>…`, a package before those that use it.
+//!
+//! - `guest`: the bindings for extensions
+//! - `host`: what a host needs to call an extension without its trampoline
+//! - `trampoline-bindings` and `trampoline`: the bindings and the implementation of the trampoline
+//! - `trampoline-host`: the imports of the trampoline, for a host on wasmtime
 
 mod guest;
 mod host;
+mod names;
+mod trampoline;
+mod trampoline_host;
+mod types;
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use wit_bindgen_core::wit_parser::Resolve;
 
-const WORLD: &str = "dbdcx:functions/extension";
+const EXTENSION: &str = "dbdcx:functions/extension";
+const TRAMPOLINE: &str = "dbdcx:trampoline/trampoline";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [side, output, interfaces @ ..] = arguments.as_slice() else {
-        bail!("usage: bindgen guest|host <output> <wit file>...");
+        bail!("usage: bindgen <side> <output> <wit file>...");
     };
     let mut resolve = Resolve::default();
     let mut packages = Vec::new();
@@ -28,10 +37,18 @@ fn main() -> Result<()> {
             ensure!(function.docs.contents.is_some(), "{interface}: {name} has no comment");
         }
     }
-    let world = resolve.select_world(&packages, Some(WORLD))?;
+    let name = if side.starts_with("trampoline") {
+        TRAMPOLINE
+    } else {
+        EXTENSION
+    };
+    let world = resolve.select_world(&packages, Some(name))?;
     let code = match side.as_str() {
         "guest" => guest::generate(&mut resolve, world)?,
         "host" => host::generate(&resolve, world)?,
+        "trampoline-bindings" => guest::generate_unshared(&mut resolve, world)?,
+        "trampoline" => trampoline::generate(&resolve, world)?,
+        "trampoline-host" => trampoline_host::generate(&resolve, world)?,
         side => bail!("unknown side {side}"),
     };
     std::fs::write(output, code).with_context(|| output.clone())

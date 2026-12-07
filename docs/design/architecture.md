@@ -31,13 +31,16 @@ docs/agents/                     instructions for coding agents
 docs/reports/                    results of spikes and experiments
 packages/
   dbdcx-cli/                     `dbdcx pack | validate | inspect | run`
-  dbdcx-test-core/               test host core in Rust: results of calls, HTTP table, coroutine scheduler;
-  native and browser dbdcx-test-native/             test host on wasmtime: instances on blocking threads, preemption
-  tests dbdcx-test-web/                test host in browsers: TypeScript, the host module (host/), Mocha tests in a Vite
-  site dbdcx-test-extensions/         the extensions under test, one module output for both test hosts
-  dbdcx-wasi-threads/            wasm assembly for the thread attach on wasi-libc (guest side) dbdcx-rust/              
-       crate `dbdcx` dbdcx-rust-macros/             proc macros of `dbdcx` dbdcx-cpp/                     headers,
-  library, wasi-sdk toolchain file, `dbdcx_add_extension()` dbdcx-go/                      after the Go spike
+  dbdcx-test-core/               test host core in Rust: results of calls, HTTP table, coroutine scheduler
+  dbdcx-test-native/             test host on wasmtime: instances on blocking threads, preemption tests
+  dbdcx-test-web/                test host in browsers: TypeScript, the host module (host/), Mocha tests in a Vite site
+  dbdcx-test-extensions/         the extensions under test, one file for both test hosts
+  dbdcx-trampoline/               the trampoline of extensions, and the packer that makes their files
+  dbdcx-wasi-threads/            wasm assembly for the thread attach on wasi-libc (guest side)
+  dbdcx-rust/                    crate `dbdcx`
+  dbdcx-rust-macros/             proc macros of `dbdcx`
+  dbdcx-cpp/                     headers, library, wasi-sdk toolchain file, `dbdcx_add_extension()`
+  dbdcx-go/                      after the Go spike
 examples/<extension>/<language>/ double, echo, integers, sort, enrich, geocode (HTTP)
 bazel/                           rules (defs.bzl: the public ones), platforms, crate universes, patches
 tests/conformance/               cases: metadata, Arrow inputs, expected outputs, scripts of calls
@@ -45,14 +48,14 @@ tests/conformance/               cases: metadata, Arrow inputs, expected outputs
 
 The repository builds with Bazel, like dashql: one build graph across languages and targets, with pinned toolchains
 (rules_rust with the wasm targets, wasi-sdk, flatc). `bazel/defs.bzl` holds the public rules. `dbdcx_rust` builds an
-extension `<name>.wasm` from Rust sources: for the platform `wasm32-wasip1-threads`, which it checks, and linked with
-the thread attach of `dbdcx-wasi-threads`. Host tests depend on the extensions as data. `dbdcx_browser_test` runs the
-tests of an extension in browsers. Planned are `dbdcx_cc`, the same as `dbdcx_rust` for C++, and `dbdcx_test`, which runs
-one set of tests natively and in browsers. Crates come from isolated
-crate universes (`bazel/crates/*.MODULE.bazel`). rustfmt and clippy are tests tagged `lint`. The published packages
-additionally carry the native manifests their users need (a `Cargo.toml` for the `dbdcx` crate, CMake files for C++),
-checked in CI to build the examples outside Bazel. People who use the SDK need `cargo add dbdcx` and
-`find_package(dbdcx)` to work, and crates.io needs plain Cargo.
+extension `<name>.wasm` from Rust sources: for the platform `wasm32-wasip1-threads`, which it checks, linked with the
+thread attach of `dbdcx-wasi-threads`, and packed with the trampoline. Host tests depend on the extensions as data.
+`dbdcx_browser_test` runs the tests of an extension in browsers. Planned are `dbdcx_cc`, the same as `dbdcx_rust` for
+C++, and `dbdcx_test`, which runs one set of tests natively and in browsers. Crates come from isolated crate universes
+(`bazel/crates/*.MODULE.bazel`). rustfmt and clippy are tests tagged `lint`. The published packages additionally carry
+the native manifests their users need (a `Cargo.toml` for the `dbdcx` crate, CMake files for C++), checked in CI to
+build the examples outside Bazel. People who use the SDK need `cargo add dbdcx` and `find_package(dbdcx)` to work, and
+crates.io needs plain Cargo.
 
 ### Extensions in other repositories
 
@@ -66,29 +69,29 @@ the page (`extension_tests` of `dbdcx-test-web`) and the Playwright driver. The 
 JavaScript modules, next to the page and starts the server that the tests talk to, e.g. an emulator. That server needs
 CORS, because the page has another origin.
 
-- **From the root module only.** Bazel ignores the overrides of a dependency, and rules_rust its toolchains. The extension
-  repeats the Rust toolchain with `wasm32-wasip1-threads`, and with `wasm32-unknown-unknown` for browser tests, the patch
-  of rules_rust and `--experimental_isolated_extension_usages`.
+- **From the root module only.** Bazel ignores the overrides of a dependency, and rules_rust its toolchains. The
+  extension repeats the Rust toolchain with `wasm32-wasip1-threads`, and `wasm32-unknown-unknown`, for the trampoline
+  and browser tests, the patch of rules_rust and `--experimental_isolated_extension_usages`.
 - **Crates.** The crate universe of the SDK needs its `cargo-bazel-lock.json`, because rules_rust does not resolve the
   crates of a dependency. Extensions declare a universe for their own crates, but use the Arrow crates that `dbdcx`
   re-exports: a `RecordBatch` of another copy of Arrow is another type.
 
 ## Extensions And Test Hosts
 
-An extension is one core module with its manifest in a custom section. It exports the functions of the WIT interfaces
-itself, with the names and layouts of the Canonical ABI, and hosts call them directly. There is no component around it:
-components cannot share their memory, so a component could only forward calls to the module. If a host ever needs one,
-it can be generated from the WIT, the same for every extension, because it imports and exports the same interfaces.
-`dbdcx pack` embeds the manifest, `dbdcx validate` checks the module.
+An extension is one file: its core module, with the manifest and the trampoline in custom sections. Hosts run instances
+of the module on a shared heap. They call its functions directly, as browsers do, or through the trampoline, a component
+that gives native hosts typed functions. [Packaging](packaging.md) explains the file, how it is built and how hosts load
+it.
 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
-side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it reads the results of calls from the heap
-(`canonical`), with the types and functions that `spec/bindgen` generates from the WIT for hosts (`interfaces`), keeps the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP
-`Transport`. Between the morsels, `Host::complete` runs a function that may wait, e.g. `describe`, a `prepare` or
-`begin-work`, to its end, through HTTP waits and yields. Calls of the engine are asynchronous: the coroutine keeps every
-idle instance busy, so calls on different instances run in parallel. It runs natively on wasmtime, each instance called
-on a blocking thread, and, compiled to wasm32, in browsers, each instance in a Web Worker. Both test hosts run the same
-extension module output (`dbdcx-test-extensions`).
+side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it reads the results of calls
+from the heap (`canonical`), with the types and functions that `spec/bindgen` generates from the WIT for hosts
+(`interfaces`), keeps the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP `Transport`.
+Between the morsels, `Host::complete` runs a function that may wait, e.g. `describe`, a `prepare` or `begin-work`, to
+its end, through HTTP waits and yields. Calls of the engine are asynchronous: the coroutine keeps every idle instance
+busy, so calls on different instances run in parallel. It runs natively on wasmtime, each instance called on a blocking
+thread, and, compiled to wasm32, in browsers, each instance in a Web Worker. Both test hosts run the same files
+(`dbdcx-test-extensions`).
 
 The wasmtime test host runs Wasmtime synchronously: a call is short and runs on one of its threads, a function that
 waits returns from it, and what it keeps is in the shared heap. Native I/O (HTTP) runs on an async runtime; the host
@@ -293,6 +296,6 @@ publish the crates, the CLI binaries and the C++ package.
 - Breaking inputs in parallel in the test hosts: they consume one input after the other, which the contract allows.
 - Preparing locals in parallel in the test hosts: they prepare one after the other, so HTTP waits add up.
 - Wait-any for HTTP fan-out, and consuming several inputs at once with backpressure.
-- A component wrapper with Component Model native async, if a host ever needs one.
+- Component Model native async for the trampoline, if a host needs it.
 - Spilling materialized state beyond the guest heap.
 - Go: the TinyGo GC scans only its own instance, which breaks a heap shared by several instances.

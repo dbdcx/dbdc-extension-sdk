@@ -12,14 +12,7 @@ use wit_bindgen_core::wit_parser::{
     Docs, Function, Handle, Interface, InterfaceId, Resolve, Type, TypeDefKind, TypeId, TypeOwner, WorldId, WorldItem,
 };
 
-fn pascal(name: &str) -> String {
-    let word = |word: &str| word[..1].to_uppercase() + &word[1..];
-    name.split('-').map(word).collect()
-}
-
-fn snake(name: &str) -> String {
-    name.replace('-', "_")
-}
+use crate::names::{pascal, snake};
 
 fn constant(name: &str) -> String {
     snake(name).to_uppercase()

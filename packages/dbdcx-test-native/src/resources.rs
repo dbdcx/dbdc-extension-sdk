@@ -43,3 +43,22 @@ pub(crate) fn define(linker: &mut Linker<()>, module: &Module, table: &Arc<Mutex
     }
     Ok(())
 }
+
+/// Defines the same for a component: the trampoline keeps addresses, and wasmtime its handles. The module returns every
+/// resource that it creates, so it drops none itself.
+pub(crate) fn define_addresses(linker: &mut Linker<()>, module: &Module) -> Result<()> {
+    for import in module
+        .imports()
+        .filter(|import| import.module().starts_with("[export]"))
+    {
+        if import.name().starts_with("[resource-drop]") {
+            let name = import.name().to_owned();
+            linker.func_wrap(import.module(), import.name(), move |_: u32| -> Result<()> {
+                bail!("the extension called {name} for a resource that it did not return")
+            })?;
+        } else {
+            linker.func_wrap(import.module(), import.name(), |address: u32| address)?;
+        }
+    }
+    Ok(())
+}

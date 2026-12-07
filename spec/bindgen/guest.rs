@@ -44,6 +44,7 @@ fn thread_local_return_areas(code: &str) -> Result<String> {
     Ok(code)
 }
 
+/// The bindings for extensions, whose instances share a memory.
 pub fn generate(resolve: &mut Resolve, world: WorldId) -> Result<String> {
     let options = wit_bindgen_rust::Opts {
         generate_all: true,
@@ -54,11 +55,24 @@ pub fn generate(resolve: &mut Resolve, world: WorldId) -> Result<String> {
         disable_run_ctors_once_workaround: true,
         ..Default::default()
     };
+    thread_local_return_areas(&generate_with(options, resolve, world)?)
+}
+
+/// The bindings for the trampoline, which has a memory of its own.
+pub fn generate_unshared(resolve: &mut Resolve, world: WorldId) -> Result<String> {
+    let options = wit_bindgen_rust::Opts {
+        generate_all: true,
+        ..Default::default()
+    };
+    generate_with(options, resolve, world)
+}
+
+fn generate_with(options: wit_bindgen_rust::Opts, resolve: &mut Resolve, world: WorldId) -> Result<String> {
     let mut files = Files::default();
     options.build().generate(resolve, world, &mut files)?;
     let mut generated = files.iter();
     let (Some((_, code)), None) = (generated.next(), generated.next()) else {
         bail!("wit-bindgen generated more than one file, or none");
     };
-    thread_local_return_areas(std::str::from_utf8(code)?)
+    Ok(std::str::from_utf8(code)?.to_owned())
 }

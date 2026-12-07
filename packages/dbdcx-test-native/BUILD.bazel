@@ -1,11 +1,48 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
+INTERFACES = [
+    "//spec:runtime/runtime.wit",
+    "//spec:functions/functions.wit",
+    "//spec:trampoline/trampoline.wit",
+]
+
+# The module `trampoline::shared_module` of the crate: the imports of the trampoline, in the order of their dependencies
+genrule(
+    name = "shared_module",
+    srcs = INTERFACES,
+    outs = ["src/trampoline/shared_module.rs"],
+    cmd = "$(execpath //spec/bindgen) trampoline-host $@ " + " ".join(["$(location %s)" % file for file in INTERFACES]),
+    tools = ["//spec/bindgen"],
+)
+
+# The interfaces for the bindings of wasmtime, next to the crate: Bazel builds it in its output folder, because one of its
+# sources is generated
+[
+    genrule(
+        name = name + "_wit",
+        srcs = ["//spec:%s/%s.wit" % (name, name)],
+        outs = ["wit/%s/%s.wit" % (name, name)],
+        cmd = "cp $< $@",
+    )
+    for name in [
+        "functions",
+        "runtime",
+        "trampoline",
+    ]
+]
+
 # The reference host of the contracts
 rust_library(
     name = "dbdcx_test_native",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = glob(["src/**/*.rs"]) + [":shared_module"],
+    compile_data = [
+        ":trampoline_wit",
+        ":functions_wit",
+        ":runtime_wit",
+    ],
     crate_name = "dbdcx_test_native",
+    crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/dbdcx-test-core:dbdcx_test_core",
@@ -34,6 +71,18 @@ rust_test(
     deps = [
         ":dbdcx_test_native",
         "//packages/dbdcx-test-core:dbdcx_test_core",
+    ],
+)
+
+rust_test(
+    name = "trampoline_test",
+    srcs = ["tests/trampoline.rs"],
+    data = ["//packages/dbdcx-test-extensions/suspend"],
+    env = {"DBDCX_SUSPEND_WASM": "$(rootpath //packages/dbdcx-test-extensions/suspend)"},
+    deps = [
+        ":dbdcx_test_native",
+        "//packages/dbdcx-test-core:dbdcx_test_core",
+        "@crates//:wasmtime",
     ],
 )
 
@@ -70,6 +119,7 @@ rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))
 clippy_test(deps = [
     ":cancellation_test",
     ":client_test",
+    ":trampoline_test",
     ":dbdcx_test_native",
     ":inputs_test",
     ":lifecycle_test",

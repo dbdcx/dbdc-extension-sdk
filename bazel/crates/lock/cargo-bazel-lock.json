@@ -1,5 +1,5 @@
 {
-  "checksum": "aa560a76f13736a560c18bcb7dfd5edccce135b16ef51d08cce18a9451f928df",
+  "checksum": "af3a0b57cc8fe6c2510c5f830474b7c9ad726e435a12213cc6d954ef268dbb29",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2951,6 +2951,10 @@
             "target": "wasm_bindgen_futures"
           },
           {
+            "id": "wasm-encoder 0.264.0",
+            "target": "wasm_encoder"
+          },
+          {
             "id": "wasmparser 0.243.0",
             "target": "wasmparser"
           },
@@ -2969,6 +2973,10 @@
           {
             "id": "wit-bindgen-rust 0.64.0",
             "target": "wit_bindgen_rust"
+          },
+          {
+            "id": "wit-component 0.264.0",
+            "target": "wit_component"
           }
         ],
         "edition": "2018"
@@ -9296,6 +9304,7 @@
       "common_attrs": {
         "crate_features": [
           "component-model",
+          "default",
           "std",
           "wasmparser"
         ],
@@ -12771,11 +12780,13 @@
     "ureq 3.6.0",
     "wasm-bindgen 0.2.121",
     "wasm-bindgen-futures 0.4.71",
+    "wasm-encoder 0.264.0",
     "wasmparser 0.243.0",
     "wasmtime 51.0.1",
     "wit-bindgen 0.64.0",
     "wit-bindgen-core 0.64.0",
-    "wit-bindgen-rust 0.64.0"
+    "wit-bindgen-rust 0.64.0",
+    "wit-component 0.264.0"
   ],
   "direct_dev_deps": [],
   "workspace_members": {

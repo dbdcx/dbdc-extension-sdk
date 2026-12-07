@@ -1,0 +1,68 @@
+/// The trampoline of an extension: a component that exports the interfaces, in the custom section `dbdcx-trampoline` of
+/// the extension, which is a core module.
+///
+/// The host creates the shared heap, instantiates the module on it for every thread, and instantiates the trampoline as
+/// often as it needs. The resources of a trampoline belong to it, and a trampoline runs one call at a time. It is not
+/// bound to an instance of the module or to a thread, so a host gives every local a trampoline of its own, which goes
+/// where the local goes.
+package dbdcx:trampoline@0.1.0;
+
+/// Moves resources from the trampoline that created them to another one.
+interface transfer {
+    use dbdcx:functions/scalar-function@0.1.0.{step, step-local};
+    use dbdcx:functions/table-function@0.1.0.{input-step, input-step-local, work-step, work-step-local};
+
+    /// Gives up the step of a scalar function without dropping it. Returns its address, with which `attach-step` of
+    /// another trampoline continues.
+    detach-step: func(step: step) -> u32;
+    /// Takes over the step of a scalar function that another trampoline gave up. The address must be from
+    /// `detach-step`, and be used once.
+    attach-step: func(address: u32) -> step;
+
+    /// Gives up a local of a scalar function without dropping it. Returns its address, with which `attach-step-local`
+    /// of another trampoline continues.
+    detach-step-local: func(step-local: step-local) -> u32;
+    /// Takes over a local of a scalar function that another trampoline gave up. The address must be from
+    /// `detach-step-local`, and be used once.
+    attach-step-local: func(address: u32) -> step-local;
+
+    /// Gives up an input step without dropping it. Returns its address, with which `attach-input-step` of another
+    /// trampoline continues.
+    detach-input-step: func(input-step: input-step) -> u32;
+    /// Takes over an input step that another trampoline gave up. The address must be from `detach-input-step`, and be
+    /// used once.
+    attach-input-step: func(address: u32) -> input-step;
+
+    /// Gives up a local of an input step without dropping it. Returns its address, with which `attach-input-step-local`
+    /// of another trampoline continues.
+    detach-input-step-local: func(input-step-local: input-step-local) -> u32;
+    /// Takes over a local of an input step that another trampoline gave up. The address must be from
+    /// `detach-input-step-local`, and be used once.
+    attach-input-step-local: func(address: u32) -> input-step-local;
+
+    /// Gives up a work step without dropping it. Returns its address, with which `attach-work-step` of another
+    /// trampoline continues.
+    detach-work-step: func(work-step: work-step) -> u32;
+    /// Takes over a work step that another trampoline gave up. The address must be from `detach-work-step`, and be used
+    /// once.
+    attach-work-step: func(address: u32) -> work-step;
+
+    /// Gives up a local of a work step without dropping it. Returns its address, with which `attach-work-step-local` of
+    /// another trampoline continues.
+    detach-work-step-local: func(work-step-local: work-step-local) -> u32;
+    /// Takes over a local of a work step that another trampoline gave up. The address must be from
+    /// `detach-work-step-local`, and be used once.
+    attach-work-step-local: func(address: u32) -> work-step-local;
+}
+
+/// The trampoline exports what it imports, and passes every call on. The host implements the imports with the functions
+/// of the module, which have the same names.
+world trampoline {
+    import dbdcx:functions/scalar-function@0.1.0;
+    import dbdcx:functions/table-function@0.1.0;
+    import transfer;
+
+    export dbdcx:functions/scalar-function@0.1.0;
+    export dbdcx:functions/table-function@0.1.0;
+    export transfer;
+}

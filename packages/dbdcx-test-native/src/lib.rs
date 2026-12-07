@@ -20,6 +20,7 @@ pub mod http;
 pub mod pool;
 mod resources;
 mod secrets;
+pub mod trampoline;
 
 use dbdcx_test_core::interfaces::runtime::heap::YIELD_FLAG;
 pub use dbdcx_test_core::{Report, Status, Wait};
@@ -46,6 +47,8 @@ struct Reservations {
 pub struct RuntimeOptions {
     /// Epoch interruption: stores start with a distant deadline, tests set their own policy.
     pub epoch_interruption: bool,
+    /// Handles of resources are their addresses, without a table: for components, whose handles wasmtime keeps.
+    pub address_handles: bool,
 }
 
 /// An extension module, its shared heap and its host functions.
@@ -69,6 +72,8 @@ pub struct Instance {
     resources: Arc<Mutex<ResourceTable>>,
     /// The address of the yield flag of this instance
     yield_flag: u32,
+    /// The exports that trampolines called, with the number of their results (`trampoline`)
+    exports: Vec<Option<(wasmtime::Func, usize)>>,
 }
 
 /// Epoch ticks that stores of an epoch-interrupted runtime may run before their policy applies.
@@ -84,6 +89,7 @@ pub struct ReservedThread {
 
 impl Runtime {
     /// Compiles an extension module and creates its shared heap with the limits the module declares.
+    /// Calls it directly, without the trampoline; [`trampoline::TrampolineRuntime`] uses the trampoline.
     pub fn load(bytes: &[u8]) -> Result<Self> {
         Self::load_with(bytes, RuntimeOptions::default())
     }
@@ -94,8 +100,11 @@ impl Runtime {
         config.shared_memory(true);
         config.epoch_interruption(options.epoch_interruption);
         let engine = Engine::new(&config)?;
-        let module = Module::new(&engine, bytes).context("compiling the extension")?;
+        Self::with_engine(engine, bytes, options)
+    }
 
+    fn with_engine(engine: Engine, bytes: &[u8], options: RuntimeOptions) -> Result<Self> {
+        let module = Module::from_binary(&engine, bytes).context("compiling the extension")?;
         let memory_type = shared_memory_import(&module)?;
         let heap = Heap::new(SharedMemory::new(&engine, memory_type)?);
         let reservations = Arc::new(Mutex::new(Reservations::default()));
@@ -105,7 +114,11 @@ impl Runtime {
         let secrets = Arc::new(Mutex::new(SecretTable::default()));
         secrets::define(&mut linker, &heap, &secrets)?;
         let resources = Arc::new(Mutex::new(ResourceTable::default()));
-        resources::define(&mut linker, &module, &resources)?;
+        if options.address_handles {
+            resources::define_addresses(&mut linker, &module)?;
+        } else {
+            resources::define(&mut linker, &module, &resources)?;
+        }
         Ok(Self {
             engine,
             module,
@@ -162,6 +175,7 @@ impl Runtime {
             heap: self.heap.clone(),
             resources: self.resources.clone(),
             yield_flag: 0,
+            exports: Vec::new(),
         })
     }
 

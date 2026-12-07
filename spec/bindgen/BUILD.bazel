@@ -1,15 +1,18 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
-# The generator of the Rust code of the interfaces, for extensions (//packages/dbdcx-rust:bindings) and for hosts
-# (//packages/dbdcx-test-core:interfaces)
+# The generator of the Rust code of the interfaces, for extensions (//packages/dbdcx-rust:bindings), for hosts
+# (//packages/dbdcx-test-core:interfaces), for the trampoline of extensions (//packages/dbdcx-trampoline) and for its
+# imports (//packages/dbdcx-test-native:shared_module)
 rust_binary(
     name = "bindgen",
     srcs = glob(["*.rs"]),
     crate_root = "main.rs",
     visibility = [
+        "//packages/dbdcx-trampoline:__pkg__",
         "//packages/dbdcx-rust:__pkg__",
         "//packages/dbdcx-test-core:__pkg__",
+        "//packages/dbdcx-test-native:__pkg__",
     ],
     deps = [
         "@crates//:anyhow",

@@ -14,6 +14,10 @@ crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
 crate.spec(package = "wit-bindgen-rust", version = "=0.64.0")
 crate.spec(package = "anyhow", version = "1")
 
+# The files of extensions (//packages/dbdcx-trampoline:pack); the version that wit-bindgen uses
+crate.spec(package = "wit-component", version = "=0.264.0")
+crate.spec(package = "wasm-encoder", version = "=0.264.0")
+
 # Types and values: Arrow IPC streams (settings, arguments, input, output), in extensions and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-buffer", default_features = False, version = "=60.1.0")

@@ -597,11 +597,13 @@ dependencies = [
  "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-encoder 0.264.0",
  "wasmparser 0.243.0",
  "wasmtime",
  "wit-bindgen 0.64.0",
  "wit-bindgen-core",
  "wit-bindgen-rust",
+ "wit-component 0.264.0",
 ]
 
 [[package]]

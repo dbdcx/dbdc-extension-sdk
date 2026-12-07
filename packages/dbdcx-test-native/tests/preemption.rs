@@ -20,6 +20,7 @@ use common::{YieldSetter, suspend_runtime};
 
 const EPOCHS: RuntimeOptions = RuntimeOptions {
     epoch_interruption: true,
+    address_handles: false,
 };
 /// Epoch ticks beyond the current one that make a deadline unreachable in a test
 const NO_DEADLINE: u64 = 1 << 40;

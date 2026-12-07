@@ -39,6 +39,33 @@ pub use interfaces::runtime::types::Wait;
 pub use resources::{Resource, ResourceTable, ResourceType, resource_id};
 pub use secrets::SecretTable;
 
+/// The custom section with the trampoline (runtime contract, Artifact).
+const TRAMPOLINE: &str = "dbdcx-trampoline";
+
+/// The trampoline in the file of an extension: a component, for hosts that call the extension through it. The file
+/// itself is the module of the extension.
+pub fn trampoline(file: &[u8]) -> Result<&[u8]> {
+    if !wasmparser::Parser::is_core_wasm(file) {
+        return Err(Error::new("the extension is no core module"));
+    }
+    let mut trampolines = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(file) {
+        match payload.map_err(Error::other)? {
+            wasmparser::Payload::CustomSection(section) if section.name() == TRAMPOLINE => {
+                trampolines.push(section.data())
+            }
+            _ => {}
+        }
+    }
+    match trampolines[..] {
+        [trampoline] => Ok(trampoline),
+        [] => Err(Error::new(format!("the extension has no section {TRAMPOLINE}"))),
+        _ => Err(Error::new(format!(
+            "the extension has more than one section {TRAMPOLINE}"
+        ))),
+    }
+}
+
 /// The memory limits an extension module declares for its shared `env.memory`: (minimum, maximum) pages.
 pub fn memory_limits(module: &[u8]) -> Result<(u32, u32)> {
     for payload in wasmparser::Parser::new(0).parse_all(module) {
@@ -56,4 +83,34 @@ pub fn memory_limits(module: &[u8]) -> Result<(u32, u32)> {
         }
     }
     Err(Error::new("the extension imports no memory"))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::trampoline;
+
+    const COMPONENT: [u8; 8] = *b"\0asm\x0d\0\x01\0";
+    const MODULE: [u8; 8] = *b"\0asm\x01\0\0\0";
+
+    fn section(content: &[u8]) -> Vec<u8> {
+        let content = [&[16], &b"dbdcx-trampoline"[..], content].concat();
+        [&[0, content.len() as u8], &content[..]].concat()
+    }
+
+    #[test]
+    fn the_trampoline_is_found_in_the_file() {
+        let file = [&MODULE[..], &section(&COMPONENT)].concat();
+        assert_eq!(trampoline(&file).unwrap(), COMPONENT);
+    }
+
+    #[test]
+    fn other_files_are_refused() {
+        let error = |file: &[u8]| trampoline(file).unwrap_err().0;
+        assert!(error(&COMPONENT).contains("no core module"));
+        assert!(error(&MODULE).contains("no section"));
+        let twice = [&MODULE[..], &section(&COMPONENT), &section(&COMPONENT)].concat();
+        assert!(error(&twice).contains("more than one"));
+        let file = [&MODULE[..], &section(&COMPONENT)].concat();
+        assert!(trampoline(&file[..file.len() - 1]).is_err(), "the file is cut off");
+    }
 }

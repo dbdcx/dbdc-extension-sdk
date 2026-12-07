@@ -1,0 +1,83 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
+
+# The trampoline of extensions: a small module with a memory of its own, for wasm32-unknown-unknown. Its code for
+# the interfaces is generated, in the order of their dependencies
+INTERFACES = [
+    "//spec:runtime/runtime.wit",
+    "//spec:functions/functions.wit",
+    "//spec:trampoline/trampoline.wit",
+]
+
+[
+    genrule(
+        name = name,
+        srcs = INTERFACES,
+        outs = ["src/%s.rs" % name],
+        cmd = "$(execpath //spec/bindgen) %s $@ %s" % (side, " ".join(["$(location %s)" % file for file in INTERFACES])),
+        tools = ["//spec/bindgen"],
+    )
+    for name, side in [
+        ("bindings", "trampoline-bindings"),
+        ("trampoline", "trampoline"),
+    ]
+]
+
+SRCS = glob(["src/**/*.rs"]) + [
+    ":bindings",
+    ":trampoline",
+]
+
+rust_shared_library(
+    name = "dbdcx_trampoline",
+    srcs = SRCS,
+    crate_name = "dbdcx_trampoline",
+    crate_root = "src/lib.rs",
+    rustc_flags = [
+        "-Copt-level=s",
+        "-Cpanic=abort",
+        "-Cstrip=symbols",
+        "-Cdebug-assertions=off",
+        "-Coverflow-checks=off",
+        # A host has a trampoline per local: it needs little memory
+        "-Clink-arg=-zstack-size=16384",
+    ],
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    visibility = ["//visibility:public"],
+    deps = ["@crates//:wit-bindgen"],
+)
+
+# The same crate for the host, only for clippy
+rust_library(
+    name = "dbdcx_trampoline_lint",
+    srcs = SRCS,
+    crate_name = "dbdcx_trampoline",
+    crate_root = "src/lib.rs",
+    tags = ["manual"],
+    deps = ["@crates//:wit-bindgen"],
+)
+
+# Makes the file of an extension from the trampoline and its module (dbdcx_rust of //bazel:defs.bzl)
+rust_binary(
+    name = "pack",
+    srcs = ["pack/main.rs"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:wasm-encoder",
+        "@crates//:wit-component",
+    ],
+)
+
+rust_test(
+    name = "pack_test",
+    crate = ":pack",
+)
+
+rustfmt_test()
+
+clippy_test(deps = [
+    ":dbdcx_trampoline_lint",
+    ":pack",
+    ":pack_test",
+])
