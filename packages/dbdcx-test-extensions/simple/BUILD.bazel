@@ -1,0 +1,17 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Scalar functions, and a table function without inputs, with Arrow outputs
+dbdcx_rust(
+    name = "simple",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_simple",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/dbdcx-test-extensions/common",
+        "@crates//:arrow-array",
+        "@crates//:arrow-schema",
+    ],
+)
+
+rustfmt_test()

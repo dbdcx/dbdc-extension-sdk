@@ -10,8 +10,7 @@ use dbdcx::functions::{
     BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata,
     MetricDescriptor, MetricKind, Morsel, Reporter, ScalarFunction, StepOptions, Unit, WorkStep,
 };
-
-use crate::{fetch_page, setting};
+use dbdcx_test_extension_common::{fetch_page, setting};
 
 fn argument(batch: &RecordBatch) -> Result<&Int64Array, Error> {
     batch
@@ -209,4 +208,12 @@ impl WorkStep for Integers {
         cx.emit_batch(&batch).await?;
         Ok(Morsel::More)
     }
+}
+
+dbdcx::export! {
+    scalar "double" => Double,
+    scalar "page_length" => PageLength,
+    scalar "batch_number" => BatchNumber,
+    scalar "number_json" => NumberJson,
+    table "integers" => Integers,
 }

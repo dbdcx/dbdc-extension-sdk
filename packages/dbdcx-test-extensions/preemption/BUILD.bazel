@@ -1,0 +1,13 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Table functions that spin and hold locks without suspending
+dbdcx_rust(
+    name = "preemption",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_preemption",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/dbdcx-test-extensions/common"],
+)
+
+rustfmt_test()

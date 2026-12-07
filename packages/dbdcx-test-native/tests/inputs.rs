@@ -3,13 +3,13 @@
 
 mod common;
 
-use dbdcx_test_core::functions::{Kind, batch, with_inputs};
-use dbdcx_test_native::functions::table_function::{executor, input_step, input_step_local};
+use dbdcx_test_core::functions::{Input, Kind, batch, parse_description, with_inputs};
+use dbdcx_test_native::functions::table_function::{executor, input_step, input_step_local, planner};
 use dbdcx_test_native::functions::{input_step_arguments, metadata};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Instance, RuntimeOptions, Status, Wait};
 
-use common::{GatedPages, suspend_runtime, try_run};
+use common::{GatedPages, load, try_run};
 
 fn sorted(outputs: &[Vec<u8>]) -> Vec<String> {
     let mut outputs: Vec<String> = outputs.iter().map(|o| String::from_utf8(o.clone()).unwrap()).collect();
@@ -24,7 +24,7 @@ fn sum_rows(serial: i64, emit_early: i64) -> Vec<u8> {
 
 #[test]
 fn a_breaking_input_is_consumed_before_work_begins() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let inputs = [vec![vec![1, 2], vec![3], vec![4, 5, 6], vec![7]]];
     // (whether the input is serial, the locals it gets when the host wants 4)
@@ -42,7 +42,7 @@ fn a_breaking_input_is_consumed_before_work_begins() {
 
 #[test]
 fn an_empty_input_finishes_without_locals() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 4, &[vec![]]).unwrap();
     assert_eq!(sorted(&run.outputs), ["sum 0, 0 rows, 0 batches, 0 locals"]);
@@ -51,7 +51,7 @@ fn an_empty_input_finishes_without_locals() {
 
 #[test]
 fn a_breaking_input_must_not_emit() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let input = vec![vec![1]];
     let error = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 1), 1, &[input]).unwrap_err();
@@ -60,7 +60,7 @@ fn a_breaking_input_must_not_emit() {
 
 #[test]
 fn a_call_needs_an_input_per_descriptor() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let error = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 1, &[]).unwrap_err();
     assert!(error.0.contains("0 table inputs, its description 1"), "{error:?}");
@@ -70,7 +70,7 @@ fn a_call_needs_an_input_per_descriptor() {
 #[test]
 fn the_build_side_and_its_tail_finish_before_the_probe_side() {
     // The function itself fails if a step starts too early
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let probe = vec![vec![1, 2, 3], vec![4, 5], vec![6, 7, 8]];
     let build = vec![vec![2, 4], vec![6, 9]];
@@ -83,7 +83,7 @@ fn the_build_side_and_its_tail_finish_before_the_probe_side() {
 #[test]
 fn morsels_wait_on_http_while_they_consume() {
     const LOCALS: usize = 4;
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let pages = GatedPages::new(LOCALS);
     let input: Vec<Vec<i64>> = (0..6).map(|i| vec![2 * i, 2 * i + 1]).collect();
@@ -107,7 +107,7 @@ fn morsels_wait_on_http_while_they_consume() {
 
 #[test]
 fn a_waiting_morsel_keeps_its_input_buffer() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("inputs", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
     let call = with_inputs(&metadata("fetch_rows", &[]), Kind::Table, 1).unwrap();
     let executor = owner.prepare_executor(&call).unwrap();
@@ -152,4 +152,18 @@ fn a_waiting_morsel_keeps_its_input_buffer() {
     owner.drop(step).unwrap();
     owner.drop(executor).unwrap();
     assert_eq!(runtime.resources().lock().unwrap().live(), 0);
+}
+
+#[test]
+fn a_description_says_which_inputs_are_serial() {
+    let runtime = load("inputs", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let call = metadata("describe_inputs", &[]);
+    let (state, description) = owner.with_metadata(planner::DESCRIBE, &call).unwrap();
+    owner.drop(state).unwrap();
+    let input = |breaking, serial| Input { breaking, serial };
+    assert_eq!(
+        parse_description(&description).unwrap().inputs,
+        [input(true, true), input(false, true), input(false, false)]
+    );
 }

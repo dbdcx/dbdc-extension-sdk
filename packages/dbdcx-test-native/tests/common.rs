@@ -1,4 +1,4 @@
-//! Shared by the tests: the test extension, a gated mock HTTP transport, the host core's scheduler on wasmtime and a
+//! Shared by the tests: the test extensions, a gated mock HTTP transport, the host core's scheduler on wasmtime and a
 //! thread that keeps setting yield flags.
 //!
 //! Nothing here depends on timing: the gate opens when enough requests were sent, the yield setter keeps setting until
@@ -21,9 +21,12 @@ use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Heap, Runtime, RuntimeOptions};
 use tokio::sync::watch;
 
-/// The suspend extension (packages/dbdcx-test-extensions/suspend): the same module that the browser tests load.
-pub fn suspend_runtime(options: RuntimeOptions) -> Runtime {
-    let path = PathBuf::from(std::env::var_os("DBDCX_SUSPEND_WASM").expect("DBDCX_SUSPEND_WASM is set by bazel test"));
+/// A runtime of a test extension (packages/dbdcx-test-extensions), the same module that the browser tests load. The test
+/// names its extensions in BUILD.bazel.
+pub fn load(extension: &str, options: RuntimeOptions) -> Runtime {
+    let variable = format!("DBDCX_{}_WASM", extension.to_uppercase());
+    let path = std::env::var_os(&variable).unwrap_or_else(|| panic!("{variable} is set by bazel test"));
+    let path = PathBuf::from(path);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
     Runtime::load_with(&bytes, options).unwrap()
 }

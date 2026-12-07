@@ -1,0 +1,16 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Chains of steps, serial steps, and HTTP waits around the morsels and while the call is planned
+dbdcx_rust(
+    name = "lifecycle",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_lifecycle",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/dbdcx-test-extensions/common",
+        "@crates//:arrow-schema",
+    ],
+)
+
+rustfmt_test()

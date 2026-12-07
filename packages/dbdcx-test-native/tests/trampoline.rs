@@ -17,8 +17,9 @@ use dbdcx_test_native::trampoline::bindings::exports::dbdcx::functions::table_fu
 use dbdcx_test_native::trampoline::{Trampoline, TrampolineRuntime};
 use wasmtime::component::ResourceAny;
 
-fn load() -> TrampolineRuntime {
-    let path = std::env::var_os("DBDCX_SUSPEND_WASM").expect("DBDCX_SUSPEND_WASM is set by bazel test");
+fn load(extension: &str) -> TrampolineRuntime {
+    let variable = format!("DBDCX_{}_WASM", extension.to_uppercase());
+    let path = std::env::var_os(&variable).unwrap_or_else(|| panic!("{variable} is set by bazel test"));
     TrampolineRuntime::load(&std::fs::read(PathBuf::from(path)).unwrap()).unwrap()
 }
 
@@ -263,7 +264,7 @@ fn run_table(component: &TrampolineRuntime, metadata: &[u8], threads: usize, loc
 #[test]
 fn threads_run_locals_in_parallel() {
     // Each morsel waits until the other arrived: they finish only if two threads are in the extension at once
-    let component = load();
+    let component = load("scheduler");
     let call = metadata("rendezvous", &[("parties", 2)]).unwrap();
     let run = run_table(&component, &call, 2, 2);
     assert_eq!(run.outputs, [b"met", b"met"]);
@@ -272,7 +273,7 @@ fn threads_run_locals_in_parallel() {
 
 #[test]
 fn a_waiting_local_continues_on_another_thread() {
-    let component = load();
+    let component = load("scheduler");
     let call = metadata("fetch_pages", &[("pages", 200)]).unwrap();
     let run = run_table(&component, &call, 3, 8);
     let mut outputs: Vec<_> = run
@@ -290,7 +291,7 @@ fn a_waiting_local_continues_on_another_thread() {
 
 #[test]
 fn a_local_waits_for_an_external_source() {
-    let component = load();
+    let component = load("external_sources");
     let files = [ExternalSourceFile::new("a", "0123456789")];
     let call = table_metadata("read_external_range", &["random", "2", "3"], &[], &[]).unwrap();
     let call = with_external_sources(&call, 0, 1, Some(&files)).unwrap();
@@ -303,7 +304,7 @@ fn a_local_waits_for_an_external_source() {
 
 #[test]
 fn a_planner_describes_a_call() {
-    let component = load();
+    let component = load("inputs");
     let mut owner = instances(&component, 1).remove(0);
     let call = metadata("describe_inputs", &[]).unwrap();
     let (mut trampoline, document) = (component.trampoline().unwrap(), put(&mut owner, &call));
@@ -340,7 +341,7 @@ fn a_planner_describes_a_call() {
 
 #[test]
 fn a_scalar_function_evaluates_batches_in_the_heap() {
-    let component = load();
+    let component = load("simple");
     let mut owner = instances(&component, 1).remove(0);
     let call = with_inputs(&metadata("double", &[("drop_rows", 0)]).unwrap(), Kind::Scalar, 1).unwrap();
     let (mut trampoline, document) = (component.trampoline().unwrap(), put(&mut owner, &call));
@@ -374,7 +375,7 @@ fn a_scalar_function_evaluates_batches_in_the_heap() {
 
 #[test]
 fn a_table_input_is_consumed_before_work_begins() {
-    let component = load();
+    let component = load("inputs");
     let mut owner = instances(&component, 1).remove(0);
     let call = metadata("sum_rows", &[("serial", 0), ("emit_early", 0)]).unwrap();
     let (mut trampoline, executor) = executor(&component, &mut owner, &with_inputs(&call, Kind::Table, 1).unwrap());
@@ -415,8 +416,8 @@ fn a_table_input_is_consumed_before_work_begins() {
 }
 
 #[test]
-fn dropping_a_local_cancels_it_and_tears_it_down() {
-    let component = load();
+fn dropping_a_local_cancels_it() {
+    let component = load("scheduler");
     let mut owner = instances(&component, 1).remove(0);
 
     let call = metadata("fetch_pages", &[("pages", 1)]).unwrap();
@@ -431,8 +432,13 @@ fn dropping_a_local_cancels_it_and_tears_it_down() {
     assert_eq!(component.runtime().http().lock().unwrap().live(), 1);
     drop_resource(&mut own, &mut owner, local);
     assert_eq!(component.runtime().http().lock().unwrap().live(), 0);
+}
 
-    // The state of a local is gone with it, and nothing was dropped when the locals changed their trampoline
+/// The state of a local is gone with it, and nothing was dropped when the locals changed their trampoline.
+#[test]
+fn dropping_a_local_tears_it_down() {
+    let component = load("lifecycle");
+    let mut owner = instances(&component, 1).remove(0);
     let (mut trampoline, count) = executor(&component, &mut owner, &metadata("live_states", &[]).unwrap());
     let step = begin_work(&mut trampoline, &mut owner, count, 2);
     let (mut first, dropped) = work_local(&component, &mut trampoline, &mut owner, step, 0);
@@ -459,7 +465,7 @@ fn dropping_a_local_cancels_it_and_tears_it_down() {
 
 #[test]
 fn wasmtime_checks_the_resources() {
-    let component = load();
+    let component = load("lifecycle");
     let mut owner = instances(&component, 1).remove(0);
     let call = metadata("chain", &[("steps", 1)]).unwrap();
 

@@ -4,10 +4,11 @@ mod common;
 
 use dbdcx_test_core::functions::{Input, int64_output, string_output};
 use dbdcx_test_native::RuntimeOptions;
-use dbdcx_test_native::functions::metadata;
+use dbdcx_test_native::functions::table_function::executor;
+use dbdcx_test_native::functions::{metadata, scalar_function};
 use dbdcx_test_native::pool::Pool;
 
-use common::{GatedPages, run, suspend_runtime, try_run_scalar};
+use common::{GatedPages, load, run, try_run_scalar};
 
 /// The column names and the values of the outputs, ordered by value.
 fn outputs(outputs: &[Vec<u8>]) -> Vec<(String, Vec<Option<i64>>)> {
@@ -26,7 +27,7 @@ fn double(drop_rows: i64) -> Vec<u8> {
 
 #[test]
 fn a_scalar_function_returns_one_value_per_row() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let inputs = [vec![vec![1, 2, 3], vec![], vec![4]]];
     let run = try_run_scalar(&pool, &GatedPages::new(0), &double(0), 4, &inputs).unwrap();
@@ -41,7 +42,7 @@ fn a_scalar_function_returns_one_value_per_row() {
 
 #[test]
 fn a_scalar_function_must_not_drop_rows() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let inputs = [vec![vec![1, 2, 3]]];
     let error = try_run_scalar(&pool, &GatedPages::new(0), &double(1), 1, &inputs).unwrap_err();
@@ -50,7 +51,7 @@ fn a_scalar_function_must_not_drop_rows() {
 
 #[test]
 fn a_scalar_function_waits_on_http_in_parallel() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("page_length", &[]);
     // "page 9" has 6 characters, "page 10" has 7. Both locals wait for a response at once: the gate needs two requests
@@ -74,7 +75,7 @@ fn a_scalar_function_waits_on_http_in_parallel() {
 
 #[test]
 fn a_scalar_function_keeps_local_state_between_batches() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("batch_number", &[("first", 5)]);
     // The function is serial: one local evaluates every batch, on whichever instance is idle
@@ -95,7 +96,7 @@ fn a_scalar_function_keeps_local_state_between_batches() {
 
 #[test]
 fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("number_json", &[]);
     let inputs = [vec![vec![1, 2], vec![3]]];
@@ -114,7 +115,7 @@ fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
 
 #[test]
 fn a_source_emits_every_row_once() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("integers", &[("count", 10)]);
     let run = run(&pool, &GatedPages::new(0), &call, 3);
@@ -125,4 +126,24 @@ fn a_source_emits_every_row_once() {
     assert_eq!(values, (0..10).map(Some).collect::<Vec<_>>());
     assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 10);
     pool.release().unwrap();
+}
+
+#[test]
+fn a_function_is_only_in_the_interface_of_its_kind() {
+    let runtime = load("simple", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let (table, scalar) = (
+        metadata("integers", &[("count", 1)]),
+        metadata("double", &[("drop_rows", 0)]),
+    );
+    let error = owner
+        .with_metadata(scalar_function::executor::PREPARE, &table)
+        .unwrap_err();
+    assert!(error.to_string().contains("no scalar function named"), "{error:?}");
+    let error = owner.with_metadata(executor::PREPARE, &scalar).unwrap_err();
+    assert!(error.to_string().contains("no table function named"), "{error:?}");
+    owner.with_metadata(executor::PREPARE, &table).unwrap();
+    owner
+        .with_metadata(scalar_function::executor::PREPARE, &scalar)
+        .unwrap();
 }

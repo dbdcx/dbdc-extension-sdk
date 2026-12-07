@@ -9,13 +9,13 @@ use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::functions::table_function::{executor, work_step_local};
 use dbdcx_test_native::pool::Pool;
 
-use common::{GatedPages, YieldSetter, run, suspend_runtime};
+use common::{GatedPages, YieldSetter, load, run};
 
 #[test]
 fn every_instance_runs_and_waiting_morsels_hold_none() {
     const PAGES: usize = 24;
     const LOCALS: usize = 8;
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let pages = GatedPages::new(LOCALS);
     let run = run(
@@ -61,7 +61,7 @@ fn every_instance_runs_and_waiting_morsels_hold_none() {
 #[test]
 fn morsels_on_different_instances_run_at_the_same_time() {
     // Each morsel waits until the other arrived: they finish only if two instances run them in parallel
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let run = run(
         &pool,
@@ -75,7 +75,7 @@ fn morsels_on_different_instances_run_at_the_same_time() {
 
 #[test]
 fn a_call_resumes_on_another_instance() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let pages = GatedPages::new(0);
@@ -121,7 +121,7 @@ fn a_call_resumes_on_another_instance() {
 
 #[test]
 fn the_yield_flag_hands_the_instance_back() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let setter = YieldSetter::start(runtime.heap(), pool.yield_flags());
     let run = run(&pool, &GatedPages::new(0), &metadata("wait_for_yield_request", &[]), 1);

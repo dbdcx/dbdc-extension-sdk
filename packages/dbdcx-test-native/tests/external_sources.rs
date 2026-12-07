@@ -9,7 +9,7 @@ use dbdcx_test_native::functions::table_function::work_step_local;
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Runtime, RuntimeOptions, Status, Wait};
 
-use common::{GatedPages, suspend_runtime, try_run};
+use common::{GatedPages, load, try_run};
 
 const BINDING: u32 = 7;
 
@@ -39,7 +39,7 @@ fn rows(run: &Run) -> Vec<String> {
 
 #[test]
 fn sources_are_read_as_streams_and_in_ranges() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("external_sources", RuntimeOptions::default());
     // Longer than a piece of a stream, and than many reads
     let long: String = (0..50_000).map(|number| format!("{number},")).collect();
     let sources = [
@@ -65,14 +65,14 @@ fn sources_are_read_as_streams_and_in_ranges() {
 
 #[test]
 fn planning_reads_a_source_without_random_access() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("external_sources", RuntimeOptions::default());
     let sources = [ExternalSourceFile::sequential("a.csv", "name\nx")];
     let metadata = call(&runtime, "read_external_sources", Some(&sources), &[]);
     assert_eq!(run(&runtime, &metadata, 1).unwrap().description.columns, ["name"]);
 }
 
 fn read_range(source: ExternalSourceFile, access: &str, offset: u64, length: u32) -> Result<String, String> {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("external_sources", RuntimeOptions::default());
     let arguments = [access, &offset.to_string(), &length.to_string()];
     let metadata = call(&runtime, "read_external_range", Some(&[source]), &arguments);
     let run = run(&runtime, &metadata, 1).map_err(|error| error.0)?;
@@ -116,7 +116,7 @@ fn errors_name_the_source() {
 
 #[test]
 fn a_planned_call_reads_the_sources_of_its_execution() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("external_sources", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let (pages, options) = (GatedPages::new(0), Options::default());
     let planned = [ExternalSourceFile::new("a", "header\n1")];
@@ -137,14 +137,14 @@ fn a_planned_call_reads_the_sources_of_its_execution() {
 
 #[test]
 fn arguments_are_checked() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("external_sources", RuntimeOptions::default());
     let unknown = call(&runtime, "read_external_sources", None, &[]);
     let error = run(&runtime, &unknown, 1).unwrap_err();
     assert!(
         error.0.contains("argument 1 has sources that are not known yet"),
         "{error}"
     );
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("external_sources", RuntimeOptions::default());
     let string = table_metadata("read_external_sources", &["s3://bucket/a"], &[], &[]).unwrap();
     let error = run(&runtime, &string, 1).unwrap_err();
     assert!(error.0.contains("argument 1 is not an external source"), "{error}");
@@ -160,7 +160,7 @@ fn every_operation_waits_and_is_canceled_with_its_local() {
         ("stream", vec![1, 2, 1]),
     ] {
         for canceled in 0..expected.len() {
-            let runtime = suspend_runtime(RuntimeOptions::default());
+            let runtime = load("external_sources", RuntimeOptions::default());
             let sources = [ExternalSourceFile::new("a", "0123456789")];
             let metadata = call(&runtime, "read_external_range", Some(&sources), &[access, "2", "4"]);
             let table = runtime.external_sources();

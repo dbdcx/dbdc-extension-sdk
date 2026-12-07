@@ -11,8 +11,7 @@ use dbdcx::functions::{
     LocalStepSetup, Metadata, Morsel, StepOptions, WorkStep, read_batch,
 };
 use dbdcx::runtime::http::Request;
-
-use crate::{no_columns, setting};
+use dbdcx_test_extension_common::{no_columns, setting};
 
 /// The values of an input batch.
 fn values(input: &[u8]) -> Result<Vec<i64>, Error> {
@@ -323,4 +322,31 @@ impl InputStep for FetchValues {
         cx.progress(row as u64);
         Ok(())
     }
+}
+
+/// Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.
+pub struct DescribeInputs;
+
+impl Function for DescribeInputs {
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        Ok(Description {
+            inputs: vec![
+                InputDescriptor::breaking().serial(),
+                InputDescriptor::pipelined().serial(),
+                InputDescriptor::pipelined(),
+            ],
+            ..no_columns()?
+        })
+    }
+
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self)
+    }
+}
+
+dbdcx::export! {
+    table "sum_rows" => SumRows,
+    table "enrich_rows" => EnrichRows,
+    table "fetch_rows" => FetchRows,
+    table "describe_inputs" => DescribeInputs,
 }

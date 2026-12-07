@@ -40,13 +40,25 @@ genrule(
     ]),
 )
 
-# The extension under test: the same module output that the native test host runs
-genrule(
-    name = "extension",
-    srcs = ["//packages/dbdcx-test-extensions/suspend"],
-    outs = ["public/suspend.wasm"],
-    cmd = "cp $< $@",
-)
+# The extensions under test: the same modules that the native test host runs
+EXTENSIONS = [
+    "external_sources",
+    "inputs",
+    "lifecycle",
+    "scheduler",
+    "secrets",
+    "simple",
+]
+
+[
+    genrule(
+        name = extension + "_extension",
+        srcs = ["//packages/dbdcx-test-extensions/" + extension],
+        outs = ["public/extensions/%s.wasm" % extension],
+        cmd = "cp $< $@",
+    )
+    for extension in EXTENSIONS
+]
 
 typescript_bin.tsc_test(
     name = "typecheck",
@@ -69,13 +81,12 @@ typescript_bin.tsc_test(
 vite_bin.vite(
     name = "site",
     srcs = [
-        ":extension",
         ":pages",
         ":srcs",
         ":wasm",
         "//:node_modules/mocha",
         "//:node_modules/vite",
-    ],
+    ] + [":%s_extension" % extension for extension in EXTENSIONS],
     args = [
         "build",
         "--config",

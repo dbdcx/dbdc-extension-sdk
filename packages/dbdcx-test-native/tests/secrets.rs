@@ -6,13 +6,13 @@ use dbdcx_test_core::functions::{string_output, table_metadata};
 use dbdcx_test_native::RuntimeOptions;
 use dbdcx_test_native::pool::Pool;
 
-use common::{GatedPages, suspend_runtime, try_run};
+use common::{GatedPages, load, try_run};
 
 const URL: &str = "https://example.com/login";
 
 /// The output of read_secret, for a secret with the fields `user` and `token`.
 fn read(arguments: &[&str], secrets: &[(&str, u32)], token: &str) -> Result<String, String> {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("secrets", RuntimeOptions::default());
     let table = runtime.secrets().clone();
     let fields = [("user", "jane"), ("token", token)];
     table.lock().unwrap().bind(3, "https://example.com/", &fields);

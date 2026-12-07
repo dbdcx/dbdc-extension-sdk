@@ -1,0 +1,13 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Morsels that wait on HTTP, for each other and for a yield request
+dbdcx_rust(
+    name = "scheduler",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_scheduler",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/dbdcx-test-extensions/common"],
+)
+
+rustfmt_test()

@@ -1,0 +1,16 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Reads external sources, in ranges and as streams
+dbdcx_rust(
+    name = "external_sources",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_external_sources",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@crates//:arrow-array",
+        "@crates//:arrow-schema",
+    ],
+)
+
+rustfmt_test()

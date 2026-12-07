@@ -1,5 +1,5 @@
 // The browser test host: the host module drives the extension's instances, each in a Web Worker of its own, on one
-// shared memory. The extension is the same module output that the native test host runs.
+// shared memory. The extensions are the same modules that the native test host runs.
 //
 // No test depends on timing: responses are held until enough requests are in flight, morsels wait for each other or
 // for a yield request, and a broken host makes a test fail or time out instead of passing by luck.
@@ -9,7 +9,8 @@ import { assert, assertEqual } from '../src/assert';
 import type { TableArgument } from '../src/protocol';
 
 const base = new URL('./', location.href).href;
-const extension = new URL('./suspend.wasm', location.href).href;
+/// The URL of a test extension (packages/dbdcx-test-extensions).
+const extension = (name: string) => new URL(`./extensions/${name}.wasm`, location.href).href;
 let host: TestHost;
 
 before(() => {
@@ -31,7 +32,7 @@ describe('the host module', () => {
         const pages = 24;
         const locals = 8;
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('scheduler'),
             base,
             instances: 3,
             name: 'fetch_pages',
@@ -53,7 +54,7 @@ describe('the host module', () => {
     it('runs morsels at the same time in different instance workers', async () => {
         // Each morsel waits until the other arrived: they finish only if two workers run them in parallel
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('scheduler'),
             base,
             instances: 2,
             name: 'rendezvous',
@@ -64,7 +65,7 @@ describe('the host module', () => {
     });
 
     it('resumes a call on another instance worker', async () => {
-        const result = await host.run('resumeOnAnotherInstance', { extension, base, instances: 2 });
+        const result = await host.run('resumeOnAnotherInstance', { extension: extension('scheduler'), base, instances: 2 });
         assertEqual(result, { output: 'page 0' }, 'instance 1 read the response that instance 0 asked for');
     });
 
@@ -72,7 +73,7 @@ describe('the host module', () => {
         // The host sets the flag of an instance whenever it hands it a call; the morsel spins until it sees the
         // flag
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('scheduler'),
             base,
             instances: 2,
             name: 'wait_for_yield_request',
@@ -86,7 +87,7 @@ describe('the host module', () => {
     });
 
     it('passes the errors of the extension on', async () => {
-        const call = { extension, base, instances: 1, name: 'no_such_function', settings: {}, locals: 1 };
+        const call = { extension: extension('scheduler'), base, instances: 1, name: 'no_such_function', settings: {}, locals: 1 };
         const error = await host.run('runCallSite', call).then(
             () => null,
             (reason: Error) => reason.message,
@@ -97,7 +98,7 @@ describe('the host module', () => {
     it('runs a call with strings and secrets and returns rows', async () => {
         const call = (url: string) =>
             host.run<{ columns: string[]; rows: (string | null)[][] }>('runTableCall', {
-                extension,
+                extension: extension('secrets'),
                 base,
                 instances: 2,
                 name: 'read_secret',
@@ -115,7 +116,7 @@ describe('the host module', () => {
     it('reads external sources in ranges and as streams', async () => {
         const call = (name: string, args: TableArgument[]) =>
             host.run<RunSummary & { rows: (string | null)[][] }>('runTableCall', {
-                extension,
+                extension: extension('external_sources'),
                 base,
                 instances: 2,
                 name,
@@ -147,7 +148,7 @@ describe('the host module', () => {
 
     it('runs a chain of steps in which each step names the next one', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('lifecycle'),
             base,
             instances: 2,
             name: 'chain',
@@ -159,7 +160,7 @@ describe('the host module', () => {
 
     it('infers the schema of a call over HTTP and hands plan data to the execution', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('lifecycle'),
             base,
             instances: 2,
             name: 'infer_schema',
@@ -174,7 +175,7 @@ describe('the host module', () => {
 
     it('waits on HTTP while preparing, beginning work and finishing', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('lifecycle'),
             base,
             instances: 2,
             name: 'fetch_in_lifecycle',
@@ -188,7 +189,7 @@ describe('the host module', () => {
 
     it('evaluates a scalar function for every batch of its argument', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('simple'),
             base,
             instances: 2,
             name: 'double',
@@ -203,7 +204,7 @@ describe('the host module', () => {
 
     it('keeps the local state of a scalar function between batches', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('simple'),
             base,
             instances: 2,
             name: 'batch_number',
@@ -217,7 +218,7 @@ describe('the host module', () => {
 
     it('runs a source function with Arrow output', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('simple'),
             base,
             instances: 2,
             name: 'integers',
@@ -230,7 +231,7 @@ describe('the host module', () => {
 
     it('consumes a breaking input before work begins', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('inputs'),
             base,
             instances: 2,
             name: 'sum_rows',
@@ -245,7 +246,7 @@ describe('the host module', () => {
         const probe = [[1, 2, 3], [4, 5], [6, 7, 8]];
         const build = [[2, 4], [6, 9]];
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('inputs'),
             base,
             instances: 2,
             name: 'enrich_rows',
@@ -259,7 +260,7 @@ describe('the host module', () => {
     it('waits on HTTP while it consumes an input', async () => {
         const locals = 4;
         const run = await host.run<RunSummary>('runCallSite', {
-            extension,
+            extension: extension('inputs'),
             base,
             instances: 3,
             name: 'fetch_rows',
@@ -277,7 +278,7 @@ describe('the host module', () => {
     it('creates one local for a serial step', async () => {
         const locals = async (serial: number) => {
             const run = await host.run<RunSummary>('runCallSite', {
-                extension,
+                extension: extension('lifecycle'),
                 base,
                 instances: 2,
                 name: 'count_locals',
@@ -292,7 +293,7 @@ describe('the host module', () => {
     });
 
     it('cancels a morsel that waits on HTTP from another instance', async () => {
-        const result = await host.run('cancelHttpWait', { extension, base, instances: 2 });
+        const result = await host.run('cancelHttpWait', { extension: extension('scheduler'), base, instances: 2 });
         assertEqual(result, { liveRequests: 0, droppedRequests: 1, liveResources: 0 }, 'canceling dropped the request');
     });
 });

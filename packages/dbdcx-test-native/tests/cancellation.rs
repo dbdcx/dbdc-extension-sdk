@@ -9,7 +9,7 @@ use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::functions::table_function::{Executor, WorkStep, executor, planner, work_step, work_step_local};
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status, Wait};
 
-use common::{YieldSetter, suspend_runtime};
+use common::{YieldSetter, load};
 
 fn live_requests(runtime: &Runtime) -> usize {
     runtime.http().lock().unwrap().live()
@@ -26,7 +26,7 @@ fn answer(runtime: &Runtime, request: u32, body: &[u8]) {
 
 #[test]
 fn a_morsel_is_canceled_wherever_it_waits() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
     let work = work_step_local::WORK;
 
@@ -113,7 +113,7 @@ fn begin(runtime: &Runtime, owner: &mut Instance, metadata: &[Value]) -> (Resour
 
 #[test]
 fn calls_around_the_morsels_are_canceled_with_their_resource() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("lifecycle", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
 
     let infer = metadata("infer_schema", &[]);
@@ -148,7 +148,7 @@ fn calls_around_the_morsels_are_canceled_with_their_resource() {
 
 #[test]
 fn dropping_a_local_tears_down_its_state() {
-    let runtime = suspend_runtime(RuntimeOptions::default());
+    let runtime = load("lifecycle", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
     let call = metadata("live_states", &[]);
     let (work, finish) = (work_step_local::WORK, work_step_local::FINISH);

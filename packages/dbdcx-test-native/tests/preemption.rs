@@ -16,7 +16,7 @@ use dbdcx_test_native::functions::table_function::{WorkStepLocal, work_step_loca
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status};
 use wasmtime::UpdateDeadline;
 
-use common::{YieldSetter, suspend_runtime};
+use common::{YieldSetter, load};
 
 const EPOCHS: RuntimeOptions = RuntimeOptions {
     epoch_interruption: true,
@@ -58,7 +58,7 @@ fn local(instance: &mut Instance, name: &str) -> Resource<WorkStepLocal> {
 
 #[test]
 fn without_preemption_a_spinning_call_keeps_the_thread() {
-    let runtime = suspend_runtime(EPOCHS);
+    let runtime = load("preemption", EPOCHS);
     let mut owner = runtime.owner().unwrap();
     let local = local(&mut owner, "spin_until_flag");
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -84,7 +84,7 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
 
 #[test]
 fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
-    let runtime = suspend_runtime(EPOCHS);
+    let runtime = load("preemption", EPOCHS);
     let _ticker = Ticker::start(&runtime);
     let mut owner = runtime.owner().unwrap();
     let local = local(&mut owner, "spin_until_flag");
@@ -112,7 +112,7 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
 
 #[test]
 fn a_deadline_traps_the_call() {
-    let runtime = suspend_runtime(EPOCHS);
+    let runtime = load("preemption", EPOCHS);
     let _ticker = Ticker::start(&runtime);
     let mut owner = runtime.owner().unwrap();
     // Nobody sets the flag: the call never ends by itself
@@ -138,7 +138,7 @@ fn a_deadline_traps_the_call() {
 
 #[test]
 fn a_parked_lock_holder_is_resumed_while_another_instance_waits() {
-    let runtime = suspend_runtime(EPOCHS);
+    let runtime = load("preemption", EPOCHS);
     let _ticker = Ticker::start(&runtime);
     let mut owner = runtime.owner().unwrap();
     let thread = runtime.reserve(&mut owner, 256 * 1024).unwrap();

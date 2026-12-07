@@ -1,6 +1,45 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
+# The extensions (packages/dbdcx-test-extensions) that each test loads, from the paths in DBDCX_<EXTENSION>_WASM
+EXTENSIONS = {
+    "cancellation": [
+        "lifecycle",
+        "scheduler",
+    ],
+    "external_sources": ["external_sources"],
+    "inputs": ["inputs"],
+    "lifecycle": [
+        "lifecycle",
+        "scheduler",
+    ],
+    "preemption": ["preemption"],
+    "scheduler": ["scheduler"],
+    "secrets": ["secrets"],
+    "simple": ["simple"],
+    "threads": ["probe"],
+    "trampoline": [
+        "external_sources",
+        "inputs",
+        "lifecycle",
+        "scheduler",
+        "simple",
+    ],
+}
+
+EXTENSION_DATA = {
+    test: ["//packages/dbdcx-test-extensions/" + extension for extension in extensions]
+    for test, extensions in EXTENSIONS.items()
+}
+
+EXTENSION_ENV = {
+    test: {
+        "DBDCX_%s_WASM" % extension.upper(): "$(rootpath //packages/dbdcx-test-extensions/%s)" % extension
+        for extension in extensions
+    }
+    for test, extensions in EXTENSIONS.items()
+}
+
 INTERFACES = [
     "//spec:runtime/runtime.wit",
     "//spec:functions/functions.wit",
@@ -66,8 +105,8 @@ rust_test(
 rust_test(
     name = "threads_test",
     srcs = ["tests/threads.rs"],
-    data = ["//packages/dbdcx-test-extensions/probe"],
-    env = {"DBDCX_PROBE_WASM": "$(rootpath //packages/dbdcx-test-extensions/probe)"},
+    data = EXTENSION_DATA["threads"],
+    env = EXTENSION_ENV["threads"],
     deps = [
         ":dbdcx_test_native",
         "//packages/dbdcx-test-core:dbdcx_test_core",
@@ -77,8 +116,8 @@ rust_test(
 rust_test(
     name = "trampoline_test",
     srcs = ["tests/trampoline.rs"],
-    data = ["//packages/dbdcx-test-extensions/suspend"],
-    env = {"DBDCX_SUSPEND_WASM": "$(rootpath //packages/dbdcx-test-extensions/suspend)"},
+    data = EXTENSION_DATA["trampoline"],
+    env = EXTENSION_ENV["trampoline"],
     deps = [
         ":dbdcx_test_native",
         "//packages/dbdcx-test-core:dbdcx_test_core",
@@ -94,8 +133,8 @@ rust_test(
             "tests/%s.rs" % test,
         ],
         crate_root = "tests/%s.rs" % test,
-        data = ["//packages/dbdcx-test-extensions/suspend"],
-        env = {"DBDCX_SUSPEND_WASM": "$(rootpath //packages/dbdcx-test-extensions/suspend)"},
+        data = EXTENSION_DATA[test],
+        env = EXTENSION_ENV[test],
         deps = [
             ":dbdcx_test_native",
             "//packages/dbdcx-test-core:dbdcx_test_core",

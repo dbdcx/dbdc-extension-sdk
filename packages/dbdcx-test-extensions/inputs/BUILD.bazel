@@ -1,0 +1,16 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Table functions that consume table inputs
+dbdcx_rust(
+    name = "inputs",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_inputs",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/dbdcx-test-extensions/common",
+        "@crates//:arrow-array",
+    ],
+)
+
+rustfmt_test()

@@ -174,3 +174,8 @@ impl WorkStep for ReadExternalRange {
         Ok(Morsel::More)
     }
 }
+
+dbdcx::export! {
+    table "read_external_sources" => ReadExternalSources,
+    table "read_external_range" => ReadExternalRange,
+}

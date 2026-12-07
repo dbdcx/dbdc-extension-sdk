@@ -1,0 +1,16 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Shared by the test extensions, which link it for wasm32-wasip1-threads
+rust_library(
+    name = "common",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_test_extension_common",
+    visibility = ["//packages/dbdcx-test-extensions:__subpackages__"],
+    deps = [
+        "//packages/dbdcx-rust:dbdcx",
+        "@crates//:arrow-schema",
+    ],
+)
+
+rustfmt_test()
