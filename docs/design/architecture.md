@@ -184,6 +184,7 @@ more. `Integers` is its own first step, and what it needs later is added to it:
 | --- | --- |
 | State of a local, e.g. a scratch buffer or an open reader | `LocalState` and `prepare_local_state` |
 | How the host runs the step | `prepare` |
+| At most n morsels at once | `prepare_local_state` keeps whether `setup.index < n`; `work` of the other locals returns `Morsel::Done` |
 | Flush a local, or merge it into the step | `finish_local_state` |
 | Another step | `finish` returns it |
 | A table input | `input_step` and an `InputStep` |
