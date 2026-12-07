@@ -38,7 +38,11 @@ interface scalar-function {
     resource planner {
         /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the planner is dropped.
         constructor(metadata: buffer);
+
+        /// Returns the output schema, how the inputs are consumed, the metrics and the plan data. May wait, e.g. to
+        /// infer the schema from a remote file.
         describe: func() -> described;
+        /// Continues `describe` after it waited.
         describe-resume: func() -> described;
     }
 
@@ -46,30 +50,52 @@ interface scalar-function {
     resource executor {
         /// A `Metadata` FlatBuffer, which the host keeps until `prepare` is done or the executor is dropped.
         constructor(metadata: buffer);
+
+        /// Creates what every step needs, e.g. loads a model. Called once, before anything else.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
 
+        /// Creates the step, for which the host plans this many locals; 0 if it does not know. Called after `prepare`.
         create-step: func(locals: u32) -> step;
     }
 
     /// The only step: evaluates the function.
     resource step {
+        /// Runs once, before the first local is created.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
+
+        /// Creates the local with this index, from 0. Called after `prepare` of the step.
         create-local: func(index: u32) -> step-local;
+
+        /// Runs once, when every local is finished and dropped. Not called after an error or a cancellation.
         finish: func() -> completion;
+        /// Continues `finish` after it waited.
         finish-resume: func() -> completion;
     }
 
     /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
     resource step-local {
+        /// Creates the state of the local. Called once, before its first morsel.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
-        /// The buffer that the host writes the next batch into.
+
+        /// Returns the buffer that the host writes the next batch into. It is empty if the local is not prepared or a
+        /// call of it waits.
         reserve: func(length: u32) -> buffer;
+
+        /// Evaluates the function for a batch in the buffer of `reserve`: one value per row.
         evaluate: func(batch: buffer) -> evaluated;
+        /// Continues `evaluate` after it waited.
         evaluate-resume: func() -> evaluated;
+
+        /// Ends the local when there are no more batches, e.g. to report what it counted. Not called after an error or
+        /// a cancellation.
         finish: func() -> reported;
+        /// Continues `finish` after it waited.
         finish-resume: func() -> reported;
     }
 
@@ -93,7 +119,11 @@ interface table-function {
     resource planner {
         /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the planner is dropped.
         constructor(metadata: buffer);
+
+        /// Returns the output schema, how the inputs are consumed, the metrics and the plan data. May wait, e.g. to
+        /// infer the schema from a remote file.
         describe: func() -> described;
+        /// Continues `describe` after it waited.
         describe-resume: func() -> described;
     }
 
@@ -101,54 +131,96 @@ interface table-function {
     resource executor {
         /// A `Metadata` FlatBuffer, which the host keeps until `prepare` is done or the executor is dropped.
         constructor(metadata: buffer);
+
+        /// Creates what every step needs, e.g. loads a model. Called once, before anything else.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
 
-        /// The step of a table input.
+        /// Creates the step of a table input, for which the host plans this many locals; 0 if it does not know. Called
+        /// after `prepare`, and for a pipelined input when every breaking input is finished.
         create-input-step: func(input: u32, locals: u32, estimated-rows: option<u64>) -> input-step;
-        /// After every input is consumed: the first work step, or none.
+
+        /// Returns the first work step, or none. Called once, when every input is finished.
         begin-work: func() -> next-step;
+        /// Continues `begin-work` after it waited.
         begin-work-resume: func() -> next-step;
     }
 
     /// Consumes a table input.
     resource input-step {
+        /// Runs once, before the first local is created.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
+
+        /// Creates the local with this index, from 0. Called after `prepare` of the step.
         create-local: func(index: u32) -> input-step-local;
-        /// A work step that must run before the next input, or none.
+
+        /// Runs once, when every local is finished and dropped, e.g. to merge their results. Returns a work step that
+        /// must run before the next input, or none. Not called after an error or a cancellation.
         finish: func() -> next-step;
+        /// Continues `finish` after it waited.
         finish-resume: func() -> next-step;
     }
 
     /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
     resource input-step-local {
+        /// Creates the state of the local. Called once, before its first morsel.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
+
+        /// Returns the buffer that the host writes the next batch into. It is empty if the local is not prepared or a
+        /// call of it waits.
         reserve: func(length: u32) -> buffer;
+
+        /// Consumes a batch in the buffer of `reserve`. Emits only if the input is pipelined.
         consume: func(batch: buffer) -> emitted;
+        /// Continues `consume` after it waited or the host took its output.
         consume-resume: func() -> emitted;
+
+        /// Ends the local when the input has no more batches: flushes it, or merges it into the step. Emits only if the
+        /// input is pipelined. Not called after an error or a cancellation.
         finish: func() -> emitted;
+        /// Continues `finish` after it waited or the host took its output.
         finish-resume: func() -> emitted;
     }
 
     /// Work that the extension asked for.
     resource work-step {
+        /// Runs once, before the first local is created. The host plans this many locals; 0 if it does not know.
         prepare: func(locals: u32) -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
+
+        /// Creates the local with this index, from 0. Called after `prepare` of the step.
         create-local: func(index: u32) -> work-step-local;
-        /// The work step that follows, or none.
+
+        /// Runs once, when every local is finished and dropped, e.g. to merge their results. Returns the work step that
+        /// follows, or none. Not called after an error or a cancellation.
         finish: func() -> next-step;
+        /// Continues `finish` after it waited.
         finish-resume: func() -> next-step;
     }
 
     /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
     resource work-step-local {
+        /// Creates the state of the local. Called once, before its first morsel.
         prepare: func() -> completion;
+        /// Continues `prepare` after it waited.
         prepare-resume: func() -> completion;
+
+        /// Claims one morsel and does it. The host calls it again until it returns `done`. Emits only if the step
+        /// `emits`.
         work: func() -> worked;
+        /// Continues `work` after it waited or the host took its output.
         work-resume: func() -> worked;
+
+        /// Ends the local after its last morsel: flushes it, or merges it into the step. Emits only if the step
+        /// `emits`. Not called after an error or a cancellation.
         finish: func() -> emitted;
+        /// Continues `finish` after it waited or the host took its output.
         finish-resume: func() -> emitted;
     }
 

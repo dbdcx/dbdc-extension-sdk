@@ -6,7 +6,7 @@ mod host;
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use wit_bindgen_core::wit_parser::Resolve;
 
 const WORLD: &str = "dbdcx:functions/extension";
@@ -21,6 +21,12 @@ fn main() -> Result<()> {
     for path in interfaces {
         let (package, _) = resolve.push_path(Path::new(path)).with_context(|| path.clone())?;
         packages.push(package);
+    }
+    for (_, interface) in &resolve.interfaces {
+        for (name, function) in &interface.functions {
+            let interface = interface.name.as_deref().unwrap_or_default();
+            ensure!(function.docs.contents.is_some(), "{interface}: {name} has no comment");
+        }
     }
     let world = resolve.select_world(&packages, Some(WORLD))?;
     let code = match side.as_str() {

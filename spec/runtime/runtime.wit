@@ -17,10 +17,15 @@ interface types {
 
 /// Exported by the extension.
 interface heap {
-    /// 0 if there is no memory.
+    /// Allocates memory for the host, e.g. for metadata, aligned to 16 bytes. Returns its address, or 0 if there is
+    /// none.
     alloc: func(size: u32) -> u32;
+
+    /// Frees memory of `alloc`. Other addresses are ignored.
     free: func(address: u32);
-    /// The address of the calling instance's yield flag: the host sets it when it wants its thread back.
+
+    /// Returns the address of the yield flag of the instance that is called: the host sets it when it wants its thread
+    /// back, and resets it before every call.
     yield-flag: func() -> u32;
 }
 
@@ -55,12 +60,16 @@ interface http {
     variant response-state { pending, ready(response), failed }
     variant body-state { pending, read(u32), end, failed }
 
+    /// Starts a request, which the host sends right away. Returns its id, which is not 0.
     start: func(request: request) -> result<u32, start-error>;
-    /// The response without its body.
+
+    /// Returns the status of the response and writes its headers into `headers`; 65,536 bytes are always enough.
     get-response: func(id: u32, headers: buffer) -> response-state;
-    /// The next bytes of the body.
+
+    /// Writes the next bytes of the body into `into` and returns their number, until `end`.
     read-body: func(id: u32, into: buffer) -> body-state;
-    /// Releases the request and cancels what is left of it.
+
+    /// Releases the request and cancels what is left of it. Called once for every request that was started.
     close: func(id: u32);
 }
 
@@ -77,6 +86,8 @@ interface secrets {
         not-readable,
         unknown-field,
     }
-    /// `url` selects the secret if the binding is not explicit.
+
+    /// Writes a field of a secret into `into`. The binding is from the metadata; `url` selects the secret if the
+    /// binding is not explicit.
     read: func(binding: u32, field: string, url: option<string>, into: buffer) -> value;
 }
