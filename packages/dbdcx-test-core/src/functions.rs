@@ -221,8 +221,7 @@ fn row<'a>(columns: impl Iterator<Item = (&'a str, ArrayRef)>) -> Result<Vec<u8>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Input {
     pub breaking: bool,
-    /// 0 = no limit
-    pub max_parallelism: u32,
+    pub serial: bool,
 }
 
 /// What the test hosts use of the `Description` that `describe-call` returns.
@@ -251,7 +250,7 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
             };
             Ok(Input {
                 breaking,
-                max_parallelism: input.max_parallelism(),
+                serial: input.serial(),
             })
         })
         .collect::<Result<_>>()?;
@@ -268,18 +267,17 @@ pub struct Step {
     pub id: u32,
     pub label: String,
     pub emits: bool,
-    pub max_parallelism: u32,
+    pub serial: bool,
     pub estimated_total: Option<u64>,
 }
 
-/// The locals of a step if the host wants `wanted`: at least one, at most `max_parallelism`, which is no limit if 0.
-pub fn locals(wanted: usize, max_parallelism: u32) -> u32 {
-    let limit = if max_parallelism == 0 {
-        u32::MAX
+/// The locals of a step if the host wants `wanted`: one if the step is serial, otherwise at least one.
+pub fn locals(wanted: usize, serial: bool) -> u32 {
+    if serial {
+        1
     } else {
-        max_parallelism
-    };
-    u32::try_from(wanted).unwrap_or(u32::MAX).clamp(1, limit)
+        u32::try_from(wanted).unwrap_or(u32::MAX).max(1)
+    }
 }
 
 pub fn parse_step(bytes: &[u8]) -> Result<Step> {
@@ -288,7 +286,7 @@ pub fn parse_step(bytes: &[u8]) -> Result<Step> {
         id: step.id(),
         label: step.label().unwrap_or_default().to_owned(),
         emits: step.emits(),
-        max_parallelism: step.max_parallelism(),
+        serial: step.serial(),
         estimated_total: step.estimated_total(),
     })
 }
@@ -312,7 +310,7 @@ pub fn work_step_setup(step: &Step, parallelism: u32) -> Vec<u8> {
             id: step.id,
             label: Some(label),
             emits: step.emits,
-            max_parallelism: step.max_parallelism,
+            serial: step.serial,
             unit: fb::ProgressUnit::None,
             estimated_total: step.estimated_total,
         },
@@ -373,10 +371,10 @@ pub async fn describe_call(host: Host<'_>, metadata: &[u8]) -> Result<Descriptio
     let mut description = parse_description(&payload)?;
     let kind = fb::root_as_metadata(metadata).map_err(Error::other)?.kind();
     if kind == fb::FunctionKind::Scalar && description.inputs.is_empty() {
-        // The input of a scalar function is pipelined, without a limit unless it describes one
+        // The input of a scalar function is pipelined, and parallel unless it describes it as serial
         description.inputs.push(Input {
             breaking: false,
-            max_parallelism: 0,
+            serial: false,
         });
     }
     Ok(description)

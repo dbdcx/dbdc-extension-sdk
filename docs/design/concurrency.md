@@ -98,7 +98,7 @@ Three numbers that are independent of each other:
 | --- | --- | --- |
 | Host threads | The threads that call into instances | The host's thread pool |
 | Instances | Executors with their own stack and TLS; each runs one step at a time | Steps that run at the same time |
-| Morsels in flight | Locals with a morsel that is running or suspended | `max_parallelism`; memory |
+| Morsels in flight | Locals with a morsel that is running or suspended | The locals the host creates, one for a serial step; memory |
 
 A step is a short synchronous call into an instance. Every suspension (`-1` output, `-2` HTTP, `-3` yield) returns
 from that call: the instance's stack is empty again, and the morsel's state is a stackless coroutine (a Rust future, a
@@ -175,7 +175,7 @@ must not give an extension that power runs it with the owner instance alone; the
 - `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: every prepare operation, `begin-work` and `finish-step`
   waits on HTTP and resumes on another instance.
 - `dbdcx-test-native/tests/inputs.rs` and the browser tests: breaking inputs and their tails finish before pipelined
-  ones, an input gets at most `max_parallelism` locals, and morsels wait on HTTP while they consume a batch.
+  ones, a serial input gets one local, and morsels wait on HTTP while they consume a batch.
 - `dbdcx-test-native/tests/cancellation.rs`: canceling a morsel at every kind of suspension, and every prepare
   operation, `begin-work` and `finish-step` while it waits; what a suspended operation uses cannot be destroyed.
 - `dbdcx-test-native/tests/preemption.rs`: parking a step that never yields, the deadline, and a parked lock holder

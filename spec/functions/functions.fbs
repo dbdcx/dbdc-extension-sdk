@@ -166,8 +166,8 @@ enum InputMode : ubyte {
 /// How the operator consumes a table input.
 table InputDescriptor {
     mode: InputMode;
-    /// Maximum locals of the input step, and so morsels in flight; 0 = no limit, 1 = serial.
-    max_parallelism: uint;
+    /// Whether one local consumes the whole input. Otherwise the input step is parallel: the host chooses its locals.
+    serial: bool;
 }
 
 /// The result of DescribeCall: what the host needs to plan one call of a function.
@@ -175,7 +175,7 @@ table Description {
     /// Schema-only Arrow IPC stream of the output.
     schema: [ubyte];
     /// One per table input, in input order. A scalar function may describe its input 0; without it, the input is
-    /// Pipelined without a limit.
+    /// Pipelined and parallel.
     inputs: [InputDescriptor];
     metrics: [MetricDescriptor];
     /// Bytes that only the extension interprets; the host passes them to PrepareQuery. They may be cached with the plan
@@ -196,8 +196,8 @@ table Step {
     id: uint;
     label: string;
     emits: bool;
-    /// Maximum locals of the step, and so morsels in flight; 0 = no limit, 1 = serial.
-    max_parallelism: uint;
+    /// Whether the step has one local. Otherwise it is parallel: the host chooses its locals.
+    serial: bool;
     unit: ProgressUnit;
     estimated_total: ulong = null;
 }

@@ -1,6 +1,6 @@
 //! Planning and the lifecycle of a call site (functions contract, Planning, Lifecycle): inferred schemas, chains of
-//! work steps that each step names, limits on their parallelism, operations around the morsels that
-//! wait on HTTP, and state at three levels that is destroyed children first.
+//! work steps that each step names, serial and parallel steps, operations around the morsels that wait on HTTP, and
+//! state at three levels that is destroyed children first.
 
 mod common;
 
@@ -97,15 +97,15 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
 }
 
 #[test]
-fn a_step_gets_at_most_max_parallelism_locals() {
+fn a_serial_step_gets_one_local() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 2).unwrap();
-    // (max_parallelism of the step, the locals it gets when the host wants 4)
-    for (max_parallelism, locals) in [(0, 4), (1, 1), (2, 2), (9, 4)] {
+    // (whether the step is serial, the locals it gets when the host wants 4)
+    for (serial, locals) in [(0, 4), (1, 1)] {
         let run = run(
             &pool,
             &GatedPages::new(0),
-            &metadata("count_locals", Kind::Table, &[("max_parallelism", max_parallelism)]),
+            &metadata("count_locals", Kind::Table, &[("serial", serial)]),
             4,
         );
         let mut outputs: Vec<String> = run
@@ -115,26 +115,23 @@ fn a_step_gets_at_most_max_parallelism_locals() {
             .collect();
         outputs.sort();
         let expected: Vec<String> = (0..locals).map(|index| format!("local {index} of {locals}")).collect();
-        assert_eq!(outputs, expected, "max_parallelism {max_parallelism}");
+        assert_eq!(outputs, expected, "serial {serial}");
     }
     pool.release().unwrap();
 }
 
 #[test]
-fn a_description_limits_the_parallelism_of_its_inputs() {
+fn a_description_says_which_inputs_are_serial() {
     let worker = suspend_worker(WorkerOptions::default());
     let mut owner = worker.owner().unwrap();
     let call = metadata("describe_inputs", Kind::Table, &[]);
     let Status::Done { payload, .. } = owner.step(OP_DESCRIBE_CALL, 0, &call).unwrap() else {
         panic!("expected a description");
     };
-    let input = |breaking, max_parallelism| Input {
-        breaking,
-        max_parallelism,
-    };
+    let input = |breaking, serial| Input { breaking, serial };
     assert_eq!(
         parse_description(&payload).unwrap().inputs,
-        [input(true, 1), input(false, 4), input(false, 0)]
+        [input(true, true), input(false, true), input(false, false)]
     );
 }
 

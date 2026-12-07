@@ -133,9 +133,9 @@ impl SourceFunction for Rendezvous {
 }
 
 /// One morsel per local, which emits `local <index> of <locals>` from the setups of the local and its step, so the
-/// outputs show how many locals the host created. Setting: `max_parallelism`, the limit of the step, 0 for none.
+/// outputs show how many locals the host created. Setting: `serial`, 1 for a serial step.
 pub struct CountLocals {
-    max_parallelism: u32,
+    serial: bool,
 }
 
 impl Function for CountLocals {
@@ -144,14 +144,14 @@ impl Function for CountLocals {
     }
 
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        let max_parallelism = u32::try_from(setting(metadata, "max_parallelism")?)
-            .map_err(|_| Error::new("max_parallelism is too large"))?;
-        Ok(Self { max_parallelism })
+        Ok(Self {
+            serial: setting(metadata, "serial")? == 1,
+        })
     }
 
     async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
         let count = Count {
-            max_parallelism: self.max_parallelism,
+            serial: self.serial,
             locals: 0,
         };
         Ok(Some(count.boxed()))
@@ -159,7 +159,7 @@ impl Function for CountLocals {
 }
 
 struct Count {
-    max_parallelism: u32,
+    serial: bool,
     /// The locals that the host plans
     locals: u32,
 }
@@ -174,7 +174,10 @@ impl WorkStep<CountLocals> for Count {
     type LocalState = CountedLocal;
 
     fn options(&self) -> StepOptions {
-        StepOptions::new("count").emits().max_parallelism(self.max_parallelism)
+        StepOptions {
+            serial: self.serial,
+            ..StepOptions::new("count").emits()
+        }
     }
 
     async fn prepare(&mut self, setup: &StepSetup, _: &HostContext) -> Result<(), Error> {
@@ -200,16 +203,15 @@ impl WorkStep<CountLocals> for Count {
     }
 }
 
-/// Only for planning: describes a serial breaking input, a pipelined input with at most 4 locals and one without a
-/// limit.
+/// Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.
 pub struct DescribeInputs;
 
 impl Function for DescribeInputs {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Ok(Description {
             inputs: vec![
-                InputDescriptor::breaking().max_parallelism(1),
-                InputDescriptor::pipelined().max_parallelism(4),
+                InputDescriptor::breaking().serial(),
+                InputDescriptor::pipelined().serial(),
                 InputDescriptor::pipelined(),
             ],
             ..no_columns()?

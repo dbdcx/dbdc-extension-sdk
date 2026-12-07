@@ -1,5 +1,5 @@
 //! Table inputs (functions contract, Lifecycle, Inputs, Parallelism): breaking and pipelined inputs, the tail of an
-//! input, the order of the plan, limits on the parallelism of an input, and morsels that suspend while they consume.
+//! input, the order of the plan, serial and parallel inputs, and morsels that suspend while they consume.
 
 mod common;
 
@@ -16,8 +16,8 @@ fn sorted(outputs: &[Vec<u8>]) -> Vec<String> {
     outputs
 }
 
-fn sum_rows(max_parallelism: i64, emit_early: i64) -> Vec<u8> {
-    let settings = [("max_parallelism", max_parallelism), ("emit_early", emit_early)];
+fn sum_rows(serial: i64, emit_early: i64) -> Vec<u8> {
+    let settings = [("serial", serial), ("emit_early", emit_early)];
     metadata("sum_rows", Kind::Table, &settings)
 }
 
@@ -26,14 +26,14 @@ fn a_breaking_input_is_consumed_before_work_begins() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 2).unwrap();
     let inputs = [vec![vec![1, 2], vec![3], vec![4, 5, 6], vec![7]]];
-    // (max_parallelism of the input, the locals it gets when the host wants 4)
-    for (max_parallelism, locals) in [(0, 4), (1, 1), (2, 2)] {
-        let call = sum_rows(max_parallelism, 0);
+    // (whether the input is serial, the locals it gets when the host wants 4)
+    for (serial, locals) in [(0, 4), (1, 1)] {
+        let call = sum_rows(serial, 0);
         let run = try_run(&pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
         assert_eq!(
             sorted(&run.outputs),
             [format!("sum 28, 7 rows, 4 batches, {locals} locals")],
-            "max_parallelism {max_parallelism}"
+            "serial {serial}"
         );
     }
     pool.release().unwrap();

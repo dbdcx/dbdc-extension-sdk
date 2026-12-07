@@ -27,12 +27,13 @@ pub enum Unit {
     Items,
 }
 
-/// What the host learns about a work step before it runs: `StepOptions::new("merge").emits().max_parallelism(1)`.
+/// What the host learns about a work step before it runs: `StepOptions::new("merge").emits().serial()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepOptions {
     pub label: String,
     pub emits: bool,
-    pub max_parallelism: u32,
+    /// Whether the step has one local; otherwise the host chooses how many.
+    pub serial: bool,
     pub unit: Unit,
     pub estimated_total: Option<u64>,
 }
@@ -42,7 +43,7 @@ impl StepOptions {
         Self {
             label: label.into(),
             emits: false,
-            max_parallelism: 0,
+            serial: false,
             unit: Unit::None,
             estimated_total: None,
         }
@@ -53,9 +54,9 @@ impl StepOptions {
         self
     }
 
-    /// Limits the locals of the step, and so its morsels in flight; 0 = no limit, 1 = serial.
-    pub fn max_parallelism(mut self, locals: u32) -> Self {
-        self.max_parallelism = locals;
+    /// Makes the step serial: one local does every morsel, one after the other.
+    pub fn serial(mut self) -> Self {
+        self.serial = true;
         self
     }
 
@@ -85,7 +86,7 @@ impl StepOptions {
                 id,
                 label: Some(label),
                 emits: self.emits,
-                max_parallelism: self.max_parallelism,
+                serial: self.serial,
                 unit,
                 estimated_total: self.estimated_total,
             },
@@ -174,34 +175,34 @@ pub enum InputMode {
     Pipelined,
 }
 
-/// How the operator consumes a table input: `InputDescriptor::breaking().max_parallelism(1)`.
+/// How the operator consumes a table input: `InputDescriptor::breaking().serial()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDescriptor {
     pub mode: InputMode,
-    /// The most locals of the input step, and so morsels in flight; 0 = no limit, 1 = serial.
-    pub max_parallelism: u32,
+    /// Whether the input step has one local; otherwise the host chooses how many.
+    pub serial: bool,
 }
 
 impl InputDescriptor {
-    /// A breaking input without a limit.
+    /// A breaking input, consumed in parallel.
     pub fn breaking() -> Self {
         Self {
             mode: InputMode::Breaking,
-            max_parallelism: 0,
+            serial: false,
         }
     }
 
-    /// A pipelined input without a limit.
+    /// A pipelined input, consumed in parallel.
     pub fn pipelined() -> Self {
         Self {
             mode: InputMode::Pipelined,
-            max_parallelism: 0,
+            serial: false,
         }
     }
 
-    /// Limits the locals of the input step. With 1, one local consumes the whole input, one batch after the other.
-    pub fn max_parallelism(mut self, locals: u32) -> Self {
-        self.max_parallelism = locals;
+    /// Makes the input step serial: one local consumes the whole input, one batch after the other.
+    pub fn serial(mut self) -> Self {
+        self.serial = true;
         self
     }
 }
@@ -239,8 +240,8 @@ impl Description {
                     InputMode::Breaking => fb::InputMode::Breaking,
                     InputMode::Pipelined => fb::InputMode::Pipelined,
                 };
-                let max_parallelism = input.max_parallelism;
-                fb::InputDescriptor::create(&mut builder, &fb::InputDescriptorArgs { mode, max_parallelism })
+                let serial = input.serial;
+                fb::InputDescriptor::create(&mut builder, &fb::InputDescriptorArgs { mode, serial })
             })
             .collect();
         let inputs = builder.create_vector(&inputs);

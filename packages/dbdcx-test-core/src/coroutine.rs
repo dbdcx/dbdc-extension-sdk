@@ -21,7 +21,7 @@ use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Res
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
-    /// Locals per step, within the step's `max_parallelism`: the morsels in flight.
+    /// Locals per parallel step, a serial one has one: the morsels in flight.
     pub locals: usize,
     /// The batches of every table input, each an Arrow IPC stream
     pub inputs: Vec<Vec<Vec<u8>>>,
@@ -191,7 +191,7 @@ async fn execute_steps(
     run: &mut Run,
 ) -> Result<()> {
     while let Some(step) = next {
-        let locals = functions::locals(options.locals, step.max_parallelism);
+        let locals = functions::locals(options.locals, step.serial);
         let prepared = functions::prepare_work_step(host, query, &step, locals).await?;
         next = execute_step(host, prepared, Morsels::Claimed, &[], step.emits, run).await?;
     }
@@ -209,7 +209,7 @@ async fn execute_input_step(
     let (input, batches) = (run.description.inputs[index], &options.inputs[index]);
     let locals = match batches.len() {
         0 => 0,
-        _ => functions::locals(options.locals, input.max_parallelism),
+        _ => functions::locals(options.locals, input.serial),
     };
     let setup = functions::input_step_setup(index as u32, locals);
     let prepared = functions::prepare_step_with_locals(host, query, &setup, locals).await?;

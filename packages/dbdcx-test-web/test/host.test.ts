@@ -198,8 +198,8 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'sum_rows',
-            settings: { max_parallelism: 2, emit_early: 0 },
-            locals: 4,
+            settings: { serial: 0, emit_early: 0 },
+            locals: 2,
             inputs: [[[1, 2], [3], [4, 5, 6], [7]]],
         });
         assertEqual(run.outputs, ['sum 28, 7 rows, 4 batches, 2 locals'], 'two locals consumed the whole input');
@@ -238,21 +238,21 @@ describe('the host module', () => {
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
-    it('creates at most max_parallelism locals for a step', async () => {
-        const locals = async (maxParallelism: number) => {
+    it('creates one local for a serial step', async () => {
+        const locals = async (serial: number) => {
             const run = await host.run<RunSummary>('runCallSite', {
                 extension,
                 base,
                 instances: 2,
                 name: 'count_locals',
-                settings: { max_parallelism: maxParallelism },
+                settings: { serial },
                 locals: 3,
             });
             return [...run.outputs].sort();
         };
         assertEqual(await locals(1), ['local 0 of 1'], 'a serial step has one local');
         const all = ['local 0 of 3', 'local 1 of 3', 'local 2 of 3'];
-        assertEqual(await locals(0), all, 'without a limit, the host gets the locals it wants');
+        assertEqual(await locals(0), all, 'a parallel step has the locals that the host wants');
     });
 
     it('cancels a morsel that waits on HTTP from another instance', async () => {

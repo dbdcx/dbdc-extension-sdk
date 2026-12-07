@@ -39,8 +39,8 @@ struct Totals {
 }
 
 /// Breaks its input: each local adds up its batches and is merged into the step, which leaves the totals in the
-/// function. The work step emits `sum <s>, <n> rows, <n> batches, <n> locals`. Settings: `max_parallelism` of the
-/// input; `emit_early`, 1 to emit while consuming, which a breaking input must not.
+/// function. The work step emits `sum <s>, <n> rows, <n> batches, <n> locals`. Settings: `serial`, 1
+/// for a serial input; `emit_early`, 1 to emit while consuming, which a breaking input must not.
 pub struct SumRows {
     emit_early: bool,
     totals: OnceLock<Totals>,
@@ -48,10 +48,12 @@ pub struct SumRows {
 
 impl Function for SumRows {
     async fn describe_call(metadata: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        let limit = u32::try_from(setting(metadata, "max_parallelism")?)
-            .map_err(|_| Error::new("max_parallelism is too large"))?;
+        let input = InputDescriptor {
+            serial: setting(metadata, "serial")? == 1,
+            ..InputDescriptor::breaking()
+        };
         Ok(Description {
-            inputs: vec![InputDescriptor::breaking().max_parallelism(limit)],
+            inputs: vec![input],
             ..no_columns()?
         })
     }
@@ -130,7 +132,7 @@ impl WorkStep<SumRows> for EmitTotals {
     type LocalState = bool;
 
     fn options(&self) -> StepOptions {
-        StepOptions::new("emit the totals").emits().max_parallelism(1)
+        StepOptions::new("emit the totals").emits().serial()
     }
 
     async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<bool, Error> {
@@ -233,7 +235,7 @@ impl WorkStep<EnrichRows> for BuildSet {
     type LocalState = ();
 
     fn options(&self) -> StepOptions {
-        StepOptions::new("build the set").max_parallelism(1)
+        StepOptions::new("build the set").serial()
     }
 
     async fn work(&self, _: &mut (), _: &mut Context) -> Result<Morsel, Error> {

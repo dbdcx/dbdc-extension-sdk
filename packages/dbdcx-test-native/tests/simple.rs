@@ -49,19 +49,19 @@ fn a_scalar_function_must_not_drop_rows() {
 }
 
 #[test]
-fn a_scalar_function_waits_on_http_and_limits_its_parallelism() {
+fn a_scalar_function_waits_on_http_in_parallel() {
     let worker = suspend_worker(WorkerOptions::default());
     let pool = Pool::new(&worker, 2).unwrap();
     let call = metadata("page_length", Kind::Scalar, &[]);
     // "page 9" has 6 characters, "page 10" has 7. Both locals wait for a response at once: the gate needs two requests
     let pages = GatedPages::new(2);
     let inputs = [vec![vec![8, 9], vec![10, 11], vec![9, 10]]];
-    let run = try_run(&pool, &pages, &call, 4, &inputs).unwrap();
-    let limited = Input {
+    let run = try_run(&pool, &pages, &call, 2, &inputs).unwrap();
+    let parallel = Input {
         breaking: false,
-        max_parallelism: 2,
+        serial: false,
     };
-    assert_eq!(run.description.inputs, [limited]);
+    assert_eq!(run.description.inputs, [parallel]);
     assert_eq!(
         outputs(&run.outputs),
         [result(&[6, 6]), result(&[6, 7]), result(&[7, 7])]
@@ -80,6 +80,11 @@ fn a_scalar_function_keeps_local_state_between_batches() {
     // The function is serial: one local evaluates every batch, on whichever instance is idle
     let inputs = [vec![vec![1, 2], vec![3, 4], vec![5, 6]]];
     let run = try_run(&pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
+    let serial = Input {
+        breaking: false,
+        serial: true,
+    };
+    assert_eq!(run.description.inputs, [serial]);
     assert_eq!(
         outputs(&run.outputs),
         [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],

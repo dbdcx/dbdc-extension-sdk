@@ -47,7 +47,7 @@ impl ScalarFunction for Double {
     }
 }
 
-/// The length of `http://mock/pages/<argument>`, for at most two batches at the same time.
+/// The length of `http://mock/pages/<argument>`.
 pub struct PageLength;
 
 impl ScalarFunction for PageLength {
@@ -56,10 +56,6 @@ impl ScalarFunction for PageLength {
 
     async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType, Error> {
         Ok(DataType::Int64)
-    }
-
-    fn max_parallelism(_: &Metadata) -> Result<u32, Error> {
-        Ok(2)
     }
 
     async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, cx: &HostContext) -> Result<ArrayRef, Error> {
@@ -87,8 +83,8 @@ impl ScalarFunction for BatchNumber {
         Ok(DataType::Int64)
     }
 
-    fn max_parallelism(_: &Metadata) -> Result<u32, Error> {
-        Ok(1)
+    fn serial(_: &Metadata) -> Result<bool, Error> {
+        Ok(true)
     }
 
     async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {

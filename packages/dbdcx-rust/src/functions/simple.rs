@@ -27,10 +27,10 @@ pub trait ScalarFunction: Sized + 'static {
     /// Planning one call: the type of the result.
     fn result_type(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<DataType, Error>> + Send;
 
-    /// Planning one call: how many batches are evaluated at the same time at most, e.g. to limit the requests to an
-    /// API; 0 = no limit, 1 = serial.
-    fn max_parallelism(_metadata: &Metadata) -> Result<u32, Error> {
-        Ok(0)
+    /// Planning one call: whether one local evaluates every batch, one after the other. By default, the host evaluates
+    /// batches in parallel.
+    fn serial(_metadata: &Metadata) -> Result<bool, Error> {
+        Ok(false)
     }
 
     /// The global state, once per query, before any batch. May load it over HTTP. Can be left out if `GlobalState` is
@@ -81,7 +81,7 @@ pub trait SourceFunction: Sized + 'static {
         async { no_state() }
     }
 
-    /// The label of the step, its unit, estimate and parallelism. The step always emits.
+    /// The label of the step, its unit and estimate, and whether it is serial. The step always emits.
     fn options(global: &Self::GlobalState) -> StepOptions;
 
     /// The state of a new local. Can be left out if `LocalState` is `()`.
@@ -108,9 +108,10 @@ pub struct Scalar<S: ScalarFunction>(Arc<S::GlobalState>);
 impl<S: ScalarFunction> Function for Scalar<S> {
     async fn describe_call(metadata: &Metadata, cx: &HostContext) -> Result<Description, Error> {
         let result = S::result_type(metadata, cx).await?;
-        let inputs = match S::max_parallelism(metadata)? {
-            0 => vec![],
-            limit => vec![InputDescriptor::pipelined().max_parallelism(limit)],
+        let inputs = if S::serial(metadata)? {
+            vec![InputDescriptor::pipelined().serial()]
+        } else {
+            vec![]
         };
         Ok(Description {
             inputs,

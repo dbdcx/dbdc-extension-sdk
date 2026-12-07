@@ -28,7 +28,7 @@ async def execute_steps(next):
 
 async def execute_step(current):
     step = await prepare_step(query, current)
-    parallel for index in range(locals):          # the host chooses, at most max_parallelism of the step
+    parallel for index in range(locals):          # the host chooses, one if the step is serial
         local = await prepare_local_step_state(step, index)
         if current is an input step:
             for batch in batches of this local:
