@@ -121,6 +121,13 @@ fn cancellation_releases_suspended_operations_around_the_morsels() {
 
     let begin_work: (u32, u32, &[u8]) = (OP_BEGIN_WORK, query, &[]);
     cancel_while_waiting(&worker, &mut owner, begin_work, Some((OP_DESTROY_QUERY, query)));
+    // begin-work consumes the query, so after it was canceled the host only destroys
+    let again = owner.step(OP_BEGIN_WORK, query, &[]).unwrap();
+    assert!(matches!(again, Status::Error(_)), "{again:?}");
+    owner.destroy_query(query).unwrap();
+
+    let (query, _) = complete(&worker, &mut owner, prepare_query);
+    let begin_work: (u32, u32, &[u8]) = (OP_BEGIN_WORK, query, &[]);
     let (_, payload) = complete(&worker, &mut owner, begin_work);
     let first = parse_step(&payload).unwrap();
     let setup = work_step_setup(&first, 1);

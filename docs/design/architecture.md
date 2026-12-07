@@ -121,26 +121,29 @@ Each SDK implements the worker side of the contracts:
 
 ## Authoring APIs
 
-Rust has three forms of functions, registered with `dbdcx::export!`:
+Rust functions are registered with `dbdcx::export!`:
 
 | Form | Trait | For |
 | --- | --- | --- |
 | `scalar "name" => T` | `ScalarFunction` | Scalar functions: `evaluate` turns a batch of arguments into a column |
-| `source "name" => T` | `SourceFunction` | Table functions without inputs and with one step: `work` claims and emits morsels |
-| `table "name" => T` | `Function` | Everything else: table inputs, several steps, local state |
+| `table "name" => T` | `Function`, with `WorkStep` and `InputStep` | Table functions: any inputs and steps |
 
-A scalar and a source function (`Result<T>` stands for `Result<T, dbdcx::Error>`):
+In both, the type is the query state: `describe_call` plans a call, `prepare_query` creates the state. A scalar function
+and a table function without inputs (`Result<T>` stands for `Result<T, dbdcx::Error>`):
 
 ```rust
 struct Double;
 
 impl ScalarFunction for Double {
-    type GlobalState = ();
     type LocalState = ();
 
-    async fn result_type(_: &Metadata, _: &HostContext) -> Result<DataType> { Ok(DataType::Int64) }
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> {
+        Description::scalar(DataType::Int64)
+    }
 
-    async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
+
+    async fn evaluate(&self, _: &mut (), batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef> {
         let values = batch.column(0).as_primitive::<Int64Type>();
         Ok(Arc::new(values.iter().map(|v| v.map(|v| 2 * v)).collect::<Int64Array>()))
     }
@@ -148,47 +151,49 @@ impl ScalarFunction for Double {
 
 struct Integers { next: AtomicI64, stop: i64 }
 
-impl SourceFunction for Integers {
-    type GlobalState = Self;
+impl Function for Integers {
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
+    async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>> { Ok(Some(self.boxed())) }
+}
+
+impl WorkStep for Integers {
     type LocalState = ();
 
-    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
-    async fn prepare_global_state(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
-
-    fn options(global: &Self) -> StepOptions {
-        StepOptions::new("integers").unit(Unit::Rows).estimate(global.stop as u64)
+    fn options(&self) -> StepOptions {
+        StepOptions::new("integers").unit(Unit::Rows).estimate(self.stop as u64)
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel> {
-        let first = global.next.fetch_add(1024, Ordering::Relaxed);
-        if first >= global.stop { return Ok(Morsel::Done) }
-        let last = (first + 1024).min(global.stop);
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel> {
+        let first = self.next.fetch_add(1024, Ordering::Relaxed);
+        if first >= self.stop { return Ok(Morsel::Done) }
+        let last = (first + 1024).min(self.stop);
         cx.emit_batch(&batch_of(first..last)?).await?;
         cx.progress((last - first) as u64);
         Ok(Morsel::More)
     }
 }
 
-dbdcx::export! { scalar "double" => Double, source "integers" => Integers }
+dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 ```
 
-The SDK supplies the steps of both. They have two states:
+There is no simpler form for table functions with one step, because a function would have to be rewritten once it needs
+more. `Integers` is its own first step, and what it needs later is added to it:
 
-| State | Prepared by | Contract | Use |
-| --- | --- | --- | --- |
-| `GlobalState` | `prepare_global_state`, once per query | Query state | Shared by every local at the same time, e.g. a model or the counter that claims morsels |
-| `LocalState` | `prepare_local_state`, once per local | Local step state | One batch or morsel at a time without locks, e.g. a parser, a scratch buffer, an open reader |
+| Need | Addition |
+| --- | --- |
+| State of a local, e.g. a scratch buffer or an open reader | `LocalState` and `prepare_local_state` |
+| How the host runs the step | `prepare` |
+| Flush a local, or merge it into the step | `finish_local_state` |
+| Another step | `finish` returns it |
+| A table input | `input_step` and an `InputStep` |
+| Another first step | `begin_work` returns it instead of the function |
 
-A state can be `()`, and its hook is then left out. With another type, leaving out the hook does not compile. The host
-decides how many locals there are and which batches they get, so the results of a scalar function must not depend on its
-local state. A thread-local is no replacement: a batch that waits can continue on another instance.
+Helpers for common cases should therefore create a step, which can be replaced on its own, and not be another form of
+functions. Scalar functions have a trait of their own because the contract fixes their shape: one pipelined input and no
+work.
 
-`evaluate` gets a `HostContext`, so it can wait on HTTP, but not emit; the SDK emits the column and checks that it has
-one value per row. Batches are Arrow record batches: `read_batch` decodes the input of `consume`, `Context::emit_batch`
-encodes an output.
-
-In the general form, a function and its steps are separate types. The function is the query state; a step owns what it
-needs and is the state that its locals share. Its `prepare_local_state` can be left out for `()` too:
+The contract in Rust:
 
 | Contract | Rust |
 | --- | --- |
@@ -200,9 +205,19 @@ needs and is the state that its locals share. Its `prepare_local_state` can be l
 | `finish-step` | `finish` of the step |
 | `destroy-*` | Dropping the local, the step, the function |
 
-`finish` takes the step by value, so a step moves its state into the next one without locks. It also gets the function,
-where an input leaves what `begin_work` or another input needs. The SDK gives every returned step a new id and keeps the
-step until the host prepares it. If that is canceled or fails, the step is kept for another attempt.
+A step is the state that its locals share, and owns what it needs. `begin_work` takes the function by value and `finish`
+the step, so each moves its state into the next step without locks. Input steps run while the function still exists.
+They share with it what they leave for `begin_work` or another input, e.g. an `Arc<OnceLock<_>>`. The SDK gives every
+returned step a new id and keeps the step until the host prepares it. If that is canceled or fails, the step is kept for
+another attempt. A canceled `begin_work` or `finish` has consumed its state: the host only destroys.
+
+A `LocalState` can be `()`, and `prepare_local_state` is then left out. With another type, leaving it out does not
+compile. The host decides how many locals there are and which batches they get, so the results of a scalar function must
+not depend on its local state. A thread-local is no replacement: a batch that waits can continue on another instance.
+
+Steps emit unless their options are `silent()`. Batches are Arrow record batches: `read_batch` decodes the input of
+`consume`, `Context::emit_batch` encodes an output. `evaluate` gets a `Reporter`, so it can wait on HTTP and report, but
+not emit; the SDK emits the column and checks that it has one value per row.
 
 `describe_call`, the prepare hooks, `begin_work` and `finish` are asynchronous too. They get a `HostContext` (HTTP and
 yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not
@@ -210,7 +225,7 @@ compile. `describe_call` plans one call: it may infer the schema over HTTP and r
 reads with `Metadata::plan_data`.
 
 C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
-`DBDCX_SOURCE("integers", Integers)`.
+`DBDCX_TABLE("integers", Integers)`.
 
 ## Testing
 

@@ -2,12 +2,15 @@
 
 use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_ipc::writer::StreamWriter;
-use arrow_schema::Schema;
+use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::functions as fb;
 use flatbuffers::FlatBufferBuilder;
 
 use super::Kind;
 use crate::worker::abi::Error;
+
+/// The name of the output column of scalar functions.
+pub(super) const RESULT: &str = "result";
 
 /// What a morsel of a work step tells the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +30,8 @@ pub enum Unit {
     Items,
 }
 
-/// What the host learns about a work step before it runs: `StepOptions::new("merge").emits().serial()`.
+/// What the host learns about a work step before it runs: `StepOptions::new("merge").serial()`. A step is parallel and
+/// emits unless it says otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepOptions {
     pub label: String,
@@ -42,15 +46,16 @@ impl StepOptions {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
-            emits: false,
+            emits: true,
             serial: false,
             unit: Unit::None,
             estimated_total: None,
         }
     }
 
-    pub fn emits(mut self) -> Self {
-        self.emits = true;
+    /// Makes the step silent: it offers no output.
+    pub fn silent(mut self) -> Self {
+        self.emits = false;
         self
     }
 
@@ -227,6 +232,12 @@ impl Description {
             schema: write_stream(schema, None)?,
             ..Self::default()
         })
+    }
+
+    /// The description of a scalar function with a result of this type. If the SQL type needs field metadata, e.g.
+    /// JSON, use [`from_schema`](Self::from_schema) with one column named `result`.
+    pub fn scalar(result: DataType) -> Result<Self, Error> {
+        Self::from_schema(&Schema::new(vec![Field::new(RESULT, result, true)]))
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {

@@ -229,6 +229,8 @@ pub struct Input {
 pub struct Description {
     /// The names of the output columns
     pub columns: Vec<String>,
+    /// Their `dbdcx:type`, where the Arrow type is ambiguous
+    pub types: Vec<Option<String>>,
     pub inputs: Vec<Input>,
     pub plan_data: Option<Vec<u8>>,
 }
@@ -257,6 +259,12 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
     Ok(Description {
         inputs,
         columns: reader.schema().fields().iter().map(|f| f.name().clone()).collect(),
+        types: reader
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.metadata().get("dbdcx:type").cloned())
+            .collect(),
         plan_data: description.plan_data().map(|bytes| bytes.bytes().to_vec()),
     })
 }

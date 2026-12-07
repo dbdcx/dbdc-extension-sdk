@@ -1,8 +1,8 @@
-//! Scalar functions (functions contract, Scalar) and sources: the simple forms of the Rust SDK, with Arrow outputs.
+//! Scalar functions (functions contract, Scalar) and a source, with Arrow outputs.
 
 mod common;
 
-use dbdcx_test_core::functions::{Input, int64_output};
+use dbdcx_test_core::functions::{Input, int64_output, string_output};
 use dbdcx_test_native::WorkerOptions;
 use dbdcx_test_native::functions::{Kind, metadata};
 use dbdcx_test_native::pool::Pool;
@@ -90,6 +90,25 @@ fn a_scalar_function_keeps_local_state_between_batches() {
         [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],
         "the local starts where the query says and counts its batches"
     );
+    pool.release().unwrap();
+}
+
+#[test]
+fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
+    let worker = suspend_worker(WorkerOptions::default());
+    let pool = Pool::new(&worker, 2).unwrap();
+    let call = metadata("number_json", Kind::Scalar, &[]);
+    let inputs = [vec![vec![1, 2], vec![3]]];
+    let run = try_run(&pool, &GatedPages::new(0), &call, 2, &inputs).unwrap();
+    assert_eq!(run.description.types, [Some("JSON".to_owned())]);
+    let mut values: Vec<_> = run.outputs.iter().flat_map(|o| string_output(o).unwrap()).collect();
+    values.sort();
+    let expected = [1, 2, 3].map(|number| Some(format!(r#"{{"number": {number}}}"#)));
+    assert_eq!(values, expected, "the key is from the plan data");
+    assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 3);
+    let metrics = run.reports.iter().flat_map(|r| &r.metrics);
+    let rows: u64 = metrics.filter(|(id, _)| *id == 1).map(|(_, value)| value).sum();
+    assert_eq!(rows, 3, "every local reports its rows when it leaves");
     pool.release().unwrap();
 }
 

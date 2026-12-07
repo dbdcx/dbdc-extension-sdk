@@ -1,30 +1,28 @@
 //! The functions capability: scalar and table functions as operators made of steps, worked on in parallel morsels
 //! (functions contract).
 //!
-//! Authors implement [`ScalarFunction`], [`SourceFunction`] or the general [`Function`] and register it with
-//! [`export!`](crate::export). The steps of a [`Function`] are types of their own,
-//! [`InputStep`] and [`WorkStep`]. State lives at three levels: the query (the function), a step (shared by its locals)
-//! and a local ([`WorkStep::LocalState`]). An operation on a local leases the local's state: the operation's task owns
-//! it while it runs or is suspended, and returns it when it completes or is canceled, so a local runs one morsel at a
-//! time. Destroying a level is dropping its state.
+//! Authors implement [`ScalarFunction`] or, for table functions, [`Function`] and its steps, [`InputStep`] and
+//! [`WorkStep`], and register the function with [`export!`](crate::export). A function that only generates rows is its
+//! own step. State lives at three levels: the query (the function), a step (shared by its locals) and a local
+//! ([`WorkStep::LocalState`]). An operation on a local leases the local's state: the operation's task owns it while it
+//! runs or is suspended, and returns it when it completes or is canceled, so a local runs one morsel at a time.
+//! Destroying a level is dropping its state.
 //!
 //! An operation that waits may go on in another instance, on another thread. So what it keeps across an await must be
 //! `Send`. An `Arc` is:
 //!
 //! ```
-//! # use dbdcx::{Error, arrow_schema::DataType, functions::{HostContext, Metadata, ScalarFunction}};
-//! # use dbdcx::arrow_array::{ArrayRef, RecordBatch};
+//! # use dbdcx::{Error, arrow_schema::DataType};
+//! # use dbdcx::functions::{Description, Function, HostContext, Metadata};
 //! # struct Yields;
-//! # impl ScalarFunction for Yields {
-//! #     type GlobalState = ();
-//! #     type LocalState = ();
-//! async fn result_type(_: &Metadata, cx: &HostContext) -> Result<DataType, Error> {
+//! # impl Function for Yields {
+//! async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
 //!     let kept = std::sync::Arc::new(DataType::Int64);
 //!     cx.yield_now().await;
-//!     Ok(DataType::clone(&kept))
+//!     Description::scalar(DataType::clone(&kept))
 //! }
-//! #     async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
-//! #         Ok(batch.column(0).clone())
+//! #     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+//! #         Ok(Self)
 //! #     }
 //! # }
 //! ```
@@ -32,39 +30,37 @@
 //! An `Rc` is not, nor is the guard of a lock, and the function does not compile:
 //!
 //! ```compile_fail
-//! # use dbdcx::{Error, arrow_schema::DataType, functions::{HostContext, Metadata, ScalarFunction}};
-//! # use dbdcx::arrow_array::{ArrayRef, RecordBatch};
+//! # use dbdcx::{Error, arrow_schema::DataType};
+//! # use dbdcx::functions::{Description, Function, HostContext, Metadata};
 //! # struct Yields;
-//! # impl ScalarFunction for Yields {
-//! #     type GlobalState = ();
-//! #     type LocalState = ();
-//! async fn result_type(_: &Metadata, cx: &HostContext) -> Result<DataType, Error> {
+//! # impl Function for Yields {
+//! async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
 //!     let kept = std::rc::Rc::new(DataType::Int64);
 //!     cx.yield_now().await;
-//!     Ok(DataType::clone(&kept))
+//!     Description::scalar(DataType::clone(&kept))
 //! }
-//! #     async fn evaluate(_: &(), _: &mut (), batch: &RecordBatch, _: &HostContext) -> Result<ArrayRef, Error> {
-//! #         Ok(batch.column(0).clone())
+//! #     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+//! #         Ok(Self)
 //! #     }
 //! # }
 //! ```
 
 mod model;
-mod simple;
+mod scalar;
 mod step;
 
 use arrow_array::RecordBatch;
 use dbdcx_schemas::functions as fb_ops;
 use std::any::Any;
 use std::future::Future;
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 pub use model::{
     Description, InputDescriptor, InputMode, LocalStepSetup, Metadata, MetricDescriptor, MetricKind, Morsel,
     StepOptions, StepSetup, Unit, read_batch,
 };
-pub use simple::{ScalarFunction, SourceFunction};
+pub use scalar::ScalarFunction;
 pub use step::{BoxedInputStep, BoxedWorkStep, InputStep, WorkStep};
 
 use step::{AnyQuery, LocalOperation, Operation, Query, RunningStep};
@@ -94,10 +90,11 @@ pub enum Kind {
     Table,
 }
 
-/// A table function in the general form: any number of inputs and steps. Scalar functions are a [`ScalarFunction`],
-/// simple sources a [`SourceFunction`]. `Self` is the query state of a call site, used by every running step at the same
-/// time.
-/// What the steps do is in types of their own: [`InputStep`] and [`WorkStep`].
+/// A table function with any number of inputs and steps. `Self` is the query state of a call site: it creates the steps
+/// of the inputs and then becomes the first work step, or makes one. Scalar functions are a [`ScalarFunction`].
+///
+/// A function without inputs usually is its own first step. It implements [`WorkStep`] too, and `begin_work` returns
+/// `Ok(Some(self.boxed()))`.
 pub trait Function: Sized + Send + Sync + 'static {
     /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
     /// `prepare_query`. May infer the schema over HTTP, e.g. from the header of a remote file.
@@ -108,14 +105,15 @@ pub trait Function: Sized + Send + Sync + 'static {
     fn prepare_query(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
 
     /// The step that consumes a table input, numbered from 0. Pipelined inputs start when every breaking input and its
-    /// tail are done.
-    fn input_step(&self, input: u32) -> Result<BoxedInputStep<Self>, Error> {
+    /// tail are done. The step shares with the function what it needs or leaves behind, e.g. an `Arc<OnceLock<_>>`.
+    fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error> {
         Err(Error::new(format!("this function has no input {input}")))
     }
 
     /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_query`.
-    /// Returns the first work step, or none; the `finish` of each step returns the next one.
-    fn begin_work(&self, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep<Self>>, Error>> + Send {
+    /// Returns the first work step, or none; the `finish` of each step returns the next one. No input step uses the
+    /// function anymore, so it can move into the step.
+    fn begin_work(self, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep>, Error>> + Send {
         async { Ok(None) }
     }
 }
@@ -157,7 +155,7 @@ impl HostContext {
 
 /// What a morsel reports and how it reaches the host: output, and HTTP and yielding through [`HostContext`].
 #[derive(Debug, Default)]
-pub struct Context {
+pub struct Reporter {
     host: HostContext,
     progress: u64,
     estimated_total: Option<u64>,
@@ -165,7 +163,7 @@ pub struct Context {
     status: Option<String>,
 }
 
-impl Context {
+impl Reporter {
     /// Adds work done, in the step's unit.
     pub fn progress(&mut self, delta: u64) {
         self.progress += delta;
@@ -195,7 +193,23 @@ impl Context {
     pub fn status(&mut self, status: impl Into<String>) {
         self.status = Some(status.into());
     }
+}
 
+impl Deref for Reporter {
+    type Target = HostContext;
+
+    fn deref(&self) -> &HostContext {
+        &self.host
+    }
+}
+
+/// A [`Reporter`] that can also emit.
+#[derive(Debug, Default)]
+pub struct Context {
+    reporter: Reporter,
+}
+
+impl Context {
     /// Offers one output stream and waits until the host has taken it.
     pub async fn emit(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         task::offer(stream).await
@@ -208,10 +222,16 @@ impl Context {
 }
 
 impl Deref for Context {
-    type Target = HostContext;
+    type Target = Reporter;
 
-    fn deref(&self) -> &HostContext {
-        &self.host
+    fn deref(&self) -> &Reporter {
+        &self.reporter
+    }
+}
+
+impl DerefMut for Context {
+    fn deref_mut(&mut self) -> &mut Reporter {
+        &mut self.reporter
     }
 }
 
@@ -229,14 +249,9 @@ impl Registration {
         Self::new::<F>(name, Kind::Table)
     }
 
-    /// A table function without inputs and with one step.
-    pub const fn source<S: SourceFunction>(name: &'static str) -> Self {
-        Self::new::<simple::Source<S>>(name, Kind::Table)
-    }
-
     /// A scalar function.
     pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
-        Self::new::<simple::Scalar<S>>(name, Kind::Scalar)
+        Self::new::<scalar::Scalar<S>>(name, Kind::Scalar)
     }
 
     const fn new<F: Function>(name: &'static str, kind: Kind) -> Self {
@@ -265,7 +280,6 @@ fn prepare_query<F: Function>(metadata: Metadata) -> Operation<Arc<dyn AnyQuery>
 /// ```ignore
 /// dbdcx::export! {
 ///     scalar "double" => Double,     // ScalarFunction
-///     source "integers" => Integers, // SourceFunction
 ///     table "enrich" => Enrich,      // Function
 /// }
 /// ```

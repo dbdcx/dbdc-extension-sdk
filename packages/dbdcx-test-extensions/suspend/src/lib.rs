@@ -17,12 +17,12 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
     BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata, Morsel,
-    SourceFunction, StepOptions, StepSetup, Unit, WorkStep,
+    StepOptions, StepSetup, Unit, WorkStep,
 };
 use dbdcx::worker::http::Request;
 
 pub use inputs::{EnrichRows, FetchRows, SumRows};
-pub use simple::{BatchNumber, Double, Integers, PageLength};
+pub use simple::{BatchNumber, Double, Integers, NumberJson, PageLength};
 
 /// Metric of wait_for_yield_request: how often it yielded.
 const YIELDS: u32 = 1;
@@ -52,15 +52,12 @@ pub struct FetchPages {
     pages: u32,
 }
 
-impl SourceFunction for FetchPages {
-    type GlobalState = Self;
-    type LocalState = ();
-
+impl Function for FetchPages {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
-    async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
         Ok(Self {
             next: AtomicU32::new(0),
@@ -68,15 +65,21 @@ impl SourceFunction for FetchPages {
         })
     }
 
-    fn options(global: &Self) -> StepOptions {
-        StepOptions::new("fetch")
-            .unit(Unit::Items)
-            .estimate(global.pages.into())
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for FetchPages {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("fetch").unit(Unit::Items).estimate(self.pages.into())
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        let page = global.next.fetch_add(1, Ordering::Relaxed);
-        if page >= global.pages {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        let page = self.next.fetch_add(1, Ordering::Relaxed);
+        if page >= self.pages {
             return Ok(Morsel::Done);
         }
         cx.emit(fetch_page(cx, page).await?.into_bytes()).await?;
@@ -93,16 +96,12 @@ pub struct Rendezvous {
     parties: u32,
 }
 
-impl SourceFunction for Rendezvous {
-    type GlobalState = Self;
-    /// Whether this local's morsel met the others
-    type LocalState = bool;
-
+impl Function for Rendezvous {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
-    async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let parties = u32::try_from(setting(metadata, "parties")?).map_err(|_| Error::new("too many parties"))?;
         Ok(Self {
             arrived: AtomicU32::new(0),
@@ -110,20 +109,29 @@ impl SourceFunction for Rendezvous {
         })
     }
 
-    fn options(_: &Self) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for Rendezvous {
+    /// Whether this local's morsel met the others
+    type LocalState = bool;
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("rendezvous")
     }
 
-    async fn prepare_local_state(_: &Self, _: &LocalStepSetup, _: &HostContext) -> Result<bool, Error> {
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<bool, Error> {
         Ok(false)
     }
 
-    async fn work(global: &Self, met: &mut bool, cx: &mut Context) -> Result<Morsel, Error> {
+    async fn work(&self, met: &mut bool, cx: &mut Context) -> Result<Morsel, Error> {
         if *met {
             return Ok(Morsel::Done);
         }
-        global.arrived.fetch_add(1, Ordering::SeqCst);
-        while global.arrived.load(Ordering::SeqCst) < global.parties {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        while self.arrived.load(Ordering::SeqCst) < self.parties {
             spin_loop();
         }
         *met = true;
@@ -136,6 +144,8 @@ impl SourceFunction for Rendezvous {
 /// outputs show how many locals the host created. Setting: `serial`, 1 for a serial step.
 pub struct CountLocals {
     serial: bool,
+    /// The locals that the host plans
+    locals: u32,
 }
 
 impl Function for CountLocals {
@@ -146,37 +156,28 @@ impl Function for CountLocals {
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             serial: setting(metadata, "serial")? == 1,
+            locals: 0,
         })
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
-        let count = Count {
-            serial: self.serial,
-            locals: 0,
-        };
-        Ok(Some(count.boxed()))
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
     }
 }
 
-struct Count {
-    serial: bool,
-    /// The locals that the host plans
-    locals: u32,
-}
-
 /// The local state of count_locals.
-struct CountedLocal {
+pub struct CountedLocal {
     index: u32,
     emitted: bool,
 }
 
-impl WorkStep<CountLocals> for Count {
+impl WorkStep for CountLocals {
     type LocalState = CountedLocal;
 
     fn options(&self) -> StepOptions {
         StepOptions {
             serial: self.serial,
-            ..StepOptions::new("count").emits()
+            ..StepOptions::new("count")
         }
     }
 
@@ -229,24 +230,29 @@ pub struct WaitForYieldRequest {
     claimed: AtomicBool,
 }
 
-impl SourceFunction for WaitForYieldRequest {
-    type GlobalState = Self;
-    type LocalState = ();
-
+impl Function for WaitForYieldRequest {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
-    async fn prepare_global_state(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
-    fn options(_: &Self) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for WaitForYieldRequest {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("wait for a yield request")
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if global.claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
         spin_until_yield_requested(cx);
@@ -264,24 +270,29 @@ pub struct SpinUntilFlag {
     claimed: AtomicBool,
 }
 
-impl SourceFunction for SpinUntilFlag {
-    type GlobalState = Self;
-    type LocalState = ();
-
+impl Function for SpinUntilFlag {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
-    async fn prepare_global_state(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
-    fn options(_: &Self) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for SpinUntilFlag {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("spin until the flag")
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if global.claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
         spin_until_yield_requested(cx);
@@ -306,30 +317,32 @@ impl Function for Chain {
         Ok(Self { steps })
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
-        Ok((self.steps > 0).then(|| Link::new(1).boxed()))
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok((self.steps > 0).then(|| Link::new(1, self.steps).boxed()))
     }
 }
 
 struct Link {
     number: u32,
+    steps: u32,
     claimed: AtomicBool,
 }
 
 impl Link {
-    fn new(number: u32) -> Self {
+    fn new(number: u32, steps: u32) -> Self {
         Self {
             number,
+            steps,
             claimed: AtomicBool::new(false),
         }
     }
 }
 
-impl WorkStep<Chain> for Link {
+impl WorkStep for Link {
     type LocalState = ();
 
     fn options(&self) -> StepOptions {
-        StepOptions::new(format!("step {}", self.number)).emits()
+        StepOptions::new(format!("step {}", self.number))
     }
 
     async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
@@ -340,8 +353,8 @@ impl WorkStep<Chain> for Link {
         Ok(Morsel::More)
     }
 
-    async fn finish(self, chain: &Chain, _: &HostContext) -> Result<Option<BoxedWorkStep<Chain>>, Error> {
-        Ok((self.number < chain.steps).then(|| Link::new(self.number + 1).boxed()))
+    async fn finish(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok((self.number < self.steps).then(|| Link::new(self.number + 1, self.steps).boxed()))
     }
 }
 
@@ -372,7 +385,7 @@ impl Function for FetchInLifecycle {
         Ok(Self { page })
     }
 
-    async fn begin_work(&self, cx: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+    async fn begin_work(self, cx: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
         let begun = fetch_page(cx, 5).await?;
         let first = FetchedStep {
             number: 1,
@@ -396,11 +409,11 @@ struct FetchedStep {
     claimed: AtomicBool,
 }
 
-impl WorkStep<FetchInLifecycle> for FetchedStep {
+impl WorkStep for FetchedStep {
     type LocalState = String;
 
     fn options(&self) -> StepOptions {
-        StepOptions::new(format!("step {}", self.number)).emits()
+        StepOptions::new(format!("step {}", self.number))
     }
 
     async fn prepare(&mut self, _: &StepSetup, cx: &HostContext) -> Result<(), Error> {
@@ -421,11 +434,7 @@ impl WorkStep<FetchInLifecycle> for FetchedStep {
         Ok(Morsel::More)
     }
 
-    async fn finish(
-        self,
-        _: &FetchInLifecycle,
-        cx: &HostContext,
-    ) -> Result<Option<BoxedWorkStep<FetchInLifecycle>>, Error> {
+    async fn finish(self, cx: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
         if self.number != 1 {
             return Ok(None);
         }
@@ -449,10 +458,7 @@ pub struct InferSchema {
     claimed: AtomicBool,
 }
 
-impl SourceFunction for InferSchema {
-    type GlobalState = Self;
-    type LocalState = ();
-
+impl Function for InferSchema {
     async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
         let page = fetch_page(cx, 0).await?;
         cx.yield_now().await;
@@ -463,7 +469,7 @@ impl SourceFunction for InferSchema {
         })
     }
 
-    async fn prepare_global_state(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let page = metadata
             .plan_data()
             .ok_or_else(|| Error::new("the plan data is missing"))?;
@@ -473,46 +479,65 @@ impl SourceFunction for InferSchema {
         })
     }
 
-    fn options(_: &Self) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for InferSchema {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("emit the plan data")
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if global.claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
-        cx.emit(format!("planned {}", global.page).into_bytes()).await?;
+        cx.emit(format!("planned {}", self.page).into_bytes()).await?;
         Ok(Morsel::More)
     }
 }
 
 /// Reads the field in its first argument, of the secret of type `credentials` for the URL in its second, and emits two
 /// rows: the value and a NULL.
-pub struct ReadSecret;
+pub struct ReadSecret {
+    value: String,
+    claimed: AtomicBool,
+}
 
-impl SourceFunction for ReadSecret {
-    type GlobalState = (String, AtomicBool);
-    type LocalState = ();
-
+impl Function for ReadSecret {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Utf8, true)]))
     }
 
-    async fn prepare_global_state(metadata: &Metadata, cx: &HostContext) -> Result<Self::GlobalState, Error> {
+    async fn prepare_query(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
         let (field, url) = (metadata.string_argument(0)?, metadata.string_argument(1)?);
         let binding = metadata.secret("credentials").ok_or("the call has no credentials")?;
-        Ok((cx.read_secret(binding, &field, &url)?, AtomicBool::new(false)))
+        Ok(Self {
+            value: cx.read_secret(binding, &field, &url)?,
+            claimed: AtomicBool::new(false),
+        })
     }
 
-    fn options(_: &Self::GlobalState) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for ReadSecret {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("read secret")
     }
 
-    async fn work((value, claimed): &Self::GlobalState, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
-        let values = Arc::new(StringArray::from(vec![Some(value.as_str()), None])) as ArrayRef;
+        let values = Arc::new(StringArray::from(vec![Some(self.value.as_str()), None])) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
         cx.emit_batch(&batch).await?;
         Ok(Morsel::More)
@@ -531,24 +556,29 @@ pub struct LockHold {
     claimed: AtomicBool,
 }
 
-impl SourceFunction for LockHold {
-    type GlobalState = Self;
-    type LocalState = ();
-
+impl Function for LockHold {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
-    async fn prepare_global_state(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
-    fn options(_: &Self) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for LockHold {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("lock hold")
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if global.claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
         let held = &HELD as *const AtomicU32 as usize as u32;
@@ -572,24 +602,29 @@ pub struct LockTouch {
     claimed: AtomicBool,
 }
 
-impl SourceFunction for LockTouch {
-    type GlobalState = Self;
-    type LocalState = ();
-
+impl Function for LockTouch {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         no_columns()
     }
 
-    async fn prepare_global_state(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
-    fn options(_: &Self) -> StepOptions {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for LockTouch {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
         StepOptions::new("lock touch")
     }
 
-    async fn work(global: &Self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        if global.claimed.swap(true, Ordering::Relaxed) {
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
             return Ok(Morsel::Done);
         }
         let value = *LOCK.lock().map_err(|_| Error::new("poisoned"))?;
@@ -602,20 +637,21 @@ dbdcx::export! {
     scalar "double" => Double,
     scalar "page_length" => PageLength,
     scalar "batch_number" => BatchNumber,
-    source "integers" => Integers,
-    source "fetch_pages" => FetchPages,
-    source "rendezvous" => Rendezvous,
+    scalar "number_json" => NumberJson,
+    table "integers" => Integers,
+    table "fetch_pages" => FetchPages,
+    table "rendezvous" => Rendezvous,
     table "count_locals" => CountLocals,
     table "describe_inputs" => DescribeInputs,
     table "sum_rows" => SumRows,
     table "enrich_rows" => EnrichRows,
     table "fetch_rows" => FetchRows,
-    source "wait_for_yield_request" => WaitForYieldRequest,
-    source "spin_until_flag" => SpinUntilFlag,
-    source "lock_hold" => LockHold,
-    source "lock_touch" => LockTouch,
+    table "wait_for_yield_request" => WaitForYieldRequest,
+    table "spin_until_flag" => SpinUntilFlag,
+    table "lock_hold" => LockHold,
+    table "lock_touch" => LockTouch,
     table "chain" => Chain,
     table "fetch_in_lifecycle" => FetchInLifecycle,
-    source "infer_schema" => InferSchema,
-    source "read_secret" => ReadSecret,
+    table "infer_schema" => InferSchema,
+    table "read_secret" => ReadSecret,
 }

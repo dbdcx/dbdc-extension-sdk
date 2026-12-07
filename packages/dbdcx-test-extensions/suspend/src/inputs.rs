@@ -43,7 +43,8 @@ struct Totals {
 /// for a serial input; `emit_early`, 1 to emit while consuming, which a breaking input must not.
 pub struct SumRows {
     emit_early: bool,
-    totals: OnceLock<Totals>,
+    /// Set by the input step
+    totals: Arc<OnceLock<Totals>>,
 }
 
 impl Function for SumRows {
@@ -61,19 +62,20 @@ impl Function for SumRows {
     async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             emit_early: setting(metadata, "emit_early")? == 1,
-            totals: OnceLock::new(),
+            totals: Arc::default(),
         })
     }
 
-    fn input_step(&self, _: u32) -> Result<BoxedInputStep<Self>, Error> {
+    fn input_step(&self, _: u32) -> Result<BoxedInputStep, Error> {
         let sum = Sum {
             emit_early: self.emit_early,
             totals: Mutex::default(),
+            result: self.totals.clone(),
         };
         Ok(sum.boxed())
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
         let totals = self.totals.get().copied();
         let totals = totals.ok_or_else(|| Error::new("work began before the input finished"))?;
         Ok(Some(EmitTotals(totals).boxed()))
@@ -83,9 +85,10 @@ impl Function for SumRows {
 struct Sum {
     emit_early: bool,
     totals: Mutex<Totals>,
+    result: Arc<OnceLock<Totals>>,
 }
 
-impl InputStep<SumRows> for Sum {
+impl InputStep for Sum {
     type LocalState = Totals;
 
     async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<Totals, Error> {
@@ -115,10 +118,9 @@ impl InputStep<SumRows> for Sum {
         Ok(())
     }
 
-    async fn finish(self, function: &SumRows, _: &HostContext) -> Result<Option<BoxedWorkStep<SumRows>>, Error> {
+    async fn finish(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
         let totals = self.totals.into_inner().map_err(poisoned)?;
-        function
-            .totals
+        self.result
             .set(totals)
             .map_err(|_| Error::new("the input finished twice"))?;
         Ok(None)
@@ -127,12 +129,12 @@ impl InputStep<SumRows> for Sum {
 
 struct EmitTotals(Totals);
 
-impl WorkStep<SumRows> for EmitTotals {
+impl WorkStep for EmitTotals {
     /// Whether the totals are emitted
     type LocalState = bool;
 
     fn options(&self) -> StepOptions {
-        StepOptions::new("emit the totals").emits().serial()
+        StepOptions::new("emit the totals").serial()
     }
 
     async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<bool, Error> {
@@ -159,8 +161,8 @@ impl WorkStep<SumRows> for EmitTotals {
 /// of them, and input 0 is pipelined and emits every value that is in the set. The order of the plan is checked: the
 /// probe side needs the set, and `begin_work` needs the probe side to be finished.
 pub struct EnrichRows {
-    set: OnceLock<Arc<BTreeSet<i64>>>,
-    probed: AtomicBool,
+    set: Arc<OnceLock<BTreeSet<i64>>>,
+    probed: Arc<AtomicBool>,
 }
 
 impl Function for EnrichRows {
@@ -173,21 +175,30 @@ impl Function for EnrichRows {
 
     async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
-            set: OnceLock::new(),
-            probed: AtomicBool::new(false),
+            set: Arc::default(),
+            probed: Arc::default(),
         })
     }
 
-    fn input_step(&self, input: u32) -> Result<BoxedInputStep<Self>, Error> {
+    fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error> {
         if input == 1 {
-            return Ok(Collect::default().boxed());
+            let collect = Collect {
+                values: Mutex::default(),
+                set: self.set.clone(),
+            };
+            return Ok(collect.boxed());
         }
-        let set = self.set.get().cloned();
-        let set = set.ok_or_else(|| Error::new("the probe side started before the tail of the build side"))?;
-        Ok(Probe(set).boxed())
+        if self.set.get().is_none() {
+            return Err(Error::new("the probe side started before the tail of the build side"));
+        }
+        let probe = Probe {
+            set: self.set.clone(),
+            probed: self.probed.clone(),
+        };
+        Ok(probe.boxed())
     }
 
-    async fn begin_work(&self, _: &HostContext) -> Result<Option<BoxedWorkStep<Self>>, Error> {
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
         if !self.probed.load(Ordering::SeqCst) {
             return Err(Error::new("work began before the probe side finished"));
         }
@@ -196,10 +207,12 @@ impl Function for EnrichRows {
 }
 
 /// The build side: moves the values into the step that builds the set.
-#[derive(Default)]
-struct Collect(Mutex<Vec<i64>>);
+struct Collect {
+    values: Mutex<Vec<i64>>,
+    set: Arc<OnceLock<BTreeSet<i64>>>,
+}
 
-impl InputStep<EnrichRows> for Collect {
+impl InputStep for Collect {
     type LocalState = Vec<i64>;
 
     async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<Vec<i64>, Error> {
@@ -212,14 +225,14 @@ impl InputStep<EnrichRows> for Collect {
     }
 
     async fn finish_local_state(&self, local: &mut Vec<i64>, _: &mut Context) -> Result<(), Error> {
-        self.0.lock().map_err(poisoned)?.append(local);
+        self.values.lock().map_err(poisoned)?.append(local);
         Ok(())
     }
 
-    async fn finish(self, _: &EnrichRows, _: &HostContext) -> Result<Option<BoxedWorkStep<EnrichRows>>, Error> {
+    async fn finish(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
         let build = BuildSet {
-            values: self.0.into_inner().map_err(poisoned)?,
-            set: OnceLock::new(),
+            values: self.values.into_inner().map_err(poisoned)?,
+            set: self.set,
         };
         Ok(Some(build.boxed()))
     }
@@ -228,14 +241,14 @@ impl InputStep<EnrichRows> for Collect {
 /// The tail of the build side.
 struct BuildSet {
     values: Vec<i64>,
-    set: OnceLock<BTreeSet<i64>>,
+    set: Arc<OnceLock<BTreeSet<i64>>>,
 }
 
-impl WorkStep<EnrichRows> for BuildSet {
+impl WorkStep for BuildSet {
     type LocalState = ();
 
     fn options(&self) -> StepOptions {
-        StepOptions::new("build the set").serial()
+        StepOptions::new("build the set").silent().serial()
     }
 
     async fn work(&self, _: &mut (), _: &mut Context) -> Result<Morsel, Error> {
@@ -244,32 +257,27 @@ impl WorkStep<EnrichRows> for BuildSet {
             .map_err(|_| Error::new("the set was built twice"))?;
         Ok(Morsel::Done)
     }
-
-    async fn finish(self, function: &EnrichRows, _: &HostContext) -> Result<Option<BoxedWorkStep<EnrichRows>>, Error> {
-        let set = self.set.into_inner().ok_or_else(|| Error::new("the set is missing"))?;
-        function
-            .set
-            .set(Arc::new(set))
-            .map_err(|_| Error::new("the build side finished twice"))?;
-        Ok(None)
-    }
 }
 
 /// The probe side.
-struct Probe(Arc<BTreeSet<i64>>);
+struct Probe {
+    set: Arc<OnceLock<BTreeSet<i64>>>,
+    probed: Arc<AtomicBool>,
+}
 
-impl InputStep<EnrichRows> for Probe {
+impl InputStep for Probe {
     type LocalState = ();
 
     async fn consume(&self, _: &mut (), cx: &mut Context, input: &[u8]) -> Result<(), Error> {
-        for value in values(input)?.into_iter().filter(|value| self.0.contains(value)) {
+        let set = self.set.get().ok_or_else(|| Error::new("the set is missing"))?;
+        for value in values(input)?.into_iter().filter(|value| set.contains(value)) {
             cx.emit(value.to_string().into_bytes()).await?;
         }
         Ok(())
     }
 
-    async fn finish(self, function: &EnrichRows, _: &HostContext) -> Result<Option<BoxedWorkStep<EnrichRows>>, Error> {
-        function.probed.store(true, Ordering::SeqCst);
+    async fn finish(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        self.probed.store(true, Ordering::SeqCst);
         Ok(None)
     }
 }
@@ -290,14 +298,14 @@ impl Function for FetchRows {
         Ok(Self)
     }
 
-    fn input_step(&self, _: u32) -> Result<BoxedInputStep<Self>, Error> {
+    fn input_step(&self, _: u32) -> Result<BoxedInputStep, Error> {
         Ok(FetchValues.boxed())
     }
 }
 
 struct FetchValues;
 
-impl InputStep<FetchRows> for FetchValues {
+impl InputStep for FetchValues {
     type LocalState = ();
 
     async fn consume(&self, _: &mut (), cx: &mut Context, input: &[u8]) -> Result<(), Error> {
