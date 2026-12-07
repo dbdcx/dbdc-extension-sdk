@@ -1,10 +1,12 @@
-//! The allocations that the host owns (`dbdcx_worker_alloc`): inputs, result records and terminal payloads. They are
+//! Allocations with an address: those of the host (`heap.alloc`), e.g. metadata, and documents for the host. They are
 //! buffers in a table by their address, so an address that the host got wrong is an error and corrupts nothing.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-/// The unit of allocations; its alignment is the one that the worker contract requires.
+use crate::bindings::dbdcx::runtime::types::Buffer;
+
+/// The unit of allocations; its alignment is the one that the runtime contract requires.
 type Word = u128;
 const WORD: usize = size_of::<Word>();
 const _: () = assert!(align_of::<Word>() == 16);
@@ -71,6 +73,30 @@ pub(crate) fn write(address: u32, bytes: &[u8]) -> Option<()> {
         target.copy_from_slice(next);
         rest = remaining;
     })
+}
+
+/// A document for the host: aligned, unlike the bytes of a `Vec<u8>`, and freed when dropped.
+pub(crate) struct Document(u32, usize);
+
+impl Document {
+    pub(crate) fn new(bytes: &[u8]) -> Option<Self> {
+        let document = Self(allocate(bytes.len())?, bytes.len());
+        write(document.0, bytes)?;
+        Some(document)
+    }
+
+    pub(crate) fn buffer(&self) -> Buffer {
+        Buffer {
+            offset: self.0,
+            length: self.1 as u32,
+        }
+    }
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        free(self.0)
+    }
 }
 
 #[cfg(test)]

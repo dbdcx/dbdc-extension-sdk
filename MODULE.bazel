@@ -26,7 +26,7 @@ bazel_dep(name = "rules_nodejs", version = "6.7.7")
 # flatc and the FlatBuffers runtimes of the payload schemas (spec/*/*.fbs)
 bazel_dep(name = "flatbuffers", version = "25.12.19.bcr.1")
 
-# Rust: host tools and tests, wasm32-wasip1-threads for workers, wasm32-unknown-unknown for the browser host module.
+# Rust: host tools and tests, wasm32-wasip1-threads for extensions, wasm32-unknown-unknown for the browser host module.
 # wasm32-wasip1 is not registered: it has the same constraints as wasm32-wasip1-threads.
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(

@@ -33,7 +33,7 @@ impl ScalarFunction for Double {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             drop_rows: setting(metadata, "drop_rows")? as usize,
         })
@@ -56,7 +56,7 @@ impl ScalarFunction for PageLength {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self)
     }
 
@@ -87,7 +87,7 @@ impl ScalarFunction for BatchNumber {
         })
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             first: i64::try_from(setting(metadata, "first")?).map_err(|_| Error::new("first is too large"))?,
         })
@@ -132,7 +132,7 @@ impl ScalarFunction for NumberJson {
         })
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let key = metadata.plan_data().ok_or("the plan data is missing")?;
         Ok(Self {
             key: String::from_utf8(key.to_vec()).map_err(|_| Error::new("the plan data is not UTF-8"))?,
@@ -176,7 +176,7 @@ impl Function for Integers {
         Description::from_schema(&Self::schema())
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             next: AtomicI64::new(0),
             count: i64::try_from(setting(metadata, "count")?).map_err(|_| Error::new("count is too large"))?,

@@ -1,5 +1,4 @@
-//! Operations outside the morsels that may suspend: `describe-call`, the prepare operations, `begin-work` and
-//! `finish-step`.
+//! Calls outside the morsels that may wait: describing a call, preparing a state, beginning work and finishing a step.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -8,14 +7,16 @@ use std::sync::{Mutex, MutexGuard};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 
-use crate::{Engine, EngineExt, Error, HttpRequest, HttpResponse, HttpTable, Result, Status};
+use crate::functions::{Outcome, Status, Wait};
+use crate::resources::{Resource, ResourceType};
+use crate::{Engine, EngineExt, Error, Function, HttpRequest, HttpResponse, HttpTable, Result, Value};
 
 /// Sends HTTP requests: a mock natively, `fetch` in a browser.
 pub trait Transport {
     fn send(&self, request: HttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse>>>;
 }
 
-/// What a call site runs on: the instances of the worker, its requests and how they are sent.
+/// What a call site runs on: the instances of the runtime, its requests and how they are sent.
 #[derive(Clone, Copy)]
 pub struct Host<'a> {
     pub engine: &'a dyn Engine,
@@ -28,46 +29,38 @@ impl Host<'_> {
         self.http.lock().map_err(|_| Error::new("the HTTP table is poisoned"))
     }
 
-    /// Runs an operation to its end, while nothing else runs on the worker: waits for its requests, resumes it after
-    /// yields, and keeps its input until it ended. It starts on instance 0 and every resumption moves to the next
-    /// instance, because an operation must not depend on the instance it started on.
-    pub async fn complete(&self, operation: u32, handle: u32, input: &[u8]) -> Result<Status> {
-        let (pointer, length) = self.engine.put_input(0, input).await?;
-        let status = self.drive(operation, handle, pointer, length).await;
-        if pointer != 0 {
-            self.engine.free(0, pointer).await?;
-        }
-        status
-    }
-
-    async fn drive(&self, operation: u32, handle: u32, input: u32, length: u32) -> Result<Status> {
+    /// Calls a function of a resource and runs it to its end, while nothing else runs on the runtime: waits for its
+    /// requests and resumes it after yields. It starts on instance 0 and every resumption moves to the next instance,
+    /// because a call must not depend on the instance it started on.
+    pub async fn complete<R: ResourceType, T: Outcome>(
+        &self,
+        function: Function<R, T>,
+        resource: Resource<R>,
+        arguments: &[Value],
+    ) -> Result<T::Done> {
         let mut instance = 0;
         let mut responses = FuturesUnordered::new();
-        let mut status = self.engine.step_raw(instance, operation, handle, input, length).await?;
+        let mut status = self.engine.start(instance, function, resource, arguments).await?;
         loop {
             for (id, request) in self.requests()?.take_started() {
                 let response = self.transport.send(request);
                 responses.push(async move { (id, response.await) });
             }
-            let continuation = match status {
-                Status::Http { continuation, request } => {
-                    while self.requests()?.ready(request) == 0 {
+            match status {
+                Status::Done(done) => return Ok(done),
+                Status::Waiting(Wait::Turn) => {}
+                Status::Waiting(Wait::Http(request)) => {
+                    while self.requests()?.is_pending(request) {
                         let Some((id, response)) = responses.next().await else {
                             return Err(Error::new(format!("request {request} was never sent")));
                         };
                         self.requests()?.complete(id, response);
                     }
-                    continuation
                 }
-                Status::Yield { continuation } => continuation,
-                Status::Output { continuation, .. } => {
-                    self.engine.cancel(instance, continuation).await?;
-                    return Err(Error::new(format!("operation {operation:#06x} must not offer output")));
-                }
-                Status::Done { .. } | Status::Error(_) => return Ok(status),
-            };
+                Status::Output(_) => return Err(Error::new(format!("{} must not offer output", function.name))),
+            }
             instance = (instance + 1) % self.engine.instances();
-            status = self.engine.resume(instance, continuation).await?;
+            status = self.engine.resume(instance, function, resource).await?;
         }
     }
 }

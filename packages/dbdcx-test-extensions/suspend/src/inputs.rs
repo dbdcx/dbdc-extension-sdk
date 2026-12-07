@@ -10,7 +10,7 @@ use dbdcx::functions::{
     BoxedInputStep, BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, InputStep,
     LocalStepSetup, Metadata, Morsel, StepOptions, WorkStep, read_batch,
 };
-use dbdcx::worker::http::Request;
+use dbdcx::runtime::http::Request;
 
 use crate::{no_columns, setting};
 
@@ -59,7 +59,7 @@ impl Function for SumRows {
         })
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             emit_early: setting(metadata, "emit_early")? == 1,
             totals: Arc::default(),
@@ -173,7 +173,7 @@ impl Function for EnrichRows {
         })
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             set: Arc::default(),
             probed: Arc::default(),
@@ -294,7 +294,7 @@ impl Function for FetchRows {
         })
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self)
     }
 

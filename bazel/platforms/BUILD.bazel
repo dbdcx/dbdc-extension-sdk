@@ -1,6 +1,6 @@
 package(default_visibility = ["//visibility:public"])
 
-# The platform of workers. Its constraints select the wasm32-wasip1-threads toolchain of rules_rust.
+# The platform of extensions. Its constraints select the wasm32-wasip1-threads toolchain of rules_rust.
 platform(
     name = "wasm32_wasip1_threads",
     constraint_values = [

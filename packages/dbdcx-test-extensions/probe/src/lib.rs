@@ -1,4 +1,4 @@
-//! Probes for the worker contract: which stack and TLS an instance runs on, and whether shared state is shared.
+//! Probes for the runtime contract: which stack and TLS an instance runs on, and whether shared state is shared.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -39,5 +39,5 @@ pub extern "C" fn probe_shared_increment() -> u32 {
     SHARED_COUNTER.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-// Registers no functions; the probe only exercises the worker exports
+// Registers no functions; the probe only exercises the runtime exports
 dbdcx::export! {}

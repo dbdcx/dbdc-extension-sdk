@@ -18,18 +18,18 @@ use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::batch;
 use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
-use dbdcx_test_native::{Heap, Worker, WorkerOptions};
+use dbdcx_test_native::{Heap, Runtime, RuntimeOptions};
 use tokio::sync::watch;
 
 /// The suspend extension (packages/dbdcx-test-extensions/suspend): the same module that the browser tests load.
-pub fn suspend_worker(options: WorkerOptions) -> Worker {
+pub fn suspend_runtime(options: RuntimeOptions) -> Runtime {
     let path = PathBuf::from(std::env::var_os("DBDCX_SUSPEND_WASM").expect("DBDCX_SUSPEND_WASM is set by bazel test"));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    Worker::load_with(&bytes, options).unwrap()
+    Runtime::load_with(&bytes, options).unwrap()
 }
 
 /// Answers `GET http://mock/pages/<n>` with `page <n>`, but holds every response until `needed` requests were sent.
-/// The scheduler sends a request right after the step that started it returned, so when the gate opens, `needed`
+/// The scheduler sends a request right after the call that started it returned, so when the gate opens, `needed`
 /// morsels are waiting on HTTP at the same time. If it never opens, responses are released after a minute and
 /// `opened` stays false.
 pub struct GatedPages {
@@ -95,8 +95,8 @@ pub fn try_run(
     pool.run(transport, metadata, &Options { locals, inputs })
 }
 
-/// A thread that sets yield flags until it is dropped: whenever a step starts (and resets its flag), the flag is set
-/// again soon after.
+/// A thread that sets yield flags until it is dropped: whenever a call starts (and resets its flag), the flag is
+/// set again soon after.
 pub struct YieldSetter(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
 
 impl YieldSetter {

@@ -1,34 +1,10 @@
-// Payloads of the functions capability of dbdcx 0.1.0.
+// The documents of the functions capability of dbdcx 0.1.0: `Metadata`, which the host writes, and `Description`, which
+// the extension writes. Their functions pass them as buffers (functions.wit). Types and values are Arrow.
 // Normative description: docs/contract/functions/v0.1.0.md
-//
-// Metadata, StepSetup and LocalStepSetup are written by the host and read by the guest; Description and Step are
-// written by the guest and read by the host. Types and values are Arrow; secrets and the report layout are in
-// worker.fbs.
 
-include "../worker/worker.fbs";
+include "../runtime/runtime.fbs";
 
 namespace dbdcx.functions;
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Operations of the functions capability: the range 0x0100-0x01ff of `dbdcx_worker_step` (functions contract, Step ABI
-// Operations). Never serialized; the schema is their single source for every language.
-
-enum Operation : ushort {
-    /// 0x0100
-    DescribeCall = 256,
-    PrepareQuery,
-    BeginWork,
-    PrepareStep,
-    PrepareLocalStepState,
-    Consume,
-    Work,
-    FinishLocalStepState,
-    DestroyLocalStepState,
-    FinishStep,
-    DestroyStep,
-    /// 0x010b
-    DestroyQuery,
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Metadata
@@ -127,16 +103,16 @@ table Metadata {
     projection: [uint];
     /// Arrow IPC stream: one field per setting of the extension, one row with the values in effect for the call site.
     settings: [ubyte];
-    /// The secret types the call site may use.
-    secrets: [dbdcx.worker.SecretBinding];
-    /// PrepareQuery only: `Description.plan_data` of the call, unchanged. Absent if it had none.
+    /// The secret types the call site may use, by their type.
+    secrets: [dbdcx.runtime.SecretBinding];
+    /// For `operator` only: `Description.plan_data` of the call, unchanged. Absent if it had none.
     plan_data: [ubyte];
 }
 
 root_type Metadata;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Description and steps
+// Description
 
 enum MetricKind : ubyte {
     /// Reports are deltas; the host sums them.
@@ -170,7 +146,7 @@ table InputDescriptor {
     serial: bool;
 }
 
-/// The result of DescribeCall: what the host needs to plan one call of a function.
+/// The result of `call.describe`: what the host needs to plan one call of a function.
 table Description {
     /// Schema-only Arrow IPC stream of the output.
     schema: [ubyte];
@@ -178,52 +154,7 @@ table Description {
     /// Pipelined and parallel.
     inputs: [InputDescriptor];
     metrics: [MetricDescriptor];
-    /// Bytes that only the extension interprets; the host passes them to PrepareQuery. They may be cached with the plan
-    /// and used in other workers: no handles, addresses, secret bindings or secret values.
+    /// Bytes that only the extension interprets; the host passes them to `operator`. They may be cached with the plan
+    /// and used in other runtimes: no handles, addresses, secret bindings or secret values.
     plan_data: [ubyte];
-}
-
-enum ProgressUnit : ubyte {
-    None,
-    Rows,
-    Bytes,
-    Items,
-}
-
-/// A work step, returned by `begin-work` and `finish-step`: morsels that the extension claims, without input.
-table Step {
-    /// Chosen by the extension; the same step may run again.
-    id: uint;
-    label: string;
-    emits: bool;
-    /// Whether the step has one local. Otherwise it is parallel: the host chooses its locals.
-    serial: bool;
-    unit: ProgressUnit;
-    estimated_total: ulong = null;
-}
-
-enum StepKind : ubyte {
-    /// The host consumes table input `input` through this step.
-    Input,
-    /// A work step that the extension returned.
-    Work,
-}
-
-/// What the host tells `prepare-step` about the step it starts.
-table StepSetup {
-    kind: StepKind;
-    /// Kind Input: the input index.
-    input: uint;
-    /// Kind Work: the step as the extension returned it.
-    step: Step;
-    /// The locals the host plans for the step; 0 = unknown.
-    parallelism: uint;
-    /// The host's estimate of the input rows (kind Input), if any.
-    estimated_rows: ulong = null;
-}
-
-/// What the host tells `prepare-local-step-state` about the local it starts.
-table LocalStepSetup {
-    /// The index of the local among the step's locals, from 0.
-    index: uint;
 }

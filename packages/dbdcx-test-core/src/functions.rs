@@ -1,6 +1,6 @@
-//! The functions capability from the host side: operations, metadata and steps.
+//! The functions capability from the host side: the interfaces (spec/functions/functions.wit), metadata and
+//! descriptions.
 
-use dbdcx_schemas::functions as fb_ops;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
@@ -8,24 +8,394 @@ use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::functions as fb;
-use dbdcx_schemas::worker;
+use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
 
-use crate::{EngineExt, Error, Host, Result, Status};
+use crate::canonical::Lift;
+use crate::{
+    Create, EngineExt, Error, Function, Heap, Host, Resource, ResourceType, Result, Value, record, variant, with_self,
+};
 
-// The operation numbers come from the schema (functions.fbs, Operation)
-pub const OP_DESCRIBE_CALL: u32 = fb_ops::Operation::DescribeCall.0 as u32;
-pub const OP_PREPARE_QUERY: u32 = fb_ops::Operation::PrepareQuery.0 as u32;
-pub const OP_BEGIN_WORK: u32 = fb_ops::Operation::BeginWork.0 as u32;
-pub const OP_PREPARE_STEP: u32 = fb_ops::Operation::PrepareStep.0 as u32;
-pub const OP_PREPARE_LOCAL_STEP_STATE: u32 = fb_ops::Operation::PrepareLocalStepState.0 as u32;
-pub const OP_CONSUME: u32 = fb_ops::Operation::Consume.0 as u32;
-pub const OP_WORK: u32 = fb_ops::Operation::Work.0 as u32;
-pub const OP_FINISH_LOCAL_STEP_STATE: u32 = fb_ops::Operation::FinishLocalStepState.0 as u32;
-pub const OP_DESTROY_LOCAL_STEP_STATE: u32 = fb_ops::Operation::DestroyLocalStepState.0 as u32;
-pub const OP_FINISH_STEP: u32 = fb_ops::Operation::FinishStep.0 as u32;
-pub const OP_DESTROY_STEP: u32 = fb_ops::Operation::DestroyStep.0 as u32;
-pub const OP_DESTROY_QUERY: u32 = fb_ops::Operation::DestroyQuery.0 as u32;
+record! {
+    /// A range of the shared heap.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Buffer {
+        pub offset: u32,
+        pub length: u32,
+    }
+}
+
+variant! {
+    /// Why a call returned before it was done.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Wait {
+        /// The HTTP request with this id
+        Http(u32),
+        /// The host asked for its thread
+        Turn,
+    }
+}
+
+record! {
+    /// What a morsel reports.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Report {
+        pub progress: u64,
+        pub estimated_total: Option<u64>,
+        /// Ids and values
+        pub metrics: Vec<(u32, u64)>,
+        pub status: Option<String>,
+    }
+}
+
+record! {
+    /// A work step that the extension asks for, and what the host needs to know to run it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AnnouncedStep {
+        pub step: Resource<WorkStep>,
+        pub label: String,
+        pub emits: bool,
+        pub serial: bool,
+        /// `progress-unit`
+        pub unit: u8,
+        pub estimated_total: Option<u64>,
+    }
+}
+
+record! {
+    #[derive(Debug)]
+    pub struct Column {
+        pub values: Buffer,
+        pub report: Report,
+    }
+}
+
+// What the functions of the interfaces return (functions.wit)
+
+variant! {
+    pub enum Described {
+        Done(Buffer),
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+variant! {
+    pub enum Completion {
+        Done,
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+variant! {
+    pub enum NextStep {
+        Done(Option<AnnouncedStep>),
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+variant! {
+    pub enum Evaluated {
+        Done(Column),
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+variant! {
+    pub enum Reported {
+        Done(Report),
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+variant! {
+    pub enum Emitted {
+        Done(Report),
+        Output(Buffer),
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+variant! {
+    pub enum Worked {
+        More(Report),
+        Done(Report),
+        Output(Buffer),
+        Waiting(Wait),
+        Failed(String),
+    }
+}
+
+/// Where a call is. A call that failed is an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status<T> {
+    Done(T),
+    /// Offered output, copied by the host; the call continues with its `-resume`.
+    Output(Vec<u8>),
+    Waiting(Wait),
+}
+
+/// What a function that may wait returns.
+pub trait Outcome: Lift {
+    /// What it returns at the end, with copies of what is in the heap.
+    type Done;
+    fn status(self, heap: &dyn Heap) -> Result<Status<Self::Done>>;
+}
+
+/// The end of a morsel, or of a local.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Morsel {
+    pub report: Report,
+    /// `work`: the local claims no further morsels
+    pub exhausted: bool,
+    /// `evaluate`: the results
+    pub result: Option<Vec<u8>>,
+}
+
+impl Morsel {
+    fn new(report: Report) -> Self {
+        Self {
+            report,
+            exhausted: false,
+            result: None,
+        }
+    }
+}
+
+fn copy(heap: &dyn Heap, buffer: Buffer) -> Result<Vec<u8>> {
+    heap.read(buffer.offset, buffer.length)
+}
+
+fn failed<T>(message: String) -> Result<T> {
+    Err(Error(message))
+}
+
+impl Outcome for Described {
+    /// The `Description` FlatBuffer
+    type Done = Vec<u8>;
+
+    fn status(self, heap: &dyn Heap) -> Result<Status<Vec<u8>>> {
+        match self {
+            Self::Done(description) => copy(heap, description).map(Status::Done),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+impl Outcome for Completion {
+    type Done = ();
+
+    fn status(self, _: &dyn Heap) -> Result<Status<()>> {
+        match self {
+            Self::Done => Ok(Status::Done(())),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+impl Outcome for NextStep {
+    type Done = Option<AnnouncedStep>;
+
+    fn status(self, _: &dyn Heap) -> Result<Status<Option<AnnouncedStep>>> {
+        match self {
+            Self::Done(step) => Ok(Status::Done(step)),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+impl Outcome for Evaluated {
+    type Done = Morsel;
+
+    fn status(self, heap: &dyn Heap) -> Result<Status<Morsel>> {
+        match self {
+            Self::Done(column) => Ok(Status::Done(Morsel {
+                result: Some(copy(heap, column.values)?),
+                ..Morsel::new(column.report)
+            })),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+impl Outcome for Reported {
+    type Done = Morsel;
+
+    fn status(self, _: &dyn Heap) -> Result<Status<Morsel>> {
+        match self {
+            Self::Done(report) => Ok(Status::Done(Morsel::new(report))),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+impl Outcome for Emitted {
+    type Done = Morsel;
+
+    fn status(self, heap: &dyn Heap) -> Result<Status<Morsel>> {
+        match self {
+            Self::Done(report) => Ok(Status::Done(Morsel::new(report))),
+            Self::Output(output) => copy(heap, output).map(Status::Output),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+impl Outcome for Worked {
+    type Done = Morsel;
+
+    fn status(self, heap: &dyn Heap) -> Result<Status<Morsel>> {
+        match self {
+            Self::More(report) => Ok(Status::Done(Morsel::new(report))),
+            Self::Done(report) => Ok(Status::Done(Morsel {
+                exhausted: true,
+                ..Morsel::new(report)
+            })),
+            Self::Output(output) => copy(heap, output).map(Status::Output),
+            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Failed(message) => failed(message),
+        }
+    }
+}
+
+/// Declares a type of resource and the module with its functions.
+macro_rules! resource {
+    (
+        $(#[$meta:meta])*
+        $module:ident: $type:ident = $interface:literal $name:literal {
+            $($function:ident: $function_name:literal -> $outcome:ident,)*
+            $(+ $create:ident: $create_name:literal -> $child:ident,)*
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $type {}
+
+        impl ResourceType for $type {
+            const INTERFACE: &'static str = concat!("dbdcx:functions/", $interface, "@0.1.0");
+            const NAME: &'static str = $name;
+        }
+
+        $(#[$meta])*
+        pub mod $module {
+            #[allow(unused_imports)]
+            use super::*;
+
+            $(
+                pub const $function: Function<$type, $outcome> = Function::new(
+                    concat!("dbdcx:functions/", $interface, "@0.1.0#[method]", $name, ".", $function_name),
+                    concat!("dbdcx:functions/", $interface, "@0.1.0#[method]", $name, ".", $function_name, "-resume"),
+                );
+            )*
+            $(
+                pub const $create: Create<$type, $child> = Create::new(
+                    concat!("dbdcx:functions/", $interface, "@0.1.0#[method]", $name, ".", $create_name),
+                );
+            )*
+        }
+    };
+}
+
+resource! {
+    /// One call of a function while the query is planned.
+    planned_call: PlannedCall = "planning" "call" {
+        DESCRIBE: "describe" -> Described,
+    }
+}
+
+resource! {
+    /// One call site.
+    operator: Operator = "execution" "operator" {
+        PREPARE: "prepare" -> Completion,
+        BEGIN_WORK: "begin-work" -> NextStep,
+        + CREATE_SCALAR_STEP: "create-scalar-step" -> ScalarStep,
+        + CREATE_INPUT_STEP: "create-input-step" -> InputStep,
+    }
+}
+
+resource! {
+    /// The step of a scalar function.
+    scalar_step: ScalarStep = "execution" "scalar-step" {
+        PREPARE: "prepare" -> Completion,
+        FINISH: "finish" -> Completion,
+        + CREATE_LOCAL: "create-local" -> ScalarStepLocal,
+    }
+}
+
+resource! {
+    /// A local of a scalar step.
+    scalar_step_local: ScalarStepLocal = "execution" "scalar-step-local" {
+        PREPARE: "prepare" -> Completion,
+        EVALUATE: "evaluate" -> Evaluated,
+        FINISH: "finish" -> Reported,
+    }
+}
+
+resource! {
+    /// The step of a table input.
+    input_step: InputStep = "execution" "input-step" {
+        PREPARE: "prepare" -> Completion,
+        FINISH: "finish" -> NextStep,
+        + CREATE_LOCAL: "create-local" -> InputStepLocal,
+    }
+}
+
+resource! {
+    /// A local of an input step.
+    input_step_local: InputStepLocal = "execution" "input-step-local" {
+        PREPARE: "prepare" -> Completion,
+        CONSUME: "consume" -> Emitted,
+        FINISH: "finish" -> Emitted,
+    }
+}
+
+resource! {
+    /// A work step that the extension asked for.
+    work_step: WorkStep = "execution" "work-step" {
+        PREPARE: "prepare" -> Completion,
+        FINISH: "finish" -> NextStep,
+        + CREATE_LOCAL: "create-local" -> WorkStepLocal,
+    }
+}
+
+resource! {
+    /// A local of a work step.
+    work_step_local: WorkStepLocal = "execution" "work-step-local" {
+        PREPARE: "prepare" -> Completion,
+        WORK: "work" -> Worked,
+        FINISH: "finish" -> Emitted,
+    }
+}
+
+/// The locals that take batches from the host.
+pub trait TakesBatches: ResourceType + Sized {
+    type Outcome: Outcome<Done = Morsel>;
+    const RESERVE: &'static str;
+    /// `evaluate` or `consume`
+    const FUNCTION: Function<Self, Self::Outcome>;
+}
+
+impl TakesBatches for ScalarStepLocal {
+    type Outcome = Evaluated;
+    const RESERVE: &'static str = "dbdcx:functions/execution@0.1.0#[method]scalar-step-local.reserve";
+    const FUNCTION: Function<Self, Evaluated> = scalar_step_local::EVALUATE;
+}
+
+impl TakesBatches for InputStepLocal {
+    type Outcome = Emitted;
+    const RESERVE: &'static str = "dbdcx:functions/execution@0.1.0#[method]input-step-local.reserve";
+    const FUNCTION: Function<Self, Emitted> = input_step_local::CONSUME;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -70,12 +440,15 @@ pub fn table_metadata(
     });
     metadata.arguments = Some(arguments.collect());
     let secrets = secrets.iter().map(|(secret_type, binding)| {
-        let mut secret = worker::SecretBindingT::default();
-        secret.type_ = Some((*secret_type).to_owned());
+        let mut secret = runtime::SecretBindingT::default();
+        secret.type_ = (*secret_type).to_owned();
         secret.binding = *binding;
         secret
     });
-    metadata.secrets = Some(secrets.collect());
+    // A table by key: sorted
+    let mut secrets: Vec<_> = secrets.collect();
+    secrets.sort_by(|a, b| a.type_.cmp(&b.type_));
+    metadata.secrets = Some(secrets);
     Ok(encode_metadata(&metadata))
 }
 
@@ -120,7 +493,7 @@ pub fn with_inputs(metadata: &[u8], inputs: usize) -> Result<Vec<u8>> {
     Ok(encode_metadata(&metadata))
 }
 
-/// The metadata for `prepare-query`: that of `describe-call` with the plan data of its description.
+/// The metadata for `operator`: that of `describe` with the plan data of its description.
 pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut metadata = decode_metadata(metadata)?;
     metadata.plan_data = plan_data.map(<[u8]>::to_vec);
@@ -224,7 +597,7 @@ pub struct Input {
     pub serial: bool,
 }
 
-/// What the test hosts use of the `Description` that `describe-call` returns.
+/// What the test hosts use of the `Description` that `describe` returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
     /// The names of the output columns
@@ -269,16 +642,6 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
     })
 }
 
-/// A work step returned by `begin-work` or `finish-step`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Step {
-    pub id: u32,
-    pub label: String,
-    pub emits: bool,
-    pub serial: bool,
-    pub estimated_total: Option<u64>,
-}
-
 /// The locals of a step if the host wants `wanted`: one if the step is serial, otherwise at least one.
 pub fn locals(wanted: usize, serial: bool) -> u32 {
     if serial {
@@ -288,97 +651,31 @@ pub fn locals(wanted: usize, serial: bool) -> u32 {
     }
 }
 
-pub fn parse_step(bytes: &[u8]) -> Result<Step> {
-    let step = flatbuffers::root::<fb::Step>(bytes).map_err(|e| Error::new(format!("invalid step: {e}")))?;
-    Ok(Step {
-        id: step.id(),
-        label: step.label().unwrap_or_default().to_owned(),
-        emits: step.emits(),
-        serial: step.serial(),
-        estimated_total: step.estimated_total(),
-    })
+pub fn is_scalar(metadata: &[u8]) -> Result<bool> {
+    let metadata = fb::root_as_metadata(metadata).map_err(Error::other)?;
+    Ok(metadata.kind() == fb::FunctionKind::Scalar)
 }
 
-/// A step payload, or none for `length = 0`.
-fn parse_next_step(bytes: &[u8]) -> Result<Option<Step>> {
-    if bytes.is_empty() {
-        Ok(None)
-    } else {
-        parse_step(bytes).map(Some)
-    }
-}
-
-/// The `StepSetup` of a work step.
-pub fn work_step_setup(step: &Step, parallelism: u32) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let label = builder.create_string(&step.label);
-    let work = fb::Step::create(
-        &mut builder,
-        &fb::StepArgs {
-            id: step.id,
-            label: Some(label),
-            emits: step.emits,
-            serial: step.serial,
-            unit: fb::ProgressUnit::None,
-            estimated_total: step.estimated_total,
-        },
-    );
-    let setup = fb::StepSetup::create(
-        &mut builder,
-        &fb::StepSetupArgs {
-            kind: fb::StepKind::Work,
-            step: Some(work),
-            parallelism,
-            ..Default::default()
-        },
-    );
-    builder.finish(setup, None);
-    builder.finished_data().to_vec()
-}
-
-/// The `StepSetup` of an input step.
-pub fn input_step_setup(input: u32, parallelism: u32) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let setup = fb::StepSetup::create(
-        &mut builder,
-        &fb::StepSetupArgs {
-            kind: fb::StepKind::Input,
-            input,
-            parallelism,
-            ..Default::default()
-        },
-    );
-    builder.finish(setup, None);
-    builder.finished_data().to_vec()
-}
-
-/// The `LocalStepSetup` of the local with this index.
-pub fn local_step_setup(index: u32) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let setup = fb::LocalStepSetup::create(&mut builder, &fb::LocalStepSetupArgs { index });
-    builder.finish(setup, None);
-    builder.finished_data().to_vec()
-}
-
-fn expect_handle(status: Status, what: &str) -> Result<u32> {
-    match status {
-        Status::Done { value, .. } if value != 0 => Ok(value),
-        other => Err(Error::new(format!("{what}: {other:?}"))),
-    }
-}
-
-fn expect_done(status: Status, what: &str) -> Result<()> {
-    match status {
-        Status::Done { .. } => Ok(()),
-        other => Err(Error::new(format!("{what}: {other:?}"))),
-    }
+/// Creates a resource with the metadata in the heap and runs a function of it to its end.
+async fn with_metadata<R: ResourceType, T: Outcome>(
+    host: Host<'_>,
+    function: Function<R, T>,
+    metadata: &[u8],
+) -> Result<(Resource<R>, T::Done)> {
+    let address = host.engine.put(0, metadata).await?;
+    let arguments = [address.into(), (metadata.len() as u32).into()];
+    let resource = host.engine.construct(0, &arguments).await?;
+    let done = host.complete(function, resource, &[]).await;
+    // The function is done: the extension does not read the metadata anymore
+    host.engine.free(0, address).await?;
+    Ok((resource, done?))
 }
 
 pub async fn describe_call(host: Host<'_>, metadata: &[u8]) -> Result<Description> {
-    let (_, payload, _) = host.complete(OP_DESCRIBE_CALL, 0, metadata).await?.done()?;
-    let mut description = parse_description(&payload)?;
-    let kind = fb::root_as_metadata(metadata).map_err(Error::other)?.kind();
-    if kind == fb::FunctionKind::Scalar && description.inputs.is_empty() {
+    let (call, description) = with_metadata(host, planned_call::DESCRIBE, metadata).await?;
+    host.engine.drop(0, call).await?;
+    let mut description = parse_description(&description)?;
+    if is_scalar(metadata)? && description.inputs.is_empty() {
         // The input of a scalar function is pipelined, and parallel unless it describes it as serial
         description.inputs.push(Input {
             breaking: false,
@@ -388,79 +685,91 @@ pub async fn describe_call(host: Host<'_>, metadata: &[u8]) -> Result<Descriptio
     Ok(description)
 }
 
-pub async fn prepare_query(host: Host<'_>, metadata: &[u8]) -> Result<u32> {
-    expect_handle(host.complete(OP_PREPARE_QUERY, 0, metadata).await?, "prepare-query")
+pub async fn prepare_operator(host: Host<'_>, metadata: &[u8]) -> Result<Resource<Operator>> {
+    let (operator, ()) = with_metadata(host, operator::PREPARE, metadata).await?;
+    Ok(operator)
 }
 
-pub async fn begin_work(host: Host<'_>, query: u32) -> Result<Option<Step>> {
-    let (_, payload, _) = host.complete(OP_BEGIN_WORK, query, &[]).await?.done()?;
-    parse_next_step(&payload)
-}
-
-pub async fn prepare_step(host: Host<'_>, query: u32, setup: &[u8]) -> Result<u32> {
-    expect_handle(host.complete(OP_PREPARE_STEP, query, setup).await?, "prepare-step")
-}
-
-pub async fn prepare_local_step_state(host: Host<'_>, step: u32, index: u32) -> Result<u32> {
-    expect_handle(
-        host.complete(OP_PREPARE_LOCAL_STEP_STATE, step, &local_step_setup(index))
-            .await?,
-        "prepare-local-step-state",
-    )
-}
-
-pub async fn destroy_local_step_state(engine: &(impl EngineExt + ?Sized), instance: usize, local: u32) -> Result<()> {
-    expect_done(
-        engine.step(instance, OP_DESTROY_LOCAL_STEP_STATE, local, &[]).await?,
-        "destroy-local-step-state",
-    )
-}
-
-pub async fn finish_step(host: Host<'_>, step: u32) -> Result<Option<Step>> {
-    let (_, payload, _) = host.complete(OP_FINISH_STEP, step, &[]).await?.done()?;
-    parse_next_step(&payload)
-}
-
-pub async fn destroy_step(engine: &(impl EngineExt + ?Sized), instance: usize, step: u32) -> Result<()> {
-    expect_done(engine.step(instance, OP_DESTROY_STEP, step, &[]).await?, "destroy-step")
-}
-
-pub async fn destroy_query(engine: &(impl EngineExt + ?Sized), instance: usize, query: u32) -> Result<()> {
-    expect_done(
-        engine.step(instance, OP_DESTROY_QUERY, query, &[]).await?,
-        "destroy-query",
-    )
-}
-
-/// A step prepared with `locals` locals: the step handle and the local handles.
-pub async fn prepare_step_with_locals(
+/// Creates and prepares the locals of a step.
+pub async fn prepare_locals<S: ResourceType, L: ResourceType>(
     host: Host<'_>,
-    query: u32,
-    setup: &[u8],
+    step: Resource<S>,
+    create: Create<S, L>,
+    prepare: Function<L, Completion>,
     locals: u32,
-) -> Result<(u32, Vec<u32>)> {
-    let handle = prepare_step(host, query, setup).await?;
+) -> Result<Vec<Resource<L>>> {
     let mut handles = Vec::new();
     for index in 0..locals {
-        handles.push(prepare_local_step_state(host, handle, index).await?);
+        let local = host.engine.create(0, create, step, &[index.into()]).await?;
+        host.complete(prepare, local, &[]).await?;
+        handles.push(local);
     }
-    Ok((handle, handles))
+    Ok(handles)
 }
 
-/// A work step prepared with `locals` locals: the step handle and the local handles.
-pub async fn prepare_work_step(host: Host<'_>, query: u32, step: &Step, locals: u32) -> Result<(u32, Vec<u32>)> {
-    prepare_step_with_locals(host, query, &work_step_setup(step, locals), locals).await
+/// Prepares a work step with `locals` locals.
+pub async fn prepare_work_step(
+    host: Host<'_>,
+    step: Resource<WorkStep>,
+    locals: u32,
+) -> Result<Vec<Resource<WorkStepLocal>>> {
+    host.complete(work_step::PREPARE, step, &[locals.into()]).await?;
+    let (create, prepare) = (work_step::CREATE_LOCAL, work_step_local::PREPARE);
+    prepare_locals(host, step, create, prepare, locals).await
 }
 
-/// Starts to consume a batch: writes it into the input buffer of the local, which must be idle.
-pub async fn consume(engine: &(impl EngineExt + ?Sized), instance: usize, local: u32, batch: &[u8]) -> Result<Status> {
+/// The arguments of `create-input-step`, without an estimate of the rows.
+pub fn input_step_arguments(input: u32, locals: u32) -> [Value; 4] {
+    [input.into(), locals.into(), Value::I32(0), Value::I64(0)]
+}
+
+/// The step of a table input prepared with `locals` locals.
+pub async fn prepare_input_step(
+    host: Host<'_>,
+    operator: Resource<Operator>,
+    input: u32,
+    locals: u32,
+) -> Result<(Resource<InputStep>, Vec<Resource<InputStepLocal>>)> {
+    let arguments = input_step_arguments(input, locals);
+    let step = host
+        .engine
+        .create(0, operator::CREATE_INPUT_STEP, operator, &arguments)
+        .await?;
+    host.complete(input_step::PREPARE, step, &[]).await?;
+    let (create, prepare) = (input_step::CREATE_LOCAL, input_step_local::PREPARE);
+    Ok((step, prepare_locals(host, step, create, prepare, locals).await?))
+}
+
+/// The step of a scalar function prepared with `locals` locals.
+pub async fn prepare_scalar_step(
+    host: Host<'_>,
+    operator: Resource<Operator>,
+    locals: u32,
+) -> Result<(Resource<ScalarStep>, Vec<Resource<ScalarStepLocal>>)> {
+    let step = host
+        .engine
+        .create(0, operator::CREATE_SCALAR_STEP, operator, &[locals.into()])
+        .await?;
+    host.complete(scalar_step::PREPARE, step, &[]).await?;
+    let (create, prepare) = (scalar_step::CREATE_LOCAL, scalar_step_local::PREPARE);
+    Ok((step, prepare_locals(host, step, create, prepare, locals).await?))
+}
+
+/// Writes a batch into the buffer that a local reserves for it, and calls `evaluate` or `consume`.
+pub async fn start_batch<L: TakesBatches>(
+    engine: &(impl EngineExt + ?Sized),
+    instance: usize,
+    local: Resource<L>,
+    batch: &[u8],
+) -> Result<Status<Morsel>> {
     let length = u32::try_from(batch.len()).map_err(Error::other)?;
-    let pointer = engine.input(instance, local, length).await?;
-    if pointer == 0 {
-        return Err(Error::new(format!(
-            "local {local} has no input buffer of {length} bytes"
-        )));
+    let arguments = with_self(engine.resources(), local, &[length.into()])?;
+    let address = engine.call(instance, L::RESERVE, &arguments).await?;
+    let buffer = Buffer::lift(engine.heap(), address)?;
+    if buffer.length < length {
+        return Err(Error::new(format!("{local:?} has no buffer of {length} bytes")));
     }
-    engine.heap().write(pointer, batch)?;
-    engine.step_raw(instance, OP_CONSUME, local, pointer, length).await
+    engine.heap().write(buffer.offset, batch)?;
+    let arguments = [buffer.offset.into(), length.into()];
+    engine.start(instance, L::FUNCTION, local, &arguments).await
 }

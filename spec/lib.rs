@@ -6,4 +6,4 @@ extern crate alloc;
 #[allow(clippy::all, unsafe_op_in_unsafe_fn, mismatched_lifetime_syntaxes, unused_imports)]
 mod schemas_generated;
 
-pub use schemas_generated::dbdcx::{functions, worker};
+pub use schemas_generated::dbdcx::{functions, runtime};

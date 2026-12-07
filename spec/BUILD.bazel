@@ -1,21 +1,27 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
-# The payload schemas. Generating their Rust code checks that they compile.
-exports_files(glob(["**/*.fbs"]))
+# The documents (.fbs) and the interfaces (.wit). Generating their Rust code checks that they compile.
+exports_files(
+    glob([
+        "**/*.fbs",
+        "**/*.wit",
+    ]),
+    visibility = ["//visibility:public"],
+)
 
 genrule(
     name = "schemas_rust",
     srcs = [
         "functions/functions.fbs",
-        "worker/worker.fbs",
+        "runtime/runtime.fbs",
     ],
-    # One file with every namespace (--gen-all), so the functions code finds the worker types
+    # One file with every namespace (--gen-all), so the functions code finds the runtime types
     outs = ["schemas_generated.rs"],
     cmd = "$(execpath @flatbuffers//:flatc) --rust --gen-all --gen-object-api -o $(RULEDIR) $(location functions/functions.fbs) && mv $(RULEDIR)/functions_generated.rs $@",
     tools = ["@flatbuffers//:flatc"],
 )
 
-# The schemas for Rust, for workers (wasm32) and hosts
+# The schemas for Rust, for extensions (wasm32) and hosts
 rust_library(
     name = "schemas",
     srcs = [

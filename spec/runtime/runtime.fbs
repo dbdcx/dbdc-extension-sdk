@@ -1,31 +1,10 @@
-// Payloads shared by every capability of dbdcx 0.1.0: the extension manifest, secrets at a call site, and the layout
-// of reports. Types and values are Arrow (functions contract, Arrow). Normative description: docs/contract/worker/v0.1.0.md
+// The documents that every capability of dbdcx 0.1.0 shares: the extension manifest, and secrets at a call site. Types
+// and values are Arrow (functions contract, Arrow). Normative description: docs/contract/runtime/v0.1.0.md
 
-namespace dbdcx.worker;
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Step ABI: the numbers of `dbdcx_worker_step`. Never serialized; the schema is their single source for every language.
-
-/// The operations of the worker contract, the range 0x0000-0x00ff of every capability's operations.
-enum WorkerOperation : ushort {
-    Resume = 0,
-    Cancel = 1,
-}
-
-/// The statuses that `dbdcx_worker_step` returns. Every positive status is an error; `Error` is the one the SDKs use.
-enum StepStatus : int {
-    /// Suspended, yielded to the host
-    Yield = -3,
-    /// Suspended, waiting on an HTTP request
-    Http = -2,
-    /// Suspended, output offered
-    Output = -1,
-    Ok = 0,
-    Error = 1,
-}
+namespace dbdcx.runtime;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Manifest: the custom section `dbdcx-manifest`, read by the host without running the worker
+// Manifest: the custom section `dbdcx-manifest`, read by the host without running the extension
 
 table Capability {
     /// E.g. "functions".
@@ -80,7 +59,7 @@ table SecretType {
     providers: [string];
     /// How the host applies a secret of this type to an HTTP request; all entries apply in order.
     http_auth: [HttpAuth];
-    /// Whether the worker may read the fields (dbdcx:worker/secrets). Secrets must also allow it.
+    /// Whether the extension may read the fields (dbdcx:runtime/secrets). Secrets must also allow it.
     readable: bool;
 }
 
@@ -100,33 +79,13 @@ root_type Manifest;
 // ---------------------------------------------------------------------------------------------------------------------
 // Secrets at a call site, in the metadata of capabilities
 
-/// A secret type the call site may use. The worker passes `binding` to dbdcx:worker/http and dbdcx:worker/secrets;
+/// A secret type the call site may use. The extension passes `binding` to dbdcx:runtime/http and dbdcx:runtime/secrets;
 /// it never learns the secret's name or values unless it reads them.
 table SecretBinding {
     /// The secret type, without the extension prefix.
-    type: string;
+    type: string (key);
     /// Nonzero id, valid for the planning operation or the execution whose metadata holds it.
     binding: uint;
     /// Set when the user named a secret for the call; otherwise the host resolves one per request.
     explicit: bool;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Report: a raw little-endian struct at WorkerResult.report, not a FlatBuffer; declared here to fix its layout
-
-struct ReportHeader {
-    /// Bit 0 done, bit 1 has estimated_total, bit 2 has status.
-    flags: uint;
-    metric_count: uint;
-    progress: ulong;
-    estimated_total: ulong;
-    status_ptr: uint;
-    status_len: uint;
-}
-
-/// `metric_count` of these follow the header.
-struct ReportMetric {
-    id: uint;
-    reserved: uint;
-    value: ulong;
 }

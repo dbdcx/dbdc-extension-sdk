@@ -1,4 +1,4 @@
-# Crate universe @crates of the repository: host tools and tests (native) and workers (wasm32-wasip1-threads).
+# Crate universe @crates of the repository: host tools and tests (native) and extensions (wasm32-wasip1-threads).
 #
 # The specs below are the only place that declares crate versions and features. BUILD files pick crates with
 # @crates//:<name>. After editing a spec, repin: CARGO_BAZEL_REPIN=1 bazel build //...
@@ -7,7 +7,14 @@ crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", iso
 # Payloads (spec/*.fbs); must match the flatc of MODULE.bazel
 crate.spec(package = "flatbuffers", version = "=25.12.19")
 
-# Types and values: Arrow IPC streams (settings, arguments, input, output), in workers and hosts
+# The bindings of the interfaces (spec/*/*.wit): the runtime of wit-bindgen in extensions, and the generator in
+# //spec/bindgen. They must have the same version
+crate.spec(package = "wit-bindgen", default_features = False, features = ["realloc"], version = "=0.64.0")
+crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
+crate.spec(package = "wit-bindgen-rust", version = "=0.64.0")
+crate.spec(package = "anyhow", version = "1")
+
+# Types and values: Arrow IPC streams (settings, arguments, input, output), in extensions and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-buffer", default_features = False, version = "=60.1.0")
 # Only for results as text in the browser test host
@@ -18,7 +25,7 @@ crate.spec(package = "arrow-schema", default_features = False, version = "=60.1.
 # The coroutine scheduler of the host core (FuturesUnordered)
 crate.spec(package = "futures", default_features = False, features = ["alloc", "async-await"], version = "0.3")
 
-# The memory limits of a worker module, read by hosts that create its memory (the browser host module)
+# The memory limits of an extension module, read by hosts that create its memory (the browser host module)
 crate.spec(package = "wasmparser", version = "0.243")
 
 # The browser host module; wasm-bindgen must match the CLI of rules_rust_wasm_bindgen (MODULE.bazel)
@@ -29,7 +36,7 @@ crate.spec(package = "wasm-bindgen-futures", version = "0.4")
 # The engine of the native test host: shared memories, threads, epoch interruption
 crate.spec(package = "wasmtime", version = "=51.0.1")
 
-# Optimize the compiler of wasmtime in every compilation mode: the native tests compile a worker module per test, which
+# Optimize the compiler of wasmtime in every compilation mode: the native tests compile an extension per test, which
 # takes minutes on a CI runner with an unoptimized Cranelift
 [
     crate.annotation(
@@ -56,7 +63,7 @@ crate.spec(package = "wasmtime", version = "=51.0.1")
 # random_get of the preview1 shim
 crate.spec(package = "getrandom", version = "0.3")
 
-# Native I/O of the native test host (HTTP of workers)
+# Native I/O of the native test host (HTTP of extensions)
 crate.spec(package = "tokio", features = ["rt-multi-thread", "sync", "time", "macros"], version = "1")
 
 # HTTP to real servers, for tests of extensions against emulators and services

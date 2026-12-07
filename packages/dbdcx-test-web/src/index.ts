@@ -4,14 +4,14 @@ import type { HostRequest, HostResponse } from './protocol';
 
 /// The summary of a run of a call site.
 export interface RunSummary {
-    /// The output columns that describe-call returned
+    /// The output columns that `describe` returned
     columns: string[];
     outputs: string[];
     /// The values of the outputs that are Arrow streams with a BigInt column
     values: (number | null)[][];
     progress: number;
     metrics: Record<string, number>;
-    steps: number;
+    calls: number;
     httpWaits: number;
     yields: number;
     migrations: number;
@@ -19,6 +19,8 @@ export interface RunSummary {
     maxRunning: number;
     liveRequests: number;
     droppedRequests: number;
+    /// The resources that the host has not dropped
+    liveResources: number;
     /// Whether the request gate opened because enough requests were in flight
     gateOpened: boolean;
 }

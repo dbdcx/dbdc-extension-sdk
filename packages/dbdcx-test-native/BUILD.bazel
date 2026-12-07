@@ -31,7 +31,10 @@ rust_test(
     srcs = ["tests/threads.rs"],
     data = ["//packages/dbdcx-test-extensions/probe"],
     env = {"DBDCX_PROBE_WASM": "$(rootpath //packages/dbdcx-test-extensions/probe)"},
-    deps = [":dbdcx_test_native"],
+    deps = [
+        ":dbdcx_test_native",
+        "//packages/dbdcx-test-core:dbdcx_test_core",
+    ],
 )
 
 [

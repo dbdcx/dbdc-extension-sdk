@@ -19,7 +19,7 @@ use dbdcx::functions::{
     BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata, Morsel,
     StepOptions, StepSetup, Unit, WorkStep,
 };
-use dbdcx::worker::http::Request;
+use dbdcx::runtime::http::Request;
 
 pub use inputs::{EnrichRows, FetchRows, SumRows};
 pub use simple::{BatchNumber, Double, Integers, NumberJson, PageLength};
@@ -57,7 +57,7 @@ impl Function for FetchPages {
         no_columns()
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
         Ok(Self {
             next: AtomicU32::new(0),
@@ -101,7 +101,7 @@ impl Function for Rendezvous {
         no_columns()
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let parties = u32::try_from(setting(metadata, "parties")?).map_err(|_| Error::new("too many parties"))?;
         Ok(Self {
             arrived: AtomicU32::new(0),
@@ -153,7 +153,7 @@ impl Function for CountLocals {
         no_columns()
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             serial: setting(metadata, "serial")? == 1,
             locals: 0,
@@ -219,7 +219,7 @@ impl Function for DescribeInputs {
         })
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self)
     }
 }
@@ -235,7 +235,7 @@ impl Function for WaitForYieldRequest {
         no_columns()
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -275,7 +275,7 @@ impl Function for SpinUntilFlag {
         no_columns()
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -312,7 +312,7 @@ impl Function for Chain {
         no_columns()
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let steps = u32::try_from(setting(metadata, "steps")?).map_err(|_| Error::new("too many steps"))?;
         Ok(Self { steps })
     }
@@ -367,10 +367,10 @@ async fn fetch_page(cx: &HostContext, page: u32) -> Result<String, Error> {
     String::from_utf8(response.body).map_err(|_| Error::new(format!("page {page} is not UTF-8")))
 }
 
-/// Waits on HTTP in every operation around the morsels; the `finish` of step 1 also yields. Page 0 is the query state,
-/// pages 1 and 2 belong to the steps with these numbers, page 3 to each local. Step 1 finishes with page 4, work begins
-/// with page 5. Each step has one morsel, which emits the pages of the query, `begin_work`, its step, its local and the
-/// `finish` of the step before it.
+/// Waits on HTTP in every operation around the morsels; the `finish` of step 1 also yields. Page 0 is the operator
+/// state, pages 1 and 2 belong to the steps with these numbers, page 3 to each local. Step 1 finishes with page 4, work
+/// begins with page 5. Each step has one morsel, which emits the pages of the operator, `begin_work`, its step, its
+/// local and the `finish` of the step before it.
 pub struct FetchInLifecycle {
     page: String,
 }
@@ -380,7 +380,7 @@ impl Function for FetchInLifecycle {
         no_columns()
     }
 
-    async fn prepare_query(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
         let page = fetch_page(cx, 0).await?;
         Ok(Self { page })
     }
@@ -400,7 +400,7 @@ impl Function for FetchInLifecycle {
 
 struct FetchedStep {
     number: u32,
-    /// The pages of the query and of `begin_work`
+    /// The pages of the operator and of `begin_work`
     before: String,
     /// The page of this step, once it is prepared
     page: String,
@@ -469,7 +469,7 @@ impl Function for InferSchema {
         })
     }
 
-    async fn prepare_query(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let page = metadata
             .plan_data()
             .ok_or_else(|| Error::new("the plan data is missing"))?;
@@ -512,7 +512,7 @@ impl Function for ReadSecret {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Utf8, true)]))
     }
 
-    async fn prepare_query(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
         let (field, url) = (metadata.string_argument(0)?, metadata.string_argument(1)?);
         let binding = metadata.secret("credentials").ok_or("the call has no credentials")?;
         Ok(Self {
@@ -561,7 +561,7 @@ impl Function for LockHold {
         no_columns()
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -607,7 +607,7 @@ impl Function for LockTouch {
         no_columns()
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -633,6 +633,69 @@ impl WorkStep for LockTouch {
     }
 }
 
+static LIVE_STEPS: AtomicU32 = AtomicU32::new(0);
+static LIVE_LOCALS: AtomicU32 = AtomicU32::new(0);
+
+/// Counts itself while it lives.
+pub struct Counted(&'static AtomicU32);
+
+impl Counted {
+    fn new(live: &'static AtomicU32) -> Self {
+        live.fetch_add(1, Ordering::Relaxed);
+        Self(live)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Emits how many of its steps and locals live in the runtime, e.g. `1 steps, 2 locals`.
+pub struct LiveStates {
+    _step: Counted,
+}
+
+impl Function for LiveStates {
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
+    }
+
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self {
+            _step: Counted::new(&LIVE_STEPS),
+        })
+    }
+
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for LiveStates {
+    type LocalState = Counted;
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("count what lives")
+    }
+
+    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<Counted, Error> {
+        Ok(Counted::new(&LIVE_LOCALS))
+    }
+
+    async fn work(&self, _: &mut Counted, cx: &mut Context) -> Result<Morsel, Error> {
+        let (steps, locals) = (&LIVE_STEPS, &LIVE_LOCALS);
+        let live = format!(
+            "{} steps, {} locals",
+            steps.load(Ordering::Relaxed),
+            locals.load(Ordering::Relaxed)
+        );
+        cx.emit(live.into_bytes()).await?;
+        Ok(Morsel::Done)
+    }
+}
+
 dbdcx::export! {
     scalar "double" => Double,
     scalar "page_length" => PageLength,
@@ -654,4 +717,5 @@ dbdcx::export! {
     table "fetch_in_lifecycle" => FetchInLifecycle,
     table "infer_schema" => InferSchema,
     table "read_secret" => ReadSecret,
+    table "live_states" => LiveStates,
 }

@@ -1,7 +1,7 @@
-"""Extensions: Rust crates built for wasm32-wasip1-threads with the worker side of dbdcx.
+"""Extensions: Rust crates built for wasm32-wasip1-threads with the guest side of dbdcx.
 
 `dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1_threads, linked with the
-thread attach of dbdcx-wasi-threads and an explicit memory maximum (worker contract), and names the module `<name>.wasm`.
+thread attach of dbdcx-wasi-threads and an explicit memory maximum (runtime contract), and names the module `<name>.wasm`.
 BUILD files load it from defs.bzl.
 """
 
@@ -21,7 +21,7 @@ _wasip1_threads_transition = transition(
     outputs = ["//command_line_option:platforms"],
 )
 
-def _worker_module_impl(ctx):
+def _extension_module_impl(ctx):
     # wasm32-wasip1 has the same constraints, so Bazel selects it silently if the threads toolchain is not registered.
     # rules_rust reads toolchains only from the root module.
     triple = ctx.attr._rust_toolchain[0][platform_common.ToolchainInfo].target_triple.str
@@ -36,8 +36,8 @@ def _worker_module_impl(ctx):
     ctx.actions.symlink(output = output, target_file = modules[0])
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
 
-worker_module = rule(
-    implementation = _worker_module_impl,
+extension_module = rule(
+    implementation = _extension_module_impl,
     doc = "The .wasm of a rust_shared_library built for wasm32-wasip1-threads.",
     attrs = {
         "library": attr.label(mandatory = True, cfg = _wasip1_threads_transition),
@@ -74,7 +74,7 @@ def dbdcx_rust(name, srcs, deps = [], crate_name = None, max_memory_bytes = 64 *
         tags = ["manual"],
         **kwargs
     )
-    worker_module(
+    extension_module(
         name = name,
         library = ":" + name + "_library",
         visibility = visibility,

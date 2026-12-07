@@ -1,12 +1,18 @@
 // The messages between the workers of the browser test host.
 //
 // The page talks to the host worker (index.ts ↔ host_worker.ts); the host worker talks to one instance worker per
-// instance of the extension (engine.ts ↔ instance_worker.ts). An instance worker calls the host's imports
-// synchronously: it posts `import` and waits on the signal of its channel; the host worker writes the value and wakes
-// it.
+// instance of the extension (engine.ts ↔ instance_worker.ts). An instance worker calls functions of the host
+// synchronously: it posts `import` and waits on the signal of its channel; the host worker runs the function, which
+// writes its result into the memory of the extension or returns a number, and wakes it.
 
-/// Int32 signal at byte 0, BigInt64 value at byte 8.
-export const CHANNEL_BYTES = 16;
+/// An Int32 signal, which is 0 while the host runs the function, then 1, or 2 if it failed; and an Int32 result.
+export const CHANNEL_BYTES = 8;
+
+/// An argument of a function of the host: those for resources get the name of the resource.
+export type HostArgument = number | string;
+
+/// An argument of an export: a bigint for 64 bits.
+export type CoreValue = number | bigint;
 
 export type ToInstance =
     | {
@@ -17,16 +23,16 @@ export type ToInstance =
           role: 'owner' | 'attached';
           startArgument: number;
       }
-    | { type: 'call'; id: number; name: string; args: number[] }
+    | { type: 'call'; id: number; name: string; args: CoreValue[] }
     | { type: 'reserve'; id: number; stackBytes: number }
     | { type: 'exit'; id: number; threadId: number; startArgument: number };
 
 export type FromInstance =
-    | { type: 'ready'; result: number; yieldFlag: number }
+    | { type: 'ready'; yieldFlag: number }
     | { type: 'done'; id: number; value: number }
     | { type: 'reserved'; id: number; handle: number; threadId: number; startArgument: number }
     | { type: 'failed'; id: number; error: string }
-    | { type: 'import'; name: string; args: number[] };
+    | { type: 'import'; name: string; args: HostArgument[] };
 
 /// A secret that the extension can read, for URLs that start with the scope.
 export interface Secret {

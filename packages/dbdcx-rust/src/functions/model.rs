@@ -1,4 +1,4 @@
-//! Steps, step and local setups, descriptions and metadata, and their FlatBuffers (spec/functions/functions.fbs).
+//! Steps, step and local setups, and the documents: descriptions and metadata (spec/functions/functions.fbs).
 
 use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_ipc::writer::StreamWriter;
@@ -7,7 +7,8 @@ use dbdcx_schemas::functions as fb;
 use flatbuffers::FlatBufferBuilder;
 
 use super::Kind;
-use crate::worker::abi::Error;
+use crate::bindings::dbdcx::functions::types as wit;
+use crate::runtime::Error;
 
 /// The name of the output column of scalar functions.
 pub(super) const RESULT: &str = "result";
@@ -74,40 +75,17 @@ impl StepOptions {
         self.estimated_total = Some(total);
         self
     }
-
-    /// The `Step` with this id.
-    pub(crate) fn encode(&self, id: u32) -> Vec<u8> {
-        let mut builder = FlatBufferBuilder::new();
-        let label = builder.create_string(&self.label);
-        let unit = match self.unit {
-            Unit::None => fb::ProgressUnit::None,
-            Unit::Rows => fb::ProgressUnit::Rows,
-            Unit::Bytes => fb::ProgressUnit::Bytes,
-            Unit::Items => fb::ProgressUnit::Items,
-        };
-        let step = fb::Step::create(
-            &mut builder,
-            &fb::StepArgs {
-                id,
-                label: Some(label),
-                emits: self.emits,
-                serial: self.serial,
-                unit,
-                estimated_total: self.estimated_total,
-            },
-        );
-        builder.finish(step, None);
-        builder.finished_data().to_vec()
-    }
 }
 
-/// The step that the host prepares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StepKind {
-    /// The step of this table input.
-    Input(u32),
-    /// The work step with this id, which the extension returned.
-    Work(u32),
+impl From<Unit> for wit::ProgressUnit {
+    fn from(unit: Unit) -> Self {
+        match unit {
+            Unit::None => Self::None,
+            Unit::Rows => Self::Rows,
+            Unit::Bytes => Self::Bytes,
+            Unit::Items => Self::Items,
+        }
+    }
 }
 
 /// What the host tells a step when it prepares it.
@@ -119,41 +97,11 @@ pub struct StepSetup {
     pub estimated_rows: Option<u64>,
 }
 
-impl StepSetup {
-    pub(crate) fn decode(bytes: &[u8]) -> Result<(StepKind, Self), Error> {
-        let setup =
-            flatbuffers::root::<fb::StepSetup>(bytes).map_err(|e| Error::new(format!("invalid StepSetup: {e}")))?;
-        let kind = match setup.kind() {
-            fb::StepKind::Input => StepKind::Input(setup.input()),
-            fb::StepKind::Work => StepKind::Work(
-                setup
-                    .step()
-                    .ok_or_else(|| Error::new("a work StepSetup without its step"))?
-                    .id(),
-            ),
-            other => return Err(Error::new(format!("unknown step kind {}", other.0))),
-        };
-        let setup = Self {
-            parallelism: setup.parallelism(),
-            estimated_rows: setup.estimated_rows(),
-        };
-        Ok((kind, setup))
-    }
-}
-
 /// What the host tells a step when it prepares a local.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalStepSetup {
     /// The index of the local among the step's locals, from 0.
     pub index: u32,
-}
-
-impl LocalStepSetup {
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let setup = flatbuffers::root::<fb::LocalStepSetup>(bytes)
-            .map_err(|e| Error::new(format!("invalid LocalStepSetup: {e}")))?;
-        Ok(Self { index: setup.index() })
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,8 +168,8 @@ pub struct Description {
     /// One per table input, in input order. A scalar function may describe its input 0.
     pub inputs: Vec<InputDescriptor>,
     pub metrics: Vec<MetricDescriptor>,
-    /// Bytes for `prepare_query` ([`Metadata::plan_data`]). They may be cached with the plan and used in other workers:
-    /// no handles, addresses, secret bindings or secret values.
+    /// Bytes for `prepare_operator` ([`Metadata::plan_data`]). They may be cached with the plan and used in other
+    /// runtimes: no handles, addresses, secret bindings or secret values.
     pub plan_data: Option<Vec<u8>>,
 }
 
@@ -327,7 +275,7 @@ impl Metadata {
         }
     }
 
-    /// In `prepare_query`: the plan data that `describe_call` returned for this call, if any.
+    /// In `prepare_operator`: the plan data that `describe_call` returned for this call, if any.
     pub fn plan_data(&self) -> Option<&[u8]> {
         self.root().plan_data().map(|bytes| bytes.bytes())
     }
@@ -380,11 +328,14 @@ impl Metadata {
             .ok_or_else(|| invalid("must be a string that is not NULL"))
     }
 
-    /// The binding of a secret type, for [`Request::secret`](crate::worker::http::Request::secret); None if the call
+    /// The binding of a secret type, for [`Request::secret`](crate::runtime::http::Request::secret); None if the call
     /// site has none of this type.
     pub fn secret(&self, secret_type: &str) -> Option<u32> {
-        let mut secrets = self.root().secrets()?.iter();
-        secrets.find(|s| s.type_() == Some(secret_type)).map(|s| s.binding())
+        let secret = self
+            .root()
+            .secrets()?
+            .lookup_by_key(secret_type, |secret, key| secret.key_compare_with_value(key))?;
+        Some(secret.binding())
     }
 }
 

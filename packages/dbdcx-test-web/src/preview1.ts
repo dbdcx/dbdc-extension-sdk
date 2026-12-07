@@ -1,4 +1,4 @@
-// The limited preview1 services of the worker contract: clocks, randomness, empty arguments and environment,
+// The limited preview1 services of the runtime contract: clocks, randomness, empty arguments and environment,
 // discarded output; every other function returns ENOSYS.
 
 const ENOSYS = 52;

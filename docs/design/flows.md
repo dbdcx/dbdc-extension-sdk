@@ -1,65 +1,65 @@
 # Flows
 
-Representative data flows during execution, from the contracts ([worker](../contract/worker/v0.1.0.md),
+Representative data flows during execution, from the contracts ([runtime](../contract/runtime/v0.1.0.md),
 [functions](../contract/functions/v0.1.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
 
 ## A Call Is Planned
 
-While the database plans the query, `describe-call` returns the output schema of the call. A function that infers its
-schema from the data waits on HTTP here. The plan data travels with the plan, as bytes, to `prepare-query`, possibly in
-another worker.
+While the database plans the query, `describe` returns the output schema of the call. A function that infers its schema
+from the data waits on HTTP here. The plan data travels with the plan, as bytes, to the `operator`, possibly in another
+runtime.
 
 ```mermaid
 sequenceDiagram
     participant P as Planner of the host
-    participant W as Worker
+    participant R as Runtime
     participant E as Execution of the host
-    P->>W: step(describe-call, input = Metadata)
+    P->>R: call(Metadata): describe
     opt the schema depends on the data, e.g. a file header
-        W-->>P: -2, record = {request, continuation}
+        R-->>P: waiting(http request)
         Note over P: sends the request, keeps the metadata
-        P->>W: step(resume, continuation), on any instance
+        P->>R: call: describe-resume, on any instance
     end
-    W-->>P: 0, Description {schema, inputs, metrics, plan_data}
+    R-->>P: done(Description {schema, inputs, metrics, plan_data})
+    P->>R: drop the call
     P->>P: plan the query with the schema and the input modes
     P->>E: plan, with plan_data
-    E->>W: step(prepare-query, input = Metadata + plan_data)
-    W-->>E: 0, query handle
+    E->>R: operator(Metadata + plan_data): prepare
+    R-->>E: done
 ```
 
 ## A Call Site Starts
 
-The metadata travels once more, to `prepare-query`, now with the plan data; the guest copies what it keeps, the host
-frees the input when the operation ended. Handles and steps come back through the result record; the host tells each
-step and local what it knows in `StepSetup` and `LocalStepSetup`. Every prepare operation may wait on HTTP or yield
-before it returns its handle; the diagram shows it once, for the query state.
+The metadata travels once more, to the `operator`, now with the plan data; the guest copies what it keeps, the host
+frees them when `prepare` ended. Creating a resource returns its handle at once. Every `prepare` may wait on HTTP or
+yield; the diagram shows it once, for the operator.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
     participant M as Shared heap
-    participant W as Worker (instance 0)
-    H->>W: dbdcx_worker_alloc(n)
+    participant R as Runtime (instance 0)
+    H->>R: heap: alloc(n)
     H->>M: write Metadata (name, kind, arguments) and Arrow parts (scalar arguments, settings, schemas)
-    H->>W: step(prepare-query, input = metadata)
-    W->>M: parse Metadata, decode Arrow settings and constants
+    H->>R: operator: constructor(metadata)
+    R->>H: [resource-new]operator(address) → handle
+    R-->>H: handle
+    H->>R: operator: prepare
+    R->>M: parse Metadata, decode Arrow settings and constants
     opt the function loads something, e.g. a model
-        W-->>H: -2, record = {request, continuation}
+        R-->>H: waiting(http request)
         Note over H: sends the request, keeps the metadata
-        H->>W: step(resume, continuation), on any instance
+        H->>R: operator: prepare-resume, on any instance
     end
-    W->>M: query state, registered under a handle
-    W-->>H: 0, record.value = query handle
-    H->>W: dbdcx_worker_free(metadata)
-    H->>W: step(begin-work, query)
-    W->>M: Step FlatBuffer as terminal payload (or none)
-    W-->>H: 0, record = {payload, length}
-    H->>M: copy Step
-    H->>W: dbdcx_worker_free(payload)
-    H->>W: step(prepare-step, query, input = StepSetup {work, step, parallelism})
-    W-->>H: 0, record.value = step handle
-    H->>W: step(prepare-local-step-state, step, input = LocalStepSetup {index})
-    W-->>H: 0, record.value = local handle
+    R-->>H: done
+    H->>R: heap: free(metadata)
+    H->>R: operator: begin-work
+    R-->>H: done(work step, label, emits, serial), or done(none)
+    H->>M: read the result, then free it with cabi_post
+    H->>R: work-step: prepare(locals)
+    R-->>H: done
+    H->>R: work-step: create-local(index), then its prepare
+    R-->>H: done
 ```
 
 ## An Input Morsel With Output
@@ -72,26 +72,26 @@ resumes; the guest frees it afterwards. The report closes the morsel.
 sequenceDiagram
     participant H as Host
     participant M as Shared heap
-    participant W as Worker
-    H->>W: dbdcx_worker_input(local, n)
-    W-->>H: offset of the local's input buffer
+    participant R as Runtime
+    H->>R: input-step-local: reserve(n)
+    R-->>H: the local's input buffer
     H->>M: write the batch (Arrow IPC stream)
-    H->>W: step(consume, local, offset, n)
-    W->>M: decode the batch in place (borrowed views)
-    W->>M: build an output stream (Arrow IPC)
-    W-->>H: -1, record = {output offset, length, continuation}
+    H->>R: input-step-local: consume(buffer)
+    R->>M: decode the batch in place (borrowed views)
+    R->>M: build an output stream (Arrow IPC)
+    R-->>H: output(buffer)
     H->>M: copy the output, pass it downstream
-    H->>W: step(resume, continuation)
-    W->>M: free the output, write the report (progress, metrics, status)
-    W-->>H: 0, record.report = report offset
-    H->>M: read the report
+    H->>R: input-step-local: consume-resume
+    R->>M: free the output
+    R-->>H: done(report {progress, metrics, status})
+    H->>M: read the report, then free it with cabi_post
     Note over H,M: the input buffer is the local's again: the next batch reuses it
 ```
 
 ## Instances
 
 The owner initializes the heap once; every further instance attaches to a thread reserved by the owner and gets its
-own stack, TLS and yield flag. Any instance can then run any step.
+own stack, TLS and yield flag. Any instance can then run any call.
 
 ```mermaid
 sequenceDiagram
@@ -105,105 +105,109 @@ sequenceDiagram
     H->>N: instantiate on the shared memory (data initialized once, not again)
     H->>N: dbdcx_thread_attach(start_argument)
     Note over N: stack pointer and TLS of the reserved thread
-    H->>N: dbdcx_worker_yield_flag()
-    Note over H,N: ... steps ...
+    H->>N: heap: yield-flag()
+    Note over H,N: ... calls ...
     H->>N: wasi_thread_start(thread id, start_argument)
     H->>O: dbdcx_thread_join(thread handle)
 ```
 
 ## A Call Site: Steps And Morsels
 
-A function is an operator made of steps, each parallel inside. The input steps belong to the pipelines of the plan,
-whose threads call `consume` as batches arrive; each step's `finish-step` names at most one next work step; `begin-work`
-begins the final chain once every input is done. `finish-*` runs on the success path, `destroy-*` always. Everything in
-the diagram may suspend, except `destroy-*`.
+A table function is an operator made of steps, each parallel inside. The input steps belong to the pipelines of the
+plan, whose threads call `consume` as batches arrive; `finish` of a step names at most one next work step; `begin-work`
+begins the final chain once every input is done. `finish` runs on the success path, dropping always. Everything in the
+diagram may wait, except creating and dropping.
 
 ```mermaid
 flowchart TD
-    query[prepare-query] --> inputs
+    operator[operator: prepare] --> breaking
     subgraph inputs [input steps, planned by the host]
-        breaking[breaking inputs, possibly in parallel] --> pipelined[pipelined input]
+        breaking[breaking inputs, possibly in parallel] --> pipelined[pipelined inputs]
+        subgraph input [one input step]
+            inputstep[input-step: prepare] --> inputlocal[input-step-local × n: prepare]
+            inputlocal --> consume[reserve, consume batch]
+            consume --> consume
+            consume -- input exhausted --> inputfinish[input-step-local: finish, drop]
+            inputfinish --> inputend[input-step: finish → work step?, drop]
+        end
     end
-    inputs --> first[begin-work → step?]
-    first -- step --> preparestep
-    subgraph one [one step]
-        preparestep[prepare-step] --> locals[prepare-local-step-state × n]
-        locals --> morsels{input step?}
-        morsels -- yes --> consume[consume batch]
-        morsels -- no --> work[work → report]
-        consume --> consume
+    pipelined --> first[operator: begin-work → work step?]
+    first -- work step --> workstep
+    subgraph one [one work step]
+        workstep[work-step: prepare] --> worklocal[work-step-local × n: prepare]
+        worklocal --> work[work]
         work -- more --> work
-        consume -- input exhausted --> finishlocal[finish-local-step-state, destroy-local-step-state]
-        work -- done --> finishlocal
-        finishlocal --> finishstep[finish-step → next step?]
-        finishstep --> destroystep[destroy-step]
+        work -- done --> workfinish[work-step-local: finish, drop]
+        workfinish --> workend[work-step: finish → work step?, drop]
     end
-    destroystep -- next step --> preparestep
-    destroystep -- none --> destroy[destroy-query]
-    first -- none --> destroy
+    workend -- next work step --> workstep
+    workend -- none --> dropped[drop the operator]
+    first -- none --> dropped
 ```
 
-## An Operation That Suspends
+The work steps that follow an input step, its tail, run like those of `begin-work`.
 
-Every suspension returns from the step: the instance is free, the operation's state is a future in the heap, and the
-continuation resumes on any instance. The diagram shows a morsel. `describe-call`, the prepare operations, `begin-work`
-and `finish-step` have the same states without Output, and end with a description, a handle or the next step instead of
-a report. The functions contract has the full sequence of a table function.
+## A Call That Waits
+
+A function that waits returns: the instance is free, what the function keeps is in the heap, and its `-resume` continues
+it on any instance. The diagram shows a morsel. `describe`, `prepare`, `begin-work` and `finish` of a step have the same
+states without Output. The functions contract has the full sequence of a table function.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Running: step(work)
-    Running --> Output: -1 output offered
-    Running --> Http: -2 waiting on HTTP
-    Running --> Yielded: -3 yield flag
-    Output --> Running: host took the output → resume (any instance)
-    Http --> Running: request ready → resume (any instance)
-    Yielded --> Running: rescheduled → resume (any instance)
-    Output --> Canceled: cancel
-    Http --> Canceled: cancel
-    Yielded --> Canceled: cancel
-    Running --> [*]: 0 report
+    [*] --> Running: work
+    Running --> Output: output(buffer)
+    Running --> Http: waiting(http)
+    Running --> Yielded: waiting(turn), after the yield flag
+    Output --> Running: host took the output → work-resume (any instance)
+    Http --> Running: request ready → work-resume (any instance)
+    Yielded --> Running: rescheduled → work-resume (any instance)
+    Output --> Canceled: local dropped
+    Http --> Canceled: local dropped
+    Yielded --> Canceled: local dropped
+    Running --> [*]: more(report), done(report) or failed
     Canceled --> [*]
 ```
 
 ## Preemption
 
-A step that never suspends is handled in three levels (worker contract, Scheduling).
+A call that never returns is handled in three levels (runtime contract, Scheduling).
 
 ```mermaid
 stateDiagram-v2
     [*] --> Running
     Running --> Soft: time slice over
-    Soft --> Suspended: guest checks the yield flag → -3
+    Soft --> Waiting: guest checks the yield flag → waiting(turn)
     Soft --> Hard: grace period over
-    Hard --> Parked: epoch tick parks the step (same instance)
-    Parked --> Running: resumed before new steps start
+    Hard --> Parked: epoch tick parks the call (same instance)
+    Parked --> Running: resumed before new calls start
     Parked --> Kill: deadline
     Running --> Kill: deadline
-    Kill --> [*]: trap, discard the worker and its memory
-    Suspended --> [*]
+    Kill --> [*]: trap, discard the runtime and its memory
+    Waiting --> [*]
 ```
 
 ## HTTP With A Secret
 
-The worker names a secret binding; the host resolves the user's secret and adds the credentials. The values never
+The extension names a secret binding; the host resolves the user's secret and adds the credentials. The values never
 enter guest memory.
 
 ```mermaid
 sequenceDiagram
-    participant W as Worker
+    participant R as Runtime
     participant H as Host
     participant S as Secrets of the host
     participant API as https://api.example.com
-    W->>H: http.start(binding 3, GET https://api.example.com/v1/items)
+    R->>H: http.start(binding 3, GET https://api.example.com/v1/items)
     H->>S: binding 3 → secret of type ext.api_key, longest scope match for the URL
     S-->>H: secret "team_key", scope https://api.example.com/v1/
     H->>H: URL within scope and granted origins
     H->>API: GET /v1/items, Authorization: Bearer ••••
-    H-->>W: request id
-    W-->>H: step returns -2
+    H-->>R: request id
+    R-->>H: the call returns waiting(http request)
     API-->>H: 200
-    H->>W: resume: ready, take_response, read_body
+    H->>R: the function's -resume
+    R->>H: http.get-response, http.read-body, http.close
 ```
 
 ## The Test Hosts
@@ -216,7 +220,7 @@ of the extension runs in an instance worker of its own.
 flowchart LR
     ext[(Extension module<br/>dbdcx-test-extensions)]
     subgraph native [Native test host]
-        core1[dbdcx-test-core<br/>scheduler coroutine] -- steps in parallel --> wt[wasmtime instances<br/>blocking threads, shared memory]
+        core1[dbdcx-test-core<br/>scheduler coroutine] -- calls in parallel --> wt[wasmtime instances<br/>blocking threads, shared memory]
         core1 --> tokio[HTTP on tokio]
     end
     subgraph browser [Browser test page]
@@ -225,8 +229,8 @@ flowchart LR
             core2[host module: dbdcx-test-core<br/>compiled to wasm32] --> engine[engine.ts]
             core2 --> fetch[HTTP through fetch]
         end
-        engine -- steps as messages --> iw[Instance workers<br/>one per instance, shared WebAssembly.Memory]
-        iw -- HTTP imports: message + Atomics.wait --> engine
+        engine -- calls as messages --> iw[Instance workers<br/>one per instance, shared WebAssembly.Memory]
+        iw -- host functions: message + Atomics.wait --> engine
     end
     ext --> wt
     ext --> iw

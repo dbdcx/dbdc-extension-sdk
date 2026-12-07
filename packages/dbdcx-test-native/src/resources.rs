@@ -1,0 +1,45 @@
+//! The functions of the host for the resources of an extension, on the host core's `ResourceTable`.
+
+use std::sync::{Arc, Mutex};
+
+use dbdcx_test_core::ResourceTable;
+use wasmtime::error::Context;
+use wasmtime::{Caller, Extern, Linker, Module, Result, bail};
+
+/// Defines what the module imports for its resources: `[resource-new]<name>`, `[resource-rep]<name>` and
+/// `[resource-drop]<name>` of the module `[export]<interface>`.
+pub(crate) fn define(linker: &mut Linker<()>, module: &Module, table: &Arc<Mutex<ResourceTable>>) -> Result<()> {
+    for import in module.imports() {
+        let Some(interface) = import.module().strip_prefix("[export]") else {
+            continue;
+        };
+        let table = table.clone();
+        let import_name = import.name();
+        if let Some(name) = import_name.strip_prefix("[resource-new]") {
+            let name = name.to_owned();
+            linker.func_wrap(import.module(), import_name, move |address: u32| -> u32 {
+                table.lock().unwrap().insert(&name, address)
+            })?;
+        } else if let Some(name) = import_name.strip_prefix("[resource-rep]") {
+            let name = name.to_owned();
+            linker.func_wrap(import.module(), import_name, move |handle: u32| -> Result<u32> {
+                Ok(table.lock().unwrap().address(&name, handle)?)
+            })?;
+        } else if let Some(name) = import_name.strip_prefix("[resource-drop]") {
+            // The extension drops a resource that it did not return
+            let (name, destructor) = (name.to_owned(), format!("{interface}#[dtor]{name}"));
+            let drop = move |mut caller: Caller<'_, ()>, handle: u32| -> Result<()> {
+                let address = table.lock().unwrap().remove(&name, handle)?;
+                let destructor = caller
+                    .get_export(&destructor)
+                    .and_then(Extern::into_func)
+                    .with_context(|| format!("export {destructor}"))?;
+                destructor.typed::<u32, ()>(&caller)?.call(&mut caller, address)
+            };
+            linker.func_wrap(import.module(), import_name, drop)?;
+        } else {
+            bail!("unknown import {} of {}", import_name, import.module());
+        }
+    }
+    Ok(())
+}

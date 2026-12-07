@@ -1,61 +1,62 @@
-//! The imports of `dbdcx:worker/http` on wasmtime, on the host core's `HttpTable`. The scheduler of the host core
-//! takes the started requests and sends them.
+//! The interface `dbdcx:runtime/http` on wasmtime, on the host core's `HttpTable`. The scheduler of the host core takes
+//! the started requests and sends them.
 
 use std::sync::{Arc, Mutex};
 
+use dbdcx_test_core::http::RawRequest;
 pub use dbdcx_test_core::{HttpRequest, HttpResponse, HttpTable};
 use wasmtime::{Linker, Result};
 
 use crate::Heap;
 
-/// Defines the imports of `dbdcx:worker/http` on a table.
+/// Defines the functions of `dbdcx:runtime/http` on a table.
 pub(crate) fn define(linker: &mut Linker<()>, heap: &Heap, table: &Arc<Mutex<HttpTable>>) -> Result<()> {
-    const MODULE: &str = "dbdcx:worker/http";
+    const MODULE: &str = "dbdcx:runtime/http@0.1.0";
 
     let (h, t) = (heap.clone(), table.clone());
     linker.func_wrap(
         MODULE,
         "start",
-        move |secret: u32, mp: u32, ml: u32, up: u32, ul: u32, hp: u32, hl: u32, bp: u32, bl: u32| -> i64 {
-            t.lock()
-                .unwrap()
-                .start(&h, secret, (mp, ml), (up, ul), (hp, hl), (bp, bl)) as i64
-        },
-    )?;
-    for name in ["ready", "body_ready"] {
-        let t = table.clone();
-        linker.func_wrap(MODULE, name, move |request: u32| -> i32 {
-            t.lock().unwrap().ready(request)
-        })?;
-    }
-    for name in ["subscribe_response", "subscribe_body"] {
-        let t = table.clone();
-        linker.func_wrap(MODULE, name, move |request: u32| -> i32 {
-            t.lock().unwrap().subscribe(request)
-        })?;
-    }
-    linker.func_wrap(MODULE, "pollable_drop", |_: u32| {})?;
-    let (h, t) = (heap.clone(), table.clone());
-    linker.func_wrap(
-        MODULE,
-        "take_response",
-        move |request: u32, status: u32, headers: u32, capacity: u32, headers_len: u32, body: u32| -> i32 {
-            t.lock()
-                .unwrap()
-                .take_response(&h, request, status, headers, capacity, headers_len, body)
+        move |m: u32,
+              ml: u32,
+              u: u32,
+              ul: u32,
+              h_: u32,
+              hl: u32,
+              has_body: u32,
+              b: u32,
+              bl: u32,
+              has_secret: u32,
+              s: u32,
+              result: u32|
+              -> Result<()> {
+            let request = RawRequest {
+                method: (m, ml),
+                url: (u, ul),
+                headers: (h_, hl),
+                body: (has_body, b, bl),
+                secret: (has_secret, s),
+            };
+            Ok(t.lock().unwrap().start(&h, request, result)?)
         },
     )?;
     let (h, t) = (heap.clone(), table.clone());
     linker.func_wrap(
         MODULE,
-        "read_body",
-        move |request: u32, destination: u32, capacity: u32, read: u32| -> i32 {
-            t.lock().unwrap().read_body(&h, request, destination, capacity, read)
+        "get-response",
+        move |id: u32, headers: u32, length: u32, result: u32| -> Result<()> {
+            Ok(t.lock().unwrap().get_response(&h, id, (headers, length), result)?)
+        },
+    )?;
+    let (h, t) = (heap.clone(), table.clone());
+    linker.func_wrap(
+        MODULE,
+        "read-body",
+        move |id: u32, into: u32, length: u32, result: u32| -> Result<()> {
+            Ok(t.lock().unwrap().read_body(&h, id, (into, length), result)?)
         },
     )?;
     let t = table.clone();
-    linker.func_wrap(MODULE, "drop", move |request: u32| {
-        t.lock().unwrap().drop_request(request)
-    })?;
+    linker.func_wrap(MODULE, "close", move |id: u32| t.lock().unwrap().close(id))?;
     Ok(())
 }

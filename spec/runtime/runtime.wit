@@ -1,0 +1,82 @@
+/// What every extension shares, whatever it provides. The thread functions (`dbdcx_thread_*`) are core exports of the
+/// module and not in here: they run before an instance has a stack of its own.
+package dbdcx:runtime@0.1.0;
+
+interface types {
+    /// A range of the shared heap that stays where it is: Arrow streams and FlatBuffers.
+    record buffer { offset: u32, length: u32 }
+
+    /// Why a call returned before it was done. The host calls the function's `…-resume` when the reason is gone.
+    variant wait {
+        /// The HTTP request with this id.
+        http(u32),
+        /// Nothing: the host asked for its thread.
+        turn,
+    }
+}
+
+/// Exported by the extension.
+interface heap {
+    /// 0 if there is no memory.
+    alloc: func(size: u32) -> u32;
+    free: func(address: u32);
+    /// The address of the calling instance's yield flag: the host sets it when it wants its thread back.
+    yield-flag: func() -> u32;
+}
+
+/// Implemented by the host. Nothing waits: while something is `pending`, the extension returns `waiting(http(id))`.
+///
+/// The host never allocates in the shared heap: what its functions return is numbers, or goes into a buffer of the
+/// extension.
+interface http {
+    use types.{buffer};
+
+    record request {
+        method: string,
+        url: string,
+        /// Names may repeat.
+        headers: list<tuple<string, string>>,
+        /// Unchanged until the request is closed.
+        body: option<buffer>,
+        /// A secret binding of the call; the host applies the secret.
+        secret: option<u32>,
+    }
+    enum start-error {
+        failed,
+        /// The origin is not granted, or the URL is outside the secret's scope.
+        denied,
+        no-secret,
+    }
+    record response {
+        status: u16,
+        /// The bytes written into `headers`: `u32 name-length, u32 value-length, name, value` per header.
+        headers-length: u32,
+    }
+    variant response-state { pending, ready(response), failed }
+    variant body-state { pending, read(u32), end, failed }
+
+    start: func(request: request) -> result<u32, start-error>;
+    /// The response without its body.
+    get-response: func(id: u32, headers: buffer) -> response-state;
+    /// The next bytes of the body.
+    read-body: func(id: u32, into: buffer) -> body-state;
+    /// Releases the request and cancels what is left of it.
+    close: func(id: u32);
+}
+
+/// Implemented by the host.
+interface secrets {
+    use types.{buffer};
+
+    variant value {
+        /// The length of the value, which is in `into`.
+        read(u32),
+        /// The length that `into` needs.
+        too-small(u32),
+        no-secret,
+        not-readable,
+        unknown-field,
+    }
+    /// `url` selects the secret if the binding is not explicit.
+    read: func(binding: u32, field: string, url: option<string>, into: buffer) -> value;
+}

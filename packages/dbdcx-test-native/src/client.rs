@@ -22,13 +22,13 @@ impl Default for HttpClient {
 }
 
 fn send(agent: &Agent, request: &HttpRequest) -> Result<HttpResponse> {
-    if request.secret != 0 {
+    if request.secret.is_some() {
         return Err(Error::new("the HTTP client of the test host applies no secrets"));
     }
     let mut builder = http::Request::builder()
         .method(request.method.as_str())
         .uri(&request.url);
-    for (name, value) in request.header_list()? {
+    for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
     let request = builder.body(request.body.as_slice()).map_err(Error::other)?;
@@ -42,7 +42,7 @@ fn send(agent: &Agent, request: &HttpRequest) -> Result<HttpResponse> {
         body: response
             .body_mut()
             .with_config()
-            // The default is 10 MB, the worker contract has no limit
+            // The default is 10 MB, the runtime contract has no limit
             .limit(u64::MAX)
             .read_to_vec()
             .map_err(Error::other)?,

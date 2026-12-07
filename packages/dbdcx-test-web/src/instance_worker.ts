@@ -4,41 +4,57 @@
 
 import { errorText } from './errors';
 import { preview1 } from './preview1';
-import type { FromInstance, ToInstance, WorkerScope } from './protocol';
+import type { CoreValue, FromInstance, HostArgument, ToInstance, WorkerScope } from './protocol';
 
 const scope = self as unknown as WorkerScope<ToInstance, FromInstance>;
 
-/// The imports of `dbdcx:worker/http` and the exports of the host module that implement them.
-const HTTP_IMPORTS: Record<string, string> = {
-    start: 'http_start',
-    ready: 'http_ready',
-    body_ready: 'http_ready',
-    subscribe_response: 'http_subscribe',
-    subscribe_body: 'http_subscribe',
-    take_response: 'http_take_response',
-    read_body: 'http_read_body',
-    drop: 'http_drop',
+/// The functions of the host in `dbdcx:runtime/http` and `dbdcx:runtime/secrets`, and the exports of the host module that
+/// implement them.
+const HOST_FUNCTIONS: Record<string, Record<string, string>> = {
+    'dbdcx:runtime/http@0.1.0': {
+        start: 'http_start',
+        'get-response': 'http_get_response',
+        'read-body': 'http_read_body',
+        close: 'http_close',
+    },
+    'dbdcx:runtime/secrets@0.1.0': { read: 'secrets_read' },
 };
 
-type Export = (...args: number[]) => number | undefined;
+type Export = (...args: CoreValue[]) => number | undefined;
 
 let exports: Record<string, Export> = {};
 let reservation: { startArgument: number | null } | null = null;
 let lastThreadId = 0;
 
 function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembly.Instance {
-    const signal = new Int32Array(message.channel, 0, 1);
-    const value = new BigInt64Array(message.channel, 8, 1);
-    // A synchronous call of the host: post it and wait until the host worker wrote the value
-    const hostCall = (name: string, args: number[]): bigint => {
+    const signal = new Int32Array(message.channel);
+    // Calls a function of the host synchronously: post it and wait until the host worker has run it
+    const call = (name: string, ...args: HostArgument[]): number => {
         Atomics.store(signal, 0, 0);
-        scope.postMessage({ type: 'import', name, args: args.map(arg => arg >>> 0) });
+        scope.postMessage({ type: 'import', name, args: args.map(arg => (typeof arg === 'number' ? arg >>> 0 : arg)) });
         Atomics.wait(signal, 0, 0);
-        return value[0];
+        if (Atomics.load(signal, 0) !== 1) throw new Error(`${name} failed`);
+        return signal[1];
     };
-    const http: Record<string, (...args: number[]) => number | bigint | void> = { pollable_drop: () => {} };
-    for (const [name, host] of Object.entries(HTTP_IMPORTS)) {
-        http[name] = name === 'start' ? (...args) => hostCall(host, args) : (...args) => Number(hostCall(host, args));
+    const hostFunctions: Record<string, Record<string, (...args: number[]) => number | void>> = {};
+    for (const [module, functions] of Object.entries(HOST_FUNCTIONS)) {
+        hostFunctions[module] = {};
+        for (const [name, host] of Object.entries(functions)) {
+            hostFunctions[module][name] = (...args) => void call(host, ...args);
+        }
+    }
+    // The functions for the resources of the extension: `[resource-new]operator` of `[export]<interface>` etc.
+    for (const { module, name } of WebAssembly.Module.imports(message.module)) {
+        if (!module.startsWith('[export]')) continue;
+        const [, operation, resource] = /^\[resource-(new|rep|drop)\](.+)$/.exec(name) ?? [];
+        const functions = (hostFunctions[module] ??= {});
+        if (operation === 'new') functions[name] = address => call('resource_new', resource, address);
+        else if (operation === 'rep') functions[name] = handle => call('resource_rep', resource, handle);
+        else if (operation === 'drop') {
+            // The extension drops a resource that it did not return
+            const destructor = `${module.slice('[export]'.length)}#[dtor]${resource}`;
+            functions[name] = handle => void exports[destructor](call('resource_remove', resource, handle));
+        }
     }
     const imports = {
         env: { memory: message.memory },
@@ -51,8 +67,7 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
             },
         },
         wasi_snapshot_preview1: preview1(message.module, message.memory),
-        'dbdcx:worker/http': http,
-        'dbdcx:worker/secrets': { read: (...args: number[]) => Number(hostCall('secrets_read', args)) },
+        ...hostFunctions,
     };
     // Synchronously, like the compilation in engine.ts
     return new WebAssembly.Instance(message.module, imports as unknown as WebAssembly.Imports);
@@ -65,9 +80,8 @@ async function handle(message: ToInstance): Promise<void> {
             exports = instance.exports as unknown as Record<string, Export>;
             if (message.role === 'owner') exports._initialize();
             else exports.dbdcx_thread_attach(message.startArgument);
-            const result = (exports.dbdcx_worker_alloc(16) ?? 0) >>> 0;
-            const yieldFlag = (exports.dbdcx_worker_yield_flag?.() ?? 0) >>> 0;
-            scope.postMessage({ type: 'ready', result, yieldFlag });
+            const yieldFlag = (exports['dbdcx:runtime/heap@0.1.0#yield-flag']() ?? 0) >>> 0;
+            scope.postMessage({ type: 'ready', yieldFlag });
             return;
         }
         case 'call':

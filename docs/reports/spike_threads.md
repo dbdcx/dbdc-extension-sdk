@@ -1,10 +1,10 @@
-# Spike: Rust Worker And Thread Attach
+# Spike: Rust Module And Thread Attach
 
 December 6, 2026. Rust 1.100.1, `wasm32-wasip1-threads`, wasmtime 51, wasm-tools 1.264.
 
 ## Question
 
-Can a Rust worker satisfy the worker contract's memory and thread rules with stable Rust, and can an attached
+Can a Rust module satisfy the runtime contract's memory and thread rules with stable Rust, and can an attached
 instance get its own stack and TLS on top of the wasi-libc that Rust ships?
 
 ## Findings
@@ -25,11 +25,11 @@ instance get its own stack and TLS on top of the wasi-libc that Rust ships?
 
 ## Evidence
 
-`packages/dbdcx-test-native/tests/threads.rs` on the probe worker: distinct stacks and TLS for the owner and two
+`packages/dbdcx-test-native/tests/threads.rs` on the probe extension: distinct stacks and TLS for the owner and two
 attached instances, independent thread-locals, shared state kept across attaching, `thread-spawn` rejected outside a
 reservation, 3 × 2,000 concurrent allocations across instances, exit and join of every reserved thread.
 
 ## Consequences
 
-- Rust workers need only the clang of wasi-sdk, for the assembly.
+- Rust extensions need only the clang of wasi-sdk, for the assembly.
 - The layout of wasi-libc's start descriptor is an assumption; the conformance test catches a change.

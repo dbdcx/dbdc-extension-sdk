@@ -1,11 +1,24 @@
 load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
-# The crate `dbdcx`. Its worker exports are meant for wasm32; workers link it through dbdcx_rust (bazel/defs.bzl).
+# The module `bindings` of the crate: the interfaces, in the order of their dependencies
+genrule(
+    name = "bindings",
+    srcs = [
+        "//spec:runtime/runtime.wit",
+        "//spec:functions/functions.wit",
+    ],
+    outs = ["src/bindings.rs"],
+    cmd = "$(execpath //spec/bindgen) $@ $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
+    tools = ["//spec/bindgen"],
+)
+
+# The crate `dbdcx`. Its runtime exports are meant for wasm32; extensions link it through dbdcx_rust (bazel/defs.bzl).
 rust_library(
     name = "dbdcx",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = glob(["src/**/*.rs"]) + [":bindings"],
     crate_name = "dbdcx",
+    crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
     deps = [
         "//spec:schemas",
@@ -14,6 +27,7 @@ rust_library(
         "@crates//:arrow-ipc",
         "@crates//:arrow-schema",
         "@crates//:flatbuffers",
+        "@crates//:wit-bindgen",
     ],
 )
 

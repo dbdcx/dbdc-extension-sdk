@@ -1,6 +1,6 @@
 # dbdcx_thread_attach(start_argument: i32) -> ()
 #
-# Attaches a fresh worker instance to a thread reserved by dbdcx_thread_create (worker contract, Threads And Stacks).
+# Attaches a fresh instance to a thread reserved by dbdcx_thread_create (runtime contract, Threads And Stacks).
 # The start argument is wasi-libc's pthread start descriptor, whose first two fields are the initial stack pointer
 # and the TLS base of the reserved thread; wasi_thread_start reads the same two fields.
 #

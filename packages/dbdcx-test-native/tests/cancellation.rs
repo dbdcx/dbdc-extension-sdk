@@ -1,150 +1,176 @@
-//! Cancellation (worker contract, Status): canceling at -1, -2 and -3 releases the suspended morsel with its output and
-//! requests, and gives its local back. Canceling a suspended `describe-call` or prepare operation leaves nothing to
-//! destroy.
+//! Cancellation (runtime contract, Resources): dropping a resource cancels its call, wherever it waits, and releases
+//! the output and the requests of the call. The other resources stay as they are.
 
 mod common;
 
-use dbdcx_test_core::HttpResponse;
+use dbdcx_test_core::functions::Outcome;
+use dbdcx_test_core::{Function, HttpResponse, Resource, ResourceType, Value};
 use dbdcx_test_native::functions::{
-    Kind, OP_BEGIN_WORK, OP_DESCRIBE_CALL, OP_DESTROY_QUERY, OP_DESTROY_STEP, OP_FINISH_STEP,
-    OP_PREPARE_LOCAL_STEP_STATE, OP_PREPARE_QUERY, OP_PREPARE_STEP, OP_WORK, local_step_setup, metadata, parse_step,
-    work_step_setup,
+    Kind, Operator, WorkStep, metadata, operator, planned_call, work_step, work_step_local,
 };
-use dbdcx_test_native::{Instance, Status, Worker, WorkerOptions};
+use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status, Wait};
 
-use common::{YieldSetter, suspend_worker};
+use common::{YieldSetter, suspend_runtime};
+
+fn live_requests(runtime: &Runtime) -> usize {
+    runtime.http().lock().unwrap().live()
+}
+
+fn answer(runtime: &Runtime, request: u32, body: &[u8]) {
+    let response = HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: body.to_vec(),
+    };
+    runtime.http().lock().unwrap().complete(request, response);
+}
 
 #[test]
-fn cancellation_releases_every_kind_of_suspension() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let mut owner = worker.owner().unwrap();
+fn a_morsel_is_canceled_wherever_it_waits() {
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let work = work_step_local::WORK;
 
-    // -2: a request that never gets an answer
+    // For a request that never gets an answer
     let pages = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
     let site = owner.call_site(&pages).unwrap();
-    let Status::Http { continuation, .. } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
-        panic!("expected an HTTP wait");
-    };
-    assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
-    assert_eq!(worker.http().lock().unwrap().live(), 0, "canceling dropped the request");
-    owner.destroy_call_site(site).unwrap();
+    let status = owner.start(work, site.local, &[]).unwrap();
+    assert!(matches!(status, Status::Waiting(Wait::Http(_))), "{status:?}");
+    assert_eq!(live_requests(&runtime), 1);
+    owner.drop_call_site(site).unwrap();
+    assert_eq!(live_requests(&runtime), 0, "canceling dropped the request");
 
-    // -1: offered output
+    // For the host to take its output
     let site = owner.call_site(&pages).unwrap();
-    let Status::Http { continuation, request } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
+    let Status::Waiting(Wait::Http(request)) = owner.start(work, site.local, &[]).unwrap() else {
         panic!("expected an HTTP wait");
     };
-    let response = HttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"page 0".to_vec(),
-    };
-    worker.http().lock().unwrap().complete(request, response);
-    let Status::Output { continuation, output } = owner.resume(continuation).unwrap() else {
-        panic!("expected output");
-    };
-    assert_eq!(output, b"page 0");
-    assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
-    owner.destroy_call_site(site).unwrap();
+    answer(&runtime, request, b"page 0");
+    let output = owner.resume(work, site.local).unwrap();
+    assert_eq!(output, Status::Output(b"page 0".to_vec()));
+    owner.drop_call_site(site).unwrap();
 
-    // -3: a yield; the morsel spins until the setter asks for it
+    // For its turn; the morsel spins until the setter asks for it
     let wait = metadata("wait_for_yield_request", Kind::Table, &[]);
     let site = owner.call_site(&wait).unwrap();
-    let setter = YieldSetter::start(worker.heap(), vec![owner.yield_flag()]);
-    let Status::Yield { continuation } = owner.step_raw(OP_WORK, site.local, 0, 0).unwrap() else {
-        panic!("expected a yield");
-    };
+    let setter = YieldSetter::start(runtime.heap(), vec![owner.yield_flag()]);
+    let status = owner.start(work, site.local, &[]).unwrap();
+    assert_eq!(status, Status::Waiting(Wait::Turn));
     drop(setter);
-    assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
-    owner.destroy_call_site(site).unwrap();
+    owner.drop_call_site(site).unwrap();
 }
 
-/// Starts an operation that waits on HTTP and cancels it. While it waits, `parent` (a destroy
-/// operation and its handle) must be refused.
-fn cancel_while_waiting(
-    worker: &Worker,
+/// Calls a function of fetch_in_lifecycle, which waits on HTTP; returns the request.
+fn start<R: ResourceType, T: Outcome>(
     owner: &mut Instance,
-    (operation, handle, input): (u32, u32, &[u8]),
-    parent: Option<(u32, u32)>,
-) {
-    let (pointer, length) = owner.put_input(input).unwrap();
-    let Status::Http { continuation, .. } = owner.step_raw(operation, handle, pointer, length).unwrap() else {
-        panic!("expected operation {operation:#06x} to wait on HTTP");
-    };
-    if let Some((destroy, parent)) = parent {
-        let status = owner.step(destroy, parent, &[]).unwrap();
-        assert!(
-            matches!(status, Status::Error(_)),
-            "{destroy:#06x} during {operation:#06x}: {status:?}"
-        );
+    function: Function<R, T>,
+    resource: Resource<R>,
+    arguments: &[Value],
+) -> u32 {
+    match owner.start(function, resource, arguments).unwrap() {
+        Status::Waiting(Wait::Http(request)) => request,
+        _ => panic!("expected {} to wait on HTTP", function.name),
     }
-    assert!(matches!(owner.cancel(continuation).unwrap(), Status::Done { .. }));
-    if pointer != 0 {
-        owner.call::<u32, ()>("dbdcx_worker_free", pointer).unwrap();
-    }
-    assert_eq!(worker.http().lock().unwrap().live(), 0, "canceling dropped the request");
 }
 
-/// Runs an operation of fetch_in_lifecycle to its end: one HTTP wait, then the handle or the payload.
-fn complete(worker: &Worker, owner: &mut Instance, (operation, handle, input): (u32, u32, &[u8])) -> (u32, Vec<u8>) {
-    let (pointer, length) = owner.put_input(input).unwrap();
-    let Status::Http { continuation, request } = owner.step_raw(operation, handle, pointer, length).unwrap() else {
-        panic!("expected operation {operation:#06x} to wait on HTTP");
-    };
-    let response = HttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"page".to_vec(),
-    };
-    worker.http().lock().unwrap().complete(request, response);
-    let Status::Done { value, payload, .. } = owner.resume(continuation).unwrap() else {
-        panic!("expected the end of operation {operation:#06x}");
-    };
-    if pointer != 0 {
-        owner.call::<u32, ()>("dbdcx_worker_free", pointer).unwrap();
+/// Calls a function and runs it to its end.
+fn complete<R: ResourceType, T: Outcome>(
+    runtime: &Runtime,
+    owner: &mut Instance,
+    function: Function<R, T>,
+    resource: Resource<R>,
+    arguments: &[Value],
+) -> T::Done {
+    let request = start(owner, function, resource, arguments);
+    answer(runtime, request, b"page");
+    match owner.resume(function, resource).unwrap() {
+        Status::Done(done) => done,
+        _ => panic!("expected the end of {}", function.name),
     }
-    (value, payload)
+}
+
+/// Calls a function and drops its resource while it waits.
+fn cancel<R: ResourceType, T: Outcome>(
+    runtime: &Runtime,
+    owner: &mut Instance,
+    function: Function<R, T>,
+    resource: Resource<R>,
+    arguments: &[Value],
+) {
+    start(owner, function, resource, arguments);
+    owner.drop(resource).unwrap();
+    let name = function.name;
+    assert_eq!(live_requests(runtime), 0, "canceling {name} dropped the request");
+    assert!(owner.resume(function, resource).is_err(), "{name} is gone");
+}
+
+/// A prepared operator of fetch_in_lifecycle and its first work step.
+fn begin(runtime: &Runtime, owner: &mut Instance, metadata: &[Value]) -> (Resource<Operator>, Resource<WorkStep>) {
+    let operator = owner.construct(metadata).unwrap();
+    complete(runtime, owner, operator::PREPARE, operator, &[]);
+    let first = complete(runtime, owner, operator::BEGIN_WORK, operator, &[]);
+    (operator, first.expect("a work step").step)
 }
 
 #[test]
-fn cancellation_releases_suspended_operations_around_the_morsels() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let mut owner = worker.owner().unwrap();
+fn calls_around_the_morsels_are_canceled_with_their_resource() {
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
 
     let infer = metadata("infer_schema", Kind::Table, &[]);
-    cancel_while_waiting(&worker, &mut owner, (OP_DESCRIBE_CALL, 0, infer.as_slice()), None);
+    let arguments = [owner.put(&infer).unwrap().into(), (infer.len() as u32).into()];
+    let call = owner.construct(&arguments).unwrap();
+    cancel(&runtime, &mut owner, planned_call::DESCRIBE, call, &[]);
 
-    let metadata = metadata("fetch_in_lifecycle", Kind::Table, &[]);
-    let prepare_query = (OP_PREPARE_QUERY, 0, metadata.as_slice());
-    cancel_while_waiting(&worker, &mut owner, prepare_query, None);
-    let (query, _) = complete(&worker, &mut owner, prepare_query);
+    let fetch = metadata("fetch_in_lifecycle", Kind::Table, &[]);
+    let arguments = [owner.put(&fetch).unwrap().into(), (fetch.len() as u32).into()];
+    let canceled = owner.construct(&arguments).unwrap();
+    cancel(&runtime, &mut owner, operator::PREPARE, canceled, &[]);
+    let canceled = owner.construct(&arguments).unwrap();
+    complete(&runtime, &mut owner, operator::PREPARE, canceled, &[]);
+    cancel(&runtime, &mut owner, operator::BEGIN_WORK, canceled, &[]);
 
-    let begin_work: (u32, u32, &[u8]) = (OP_BEGIN_WORK, query, &[]);
-    cancel_while_waiting(&worker, &mut owner, begin_work, Some((OP_DESTROY_QUERY, query)));
-    // begin-work consumes the query, so after it was canceled the host only destroys
-    let again = owner.step(OP_BEGIN_WORK, query, &[]).unwrap();
-    assert!(matches!(again, Status::Error(_)), "{again:?}");
-    owner.destroy_query(query).unwrap();
+    let (operator, canceled) = begin(&runtime, &mut owner, &arguments);
+    cancel(&runtime, &mut owner, work_step::PREPARE, canceled, &[1.into()]);
+    owner.drop(operator).unwrap();
 
-    let (query, _) = complete(&worker, &mut owner, prepare_query);
-    let begin_work: (u32, u32, &[u8]) = (OP_BEGIN_WORK, query, &[]);
-    let (_, payload) = complete(&worker, &mut owner, begin_work);
-    let first = parse_step(&payload).unwrap();
-    let setup = work_step_setup(&first, 1);
-    let prepare_step = (OP_PREPARE_STEP, query, setup.as_slice());
-    cancel_while_waiting(&worker, &mut owner, prepare_step, Some((OP_DESTROY_QUERY, query)));
-    let (step, _) = complete(&worker, &mut owner, prepare_step);
+    let (operator, step) = begin(&runtime, &mut owner, &arguments);
+    complete(&runtime, &mut owner, work_step::PREPARE, step, &[1.into()]);
+    let canceled = owner.create(work_step::CREATE_LOCAL, step, &[0.into()]).unwrap();
+    cancel(&runtime, &mut owner, work_step_local::PREPARE, canceled, &[]);
+    // A canceled local leaves the step as it is
+    let local = owner.create(work_step::CREATE_LOCAL, step, &[0.into()]).unwrap();
+    complete(&runtime, &mut owner, work_step_local::PREPARE, local, &[]);
+    owner.drop(local).unwrap();
+    cancel(&runtime, &mut owner, work_step::FINISH, step, &[]);
+    owner.drop(operator).unwrap();
+    assert_eq!(runtime.resources().lock().unwrap().live(), 0);
+}
 
-    let setup = local_step_setup(0);
-    let prepare_local = (OP_PREPARE_LOCAL_STEP_STATE, step, setup.as_slice());
-    cancel_while_waiting(&worker, &mut owner, prepare_local, Some((OP_DESTROY_STEP, step)));
-    let (local, _) = complete(&worker, &mut owner, prepare_local);
-    owner.destroy_local_step_state(local).unwrap();
+#[test]
+fn dropping_a_local_tears_down_its_state() {
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let call = metadata("live_states", Kind::Table, &[]);
+    let (work, finish) = (work_step_local::WORK, work_step_local::FINISH);
+    let live = |steps: u32, locals: u32| Status::Output(format!("{steps} steps, {locals} locals").into_bytes());
 
-    let finish_step: (u32, u32, &[u8]) = (OP_FINISH_STEP, step, &[]);
-    cancel_while_waiting(&worker, &mut owner, finish_step, Some((OP_DESTROY_STEP, step)));
-
-    // Nothing that was canceled keeps a parent alive
-    owner.destroy_step(step).unwrap();
-    owner.destroy_query(query).unwrap();
+    // Every time, the states before are gone
+    for end in ["finished", "only prepared", "while its output is offered"] {
+        let site = owner.call_site(&call).unwrap();
+        let ended = owner.prepare_work_local(site.step, 1).unwrap();
+        match end {
+            "finished" => {
+                owner.complete(finish, ended, &[]).unwrap();
+            }
+            "while its output is offered" => {
+                assert_eq!(owner.start(work, ended, &[]).unwrap(), live(1, 2), "{end}");
+            }
+            _ => {}
+        }
+        owner.drop(ended).unwrap();
+        assert_eq!(owner.start(work, site.local, &[]).unwrap(), live(1, 1), "{end}");
+        owner.drop_call_site(site).unwrap();
+    }
+    assert_eq!(runtime.resources().lock().unwrap().live(), 0);
 }

@@ -1,14 +1,14 @@
-//! Steps: the traits that authors implement, and steps with their types erased for the dispatch.
+//! Steps: the traits that authors implement, and steps with their types erased for the interfaces.
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::model::{LocalStepSetup, Morsel, StepKind, StepOptions, StepSetup};
+use super::model::{LocalStepSetup, Morsel, StepOptions, StepSetup};
 use super::{Context, Function, HostContext};
-use crate::worker::abi::Error;
+use crate::runtime::Error;
+use crate::runtime::task::Operation;
 
 /// A step without input: its locals claim morsels in `work` until there are none. Returned by [`Function::begin_work`]
 /// and by the `finish` of the step before it.
@@ -16,7 +16,8 @@ use crate::worker::abi::Error;
 /// `Self` is the state of the step, shared by its locals. It owns what the step needs, usually the result of the step
 /// before it.
 pub trait WorkStep: Sized + Send + Sync + 'static {
-    /// The state of one local: one morsel at a time. `()` for none.
+    /// The state of one local: one morsel at a time. `()` for none. It is dropped with the local, also after an error or a
+    /// cancellation, when `finish_local_state` is not called.
     type LocalState: Send + 'static;
 
     /// What the host learns about the step before it runs.
@@ -70,7 +71,8 @@ pub trait WorkStep: Sized + Send + Sync + 'static {
 /// The step of a table input: its locals consume the batches that the host delivers. Returned by
 /// [`Function::input_step`]. `Self` is the state of the step, shared by its locals.
 pub trait InputStep: Sized + Send + Sync + 'static {
-    /// The state of one local: one batch at a time. `()` for none.
+    /// The state of one local: one batch at a time. `()` for none. It is dropped with the local, also after an error or a
+    /// cancellation, when `finish_local_state` is not called.
     type LocalState: Send + 'static;
 
     /// Before the first local, once the host knows how it runs the step.
@@ -117,22 +119,19 @@ pub trait InputStep: Sized + Send + Sync + 'static {
 
 /// A work step of any type: [`WorkStep::boxed`].
 pub struct BoxedWorkStep {
-    options: StepOptions,
-    step: Box<dyn StepObject>,
+    pub(super) options: StepOptions,
+    pub(super) step: Box<dyn StepObject>,
 }
 
 /// An input step of any type: [`InputStep::boxed`].
-pub struct BoxedInputStep(Box<dyn StepObject>);
+pub struct BoxedInputStep(pub(super) Box<dyn StepObject>);
 
-/// An operation that may suspend. It owns what it uses, so its parents stay until it completes or is canceled.
-pub(super) type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
-
-/// An operation on a local that has a report.
+/// A function of a local that reports.
 #[derive(Clone, Copy)]
 pub(super) enum LocalOperation {
-    Consume,
-    Work,
-    FinishLocalState,
+    /// `consume` of an input step, `work` of a work step
+    Morsel,
+    Finish,
 }
 
 /// The state if a function or a step leaves out the hook that prepares it: only `()`. Another type does not compile,
@@ -192,9 +191,8 @@ impl<S: WorkStep> Hooks for Work<S> {
         _: &[u8],
     ) -> Result<bool, Error> {
         match operation {
-            LocalOperation::Consume => Err(Error::new("a work step consumes no input")),
-            LocalOperation::Work => Ok(self.0.work(local, cx).await? == Morsel::Done),
-            LocalOperation::FinishLocalState => self.0.finish_local_state(local, cx).await.map(|()| false),
+            LocalOperation::Morsel => Ok(self.0.work(local, cx).await? == Morsel::Done),
+            LocalOperation::Finish => self.0.finish_local_state(local, cx).await.map(|()| false),
         }
     }
 
@@ -224,9 +222,8 @@ impl<S: InputStep> Hooks for Input<S> {
         input: &[u8],
     ) -> Result<bool, Error> {
         match operation {
-            LocalOperation::Consume => self.0.consume(local, cx, input).await.map(|()| false),
-            LocalOperation::Work => Err(Error::new("an input step has no work")),
-            LocalOperation::FinishLocalState => self.0.finish_local_state(local, cx).await.map(|()| false),
+            LocalOperation::Morsel => self.0.consume(local, cx, input).await.map(|()| false),
+            LocalOperation::Finish => self.0.finish_local_state(local, cx).await.map(|()| false),
         }
     }
 
@@ -236,22 +233,21 @@ impl<S: InputStep> Hooks for Input<S> {
 }
 
 /// A step of a function that is not prepared yet, with the type of the step erased.
-trait StepObject: Send + Sync {
-    fn prepare<'a>(&'a mut self, setup: &'a StepSetup) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
-    fn start(self: Box<Self>, query: Arc<dyn AnyQuery>) -> Arc<dyn RunningStep>;
+pub(super) trait StepObject: Send + Sync {
+    /// Prepares the step, after which its locals can use it.
+    fn prepare(self: Box<Self>, setup: StepSetup) -> Operation<Arc<dyn RunningStep>>;
 }
 
 impl<H: Hooks> StepObject for H {
-    fn prepare<'a>(&'a mut self, setup: &'a StepSetup) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-        Box::pin(async move { Hooks::prepare(self, setup, &HostContext::default()).await })
-    }
-
-    fn start(self: Box<Self>, query: Arc<dyn AnyQuery>) -> Arc<dyn RunningStep> {
-        Arc::new(Running { hooks: *self, query })
+    fn prepare(mut self: Box<Self>, setup: StepSetup) -> Operation<Arc<dyn RunningStep>> {
+        Box::pin(async move {
+            Hooks::prepare(&mut *self, &setup, &HostContext::default()).await?;
+            Ok(Arc::new(Running(*self)) as Arc<dyn RunningStep>)
+        })
     }
 }
 
-/// A prepared step with the types of the step and its function erased.
+/// A prepared step with its type erased.
 pub(super) trait RunningStep: Send + Sync {
     fn prepare_local_state(self: Arc<Self>, setup: LocalStepSetup) -> Operation<Box<dyn Any + Send>>;
     /// Returns whether the local claims no further morsels.
@@ -262,19 +258,16 @@ pub(super) trait RunningStep: Send + Sync {
         cx: &'a mut Context,
         input: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>>;
-    /// Consumes the step; returns the encoded next step, or none. The caller holds the only reference.
-    fn finish(self: Arc<Self>) -> Operation<Option<Vec<u8>>>;
+    /// Consumes the step; returns the next step, or none. The caller holds the only reference.
+    fn finish(self: Arc<Self>) -> Operation<Option<BoxedWorkStep>>;
 }
 
-struct Running<H> {
-    hooks: H,
-    query: Arc<dyn AnyQuery>,
-}
+struct Running<H>(H);
 
 impl<H: Hooks> RunningStep for Running<H> {
     fn prepare_local_state(self: Arc<Self>, setup: LocalStepSetup) -> Operation<Box<dyn Any + Send>> {
         Box::pin(async move {
-            let local = self.hooks.prepare_local_state(&setup, &HostContext::default()).await?;
+            let local = self.0.prepare_local_state(&setup, &HostContext::default()).await?;
             Ok(Box::new(local) as Box<dyn Any + Send>)
         })
     }
@@ -290,115 +283,49 @@ impl<H: Hooks> RunningStep for Running<H> {
             let local = local
                 .downcast_mut::<H::LocalState>()
                 .ok_or_else(|| Error::new("the local belongs to another step"))?;
-            self.hooks.operate(operation, local, cx, input).await
+            self.0.operate(operation, local, cx, input).await
         })
     }
 
-    fn finish(self: Arc<Self>) -> Operation<Option<Vec<u8>>> {
+    fn finish(self: Arc<Self>) -> Operation<Option<BoxedWorkStep>> {
         Box::pin(async move {
-            let Running { hooks, query } = Arc::try_unwrap(self).map_err(|_| Error::new("the step is still in use"))?;
-            let next = hooks.finish(&HostContext::default()).await?;
-            query.announce(next)
+            let Running(hooks) = Arc::try_unwrap(self).map_err(|_| Error::new("the step is still in use"))?;
+            hooks.finish(&HostContext::default()).await
         })
     }
 }
 
-/// The query of a call site with its function's type erased.
-pub(super) trait AnyQuery: Send + Sync {
-    /// Returns the encoded first work step, or none.
-    fn begin_work(self: Arc<Self>) -> Operation<Option<Vec<u8>>>;
-    fn prepare_step(self: Arc<Self>, kind: StepKind, setup: StepSetup) -> Operation<Arc<dyn RunningStep>>;
-    /// Gives a step the id by which the host prepares it, and encodes it.
-    fn announce(&self, step: Option<BoxedWorkStep>) -> Result<Option<Vec<u8>>, Error>;
+/// The operator of a table function with its type erased.
+pub(super) trait AnyOperator: Send + Sync {
+    fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error>;
+    /// Consumes the function; returns the first work step, or none.
+    fn begin_work(&self) -> Result<Operation<Option<BoxedWorkStep>>, Error>;
 }
 
-/// The function of a call site and the work steps that the host knows but has not prepared.
-pub(super) struct Query<F> {
-    /// None once `begin-work` started: it consumes the function
-    function: Mutex<Option<F>>,
-    announced: Mutex<Announced>,
-}
+/// The function of a call site: None once `begin-work` started, which consumes it.
+pub(super) struct Operator<F>(Mutex<Option<F>>);
 
-#[derive(Default)]
-struct Announced {
-    last_id: u32,
-    steps: HashMap<u32, Box<dyn StepObject>>,
-}
+const BEGAN: &str = "the work of the operator began already";
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-impl<F: Function> Query<F> {
+impl<F: Function> Operator<F> {
     pub(super) fn new(function: F) -> Self {
-        Self {
-            function: Mutex::new(Some(function)),
-            announced: Mutex::default(),
-        }
+        Self(Mutex::new(Some(function)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<F>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// An announced step that is being prepared. Dropped before it started, e.g. canceled, it is announced again.
-struct Preparing<'a> {
-    announced: &'a Mutex<Announced>,
-    id: u32,
-    step: Option<Box<dyn StepObject>>,
-}
-
-impl Drop for Preparing<'_> {
-    fn drop(&mut self) {
-        if let Some(step) = self.step.take() {
-            lock(self.announced).steps.insert(self.id, step);
-        }
-    }
-}
-
-impl<F: Function> AnyQuery for Query<F> {
-    fn begin_work(self: Arc<Self>) -> Operation<Option<Vec<u8>>> {
-        Box::pin(async move {
-            let function = lock(&self.function).take();
-            let function = function.ok_or_else(|| Error::new("the work of the query began already"))?;
-            let first = function.begin_work(&HostContext::default()).await?;
-            self.announce(first)
-        })
+impl<F: Function> AnyOperator for Operator<F> {
+    fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error> {
+        self.lock().as_ref().ok_or_else(|| Error::new(BEGAN))?.input_step(input)
     }
 
-    fn prepare_step(self: Arc<Self>, kind: StepKind, setup: StepSetup) -> Operation<Arc<dyn RunningStep>> {
-        Box::pin(async move {
-            let step = match kind {
-                StepKind::Input(input) => {
-                    let step = lock(&self.function).as_ref().map(|function| function.input_step(input));
-                    let step = step.ok_or_else(|| Error::new("the work of the query began already"))?;
-                    let BoxedInputStep(mut step) = step?;
-                    step.prepare(&setup).await?;
-                    Some(step)
-                }
-                StepKind::Work(id) => {
-                    let step = lock(&self.announced).steps.remove(&id);
-                    let mut preparing = Preparing {
-                        announced: &self.announced,
-                        id,
-                        step,
-                    };
-                    if let Some(step) = &mut preparing.step {
-                        step.prepare(&setup).await?;
-                    }
-                    preparing.step.take()
-                }
-            };
-            let step = step.ok_or_else(|| Error::new("the step was not returned, or is prepared already"))?;
-            Ok(step.start(self))
-        })
-    }
-
-    fn announce(&self, step: Option<BoxedWorkStep>) -> Result<Option<Vec<u8>>, Error> {
-        let Some(BoxedWorkStep { options, step }) = step else {
-            return Ok(None);
-        };
-        let mut announced = lock(&self.announced);
-        announced.last_id += 1;
-        let id = announced.last_id;
-        announced.steps.insert(id, step);
-        Ok(Some(options.encode(id)))
+    fn begin_work(&self) -> Result<Operation<Option<BoxedWorkStep>>, Error> {
+        let function = self.lock().take().ok_or_else(|| Error::new(BEGAN))?;
+        Ok(Box::pin(
+            async move { function.begin_work(&HostContext::default()).await },
+        ))
     }
 }

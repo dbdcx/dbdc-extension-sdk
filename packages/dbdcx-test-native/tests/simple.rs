@@ -3,11 +3,11 @@
 mod common;
 
 use dbdcx_test_core::functions::{Input, int64_output, string_output};
-use dbdcx_test_native::WorkerOptions;
+use dbdcx_test_native::RuntimeOptions;
 use dbdcx_test_native::functions::{Kind, metadata};
 use dbdcx_test_native::pool::Pool;
 
-use common::{GatedPages, run, suspend_worker, try_run};
+use common::{GatedPages, run, suspend_runtime, try_run};
 
 /// The column names and the values of the outputs, ordered by value.
 fn outputs(outputs: &[Vec<u8>]) -> Vec<(String, Vec<Option<i64>>)> {
@@ -26,8 +26,8 @@ fn double(drop_rows: i64) -> Vec<u8> {
 
 #[test]
 fn a_scalar_function_returns_one_value_per_row() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 2).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 2).unwrap();
     let inputs = [vec![vec![1, 2, 3], vec![], vec![4]]];
     let run = try_run(&pool, &GatedPages::new(0), &double(0), 4, &inputs).unwrap();
     assert_eq!(run.description.columns, ["result"]);
@@ -41,8 +41,8 @@ fn a_scalar_function_returns_one_value_per_row() {
 
 #[test]
 fn a_scalar_function_must_not_drop_rows() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 1).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
     let inputs = [vec![vec![1, 2, 3]]];
     let error = try_run(&pool, &GatedPages::new(0), &double(1), 1, &inputs).unwrap_err();
     assert!(error.0.contains("2 results for 3 rows"), "{error:?}");
@@ -50,8 +50,8 @@ fn a_scalar_function_must_not_drop_rows() {
 
 #[test]
 fn a_scalar_function_waits_on_http_in_parallel() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 2).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("page_length", Kind::Scalar, &[]);
     // "page 9" has 6 characters, "page 10" has 7. Both locals wait for a response at once: the gate needs two requests
     let pages = GatedPages::new(2);
@@ -68,14 +68,14 @@ fn a_scalar_function_waits_on_http_in_parallel() {
     );
     assert!(pages.opened(), "two batches waited at once: {run:?}");
     assert!(run.max_waiting <= 2, "a batch waits per local: {run:?}");
-    assert_eq!(worker.http().lock().unwrap().live(), 0, "every request was dropped");
+    assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
     pool.release().unwrap();
 }
 
 #[test]
 fn a_scalar_function_keeps_local_state_between_batches() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 2).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("batch_number", Kind::Scalar, &[("first", 5)]);
     // The function is serial: one local evaluates every batch, on whichever instance is idle
     let inputs = [vec![vec![1, 2], vec![3, 4], vec![5, 6]]];
@@ -88,15 +88,15 @@ fn a_scalar_function_keeps_local_state_between_batches() {
     assert_eq!(
         outputs(&run.outputs),
         [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],
-        "the local starts where the query says and counts its batches"
+        "the local starts where the operator says and counts its batches"
     );
     pool.release().unwrap();
 }
 
 #[test]
 fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 2).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("number_json", Kind::Scalar, &[]);
     let inputs = [vec![vec![1, 2], vec![3]]];
     let run = try_run(&pool, &GatedPages::new(0), &call, 2, &inputs).unwrap();
@@ -114,8 +114,8 @@ fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
 
 #[test]
 fn a_source_emits_every_row_once() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 2).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("integers", Kind::Table, &[("count", 10)]);
     let run = run(&pool, &GatedPages::new(0), &call, 3);
     assert_eq!(run.description.columns, ["value"]);

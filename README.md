@@ -6,42 +6,48 @@ are worked on in parallel morsels.
 
 ## How A Table Function Runs
 
-The host drives a table function through its steps and calls the extension's hooks. Awaited calls may wait on HTTP or
-yield; `consume`, `work` and `finish_local_step_state` may also emit output. After an error or a cancellation the
-`finish_*` calls are skipped, the `destroy_*` calls are not. The
-[functions contract](docs/contract/functions/v0.1.0.md) has the exact rules.
+The host drives a function through typed resources, which are WIT interfaces
+([`spec/functions/functions.wit`](spec/functions/functions.wit)): an operator makes its steps, a step its locals.
+Awaited calls may wait on HTTP or yield: the function returns, and the host continues it with its `-resume`, on any
+thread. `consume`, `work` and the `finish` of a local may also emit output. After an error or a cancellation the
+`finish` calls are skipped, and the resources are dropped. The [functions contract](docs/contract/functions/v0.1.0.md)
+has the exact rules.
 
 A table function has any number of table inputs. After each step the extension decides which work step comes next:
 
 ```python
-query = await prepare_query(metadata)
+operator = Operator(metadata)
+await operator.prepare()
 parallel for input in breaking_inputs:            # e.g. the input of a sort, the build side of a join
-    await execute_steps(input_step(input))
+    await execute_work_steps(await execute_input_step(input))
 for input in pipelined_inputs:                    # e.g. the probe side of a join
-    await execute_steps(input_step(input))
-await execute_steps(await begin_work(query))      # e.g. generate rows, or merge and emit
-destroy_query(query)
+    await execute_work_steps(await execute_input_step(input))
+await execute_work_steps(await operator.begin_work())  # e.g. generate rows, or merge and emit
 
-async def execute_steps(next):
-    while next:
-        next = await execute_step(next)
+async def execute_input_step(input):
+    step = operator.create_input_step(input)
+    await step.prepare()
+    parallel for index in range(locals):          # the host chooses, one if the input is serial
+        local = step.create_local(index)
+        await local.prepare()
+        for batch in batches of this local:
+            await local.consume(batch)
+        await local.finish()
+    return await step.finish()                    # a work step, or none
 
-async def execute_step(current):
-    step = await prepare_step(query, current)
-    parallel for index in range(locals):          # the host chooses, one if the step is serial
-        local = await prepare_local_step_state(step, index)
-        if current is an input step:
-            for batch in batches of this local:
-                await consume(local, batch)
-        else:
-            while not done:
-                done = await work(local)
-        await finish_local_step_state(local)
-        destroy_local_step_state(local)
-    next = await finish_step(step)                # the next work step, or none
-    destroy_step(step)
-    return next
+async def execute_work_steps(step):
+    while step:
+        await step.prepare()
+        parallel for index in range(locals):      # the host chooses, one if the step is serial
+            local = step.create_local(index)
+            await local.prepare()
+            while more:
+                more = await local.work()
+            await local.finish()
+        step = await step.finish()                # the next work step, or none
 ```
+
+A scalar function has one step, whose locals `evaluate` batches.
 
 For input steps, the database's pipeline drives the loop: its threads call `consume` as batches arrive, and for
 pipelined inputs the output flows on in the same pipeline.

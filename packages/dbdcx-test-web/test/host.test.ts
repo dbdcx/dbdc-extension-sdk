@@ -42,10 +42,11 @@ describe('the host module', () => {
         assertEqual([...run.outputs].sort(), expected, 'every page is emitted once');
         assertEqual(run.progress, pages, 'the reports count every page');
         assert(run.gateOpened, `all ${locals} requests were in flight at once, from 3 instances`);
-        // When the gate opened, at most the 2 steps still running elsewhere had not reported their wait yet
+        // When the gate opened, at most the 2 calls still running elsewhere had not reported their wait yet
         assert(run.maxWaiting >= locals - 2, `at least ${locals - 2} morsels waited at once: ${run.maxWaiting}`);
-        assertEqual(run.maxRunning, 3, 'a step was started on every instance');
+        assertEqual(run.maxRunning, 3, 'a call was started on every instance');
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
+        assertEqual(run.liveResources, 0, 'the host dropped every resource');
     });
 
     it('runs morsels at the same time in different instance workers', async () => {
@@ -61,13 +62,14 @@ describe('the host module', () => {
         assertEqual(run.outputs, ['met', 'met'], 'both morsels met');
     });
 
-    it('resumes a continuation on another instance worker', async () => {
+    it('resumes a call on another instance worker', async () => {
         const result = await host.run('resumeOnAnotherInstance', { extension, base, instances: 2 });
         assertEqual(result, { output: 'page 0' }, 'instance 1 read the response that instance 0 asked for');
     });
 
     it('asks a spinning instance worker to yield through the yield flag', async () => {
-        // The host sets the flag of an instance whenever it hands it a step; the morsel spins until it sees the flag
+        // The host sets the flag of an instance whenever it hands it a call; the morsel spins until it sees the
+        // flag
         const run = await host.run<RunSummary>('runCallSite', {
             extension,
             base,
@@ -257,6 +259,6 @@ describe('the host module', () => {
 
     it('cancels a morsel that waits on HTTP from another instance', async () => {
         const result = await host.run('cancelHttpWait', { extension, base, instances: 2 });
-        assertEqual(result, { liveRequests: 0, droppedRequests: 1 }, 'canceling dropped the request');
+        assertEqual(result, { liveRequests: 0, droppedRequests: 1, liveResources: 0 }, 'canceling dropped the request');
     });
 });

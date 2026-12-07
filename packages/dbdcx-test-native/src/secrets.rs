@@ -1,4 +1,4 @@
-//! The import of `dbdcx:worker/secrets` on wasmtime, on the host core's `SecretTable`.
+//! The interface `dbdcx:runtime/secrets` on wasmtime, on the host core's `SecretTable`.
 
 use std::sync::{Arc, Mutex};
 
@@ -7,15 +7,24 @@ use wasmtime::{Linker, Result};
 
 use crate::Heap;
 
-/// Defines the import of `dbdcx:worker/secrets` on a table.
+/// Defines the function of `dbdcx:runtime/secrets` on a table.
 pub(crate) fn define(linker: &mut Linker<()>, heap: &Heap, table: &Arc<Mutex<SecretTable>>) -> Result<()> {
     let (heap, table) = (heap.clone(), table.clone());
     linker.func_wrap(
-        "dbdcx:worker/secrets",
+        "dbdcx:runtime/secrets@0.1.0",
         "read",
-        move |binding: u32, fp: u32, fl: u32, up: u32, ul: u32, value: u32, capacity: u32, value_len: u32| -> i32 {
+        move |binding: u32,
+              f: u32,
+              fl: u32,
+              has_url: u32,
+              u: u32,
+              ul: u32,
+              into: u32,
+              length: u32,
+              result: u32|
+              -> Result<()> {
             let table = table.lock().unwrap();
-            table.read(&heap, binding, (fp, fl), (up, ul), value, capacity, value_len)
+            Ok(table.read(&heap, binding, (f, fl), (has_url, u, ul), (into, length), result)?)
         },
     )?;
     Ok(())

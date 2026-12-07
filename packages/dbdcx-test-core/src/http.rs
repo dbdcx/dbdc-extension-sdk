@@ -1,47 +1,111 @@
-//! The host side of `dbdcx:worker/http`, independent of how requests are sent.
+//! The host side of `dbdcx:runtime/http`, independent of how requests are sent.
 //!
-//! The imports of the worker record requests here; the host takes the started requests, sends them however it can
+//! The imports of the extension record requests here; the host takes the started requests, sends them however it can
 //! (tokio, fetch) and completes them here. The guest sees a request as ready once it is completed.
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::{Error, Heap, Result};
-
-/// `start` failed.
-pub const START_FAILED: u64 = u64::MAX;
+use crate::canonical::{Layout, Lower, align_to, lift_list, lift_string};
+use crate::{Heap, Result};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
-    /// Packed headers as the guest wrote them
-    pub headers: Vec<u8>,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    pub secret: u32,
+    /// The secret binding to apply
+    pub secret: Option<u32>,
 }
 
-impl HttpRequest {
-    /// The names and values of the packed headers.
-    pub fn header_list(&self) -> Result<Vec<(String, String)>> {
-        fn take<'a>(rest: &mut &'a [u8], length: usize) -> Result<&'a [u8]> {
-            let (taken, remaining) = rest
-                .split_at_checked(length)
-                .ok_or_else(|| Error::new("the packed headers are too short"))?;
-            *rest = remaining;
-            Ok(taken)
-        }
-        fn length(rest: &mut &[u8]) -> Result<usize> {
-            let bytes = take(rest, 4)?.try_into().map_err(Error::other)?;
-            Ok(u32::from_le_bytes(bytes) as usize)
-        }
-        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(Error::other);
-        let mut rest = self.headers.as_slice();
-        let mut headers = Vec::new();
-        while !rest.is_empty() {
-            let (name, value) = (length(&mut rest)?, length(&mut rest)?);
-            headers.push((text(take(&mut rest, name)?)?, text(take(&mut rest, value)?)?));
-        }
-        Ok(headers)
+/// The `request` of `start` as core values: every field in order, options with their case first.
+#[derive(Clone, Copy, Debug)]
+pub struct RawRequest {
+    pub method: (u32, u32),
+    pub url: (u32, u32),
+    pub headers: (u32, u32),
+    pub body: (u32, u32, u32),
+    pub secret: (u32, u32),
+}
+
+impl RawRequest {
+    fn lift(&self, heap: &dyn Heap) -> Result<HttpRequest> {
+        let (has_body, offset, length) = self.body;
+        let (has_secret, secret) = self.secret;
+        Ok(HttpRequest {
+            method: lift_string(heap, self.method.0, self.method.1)?,
+            url: lift_string(heap, self.url.0, self.url.1)?,
+            headers: lift_list(heap, self.headers.0, self.headers.1)?,
+            body: if has_body == 0 {
+                Vec::new()
+            } else {
+                heap.read(offset, length)?
+            },
+            secret: (has_secret != 0).then_some(secret),
+        })
+    }
+}
+
+/// `start-error`
+#[derive(Clone, Copy)]
+enum StartError {
+    Failed,
+}
+
+impl Layout for StartError {
+    const SIZE: u32 = 1;
+    const ALIGN: u32 = 1;
+}
+
+impl Lower for StartError {
+    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
+        (*self as u8).lower(heap, address)
+    }
+}
+
+/// `response-state`: pending, ready with the status and the length of the headers, or failed.
+enum ResponseState {
+    Pending,
+    Ready(u16, u32),
+    Failed,
+}
+
+impl ResponseState {
+    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
+        let case = match self {
+            Self::Pending => 0u8,
+            Self::Ready(status, headers_length) => {
+                let response = address + align_to(1, 4);
+                status.lower(heap, response)?;
+                headers_length.lower(heap, response + align_to(u16::SIZE, 4))?;
+                1
+            }
+            Self::Failed => 2,
+        };
+        case.lower(heap, address)
+    }
+}
+
+/// `body-state`
+enum BodyState {
+    Pending,
+    Read(u32),
+    End,
+    Failed,
+}
+
+impl BodyState {
+    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
+        let case = match self {
+            Self::Pending => 0u8,
+            Self::Read(length) => {
+                length.lower(heap, address + align_to(1, 4))?;
+                1
+            }
+            Self::End => 2,
+            Self::Failed => 3,
+        };
+        case.lower(heap, address)
     }
 }
 
@@ -57,7 +121,7 @@ struct Entry {
     body_offset: usize,
 }
 
-/// The requests of a worker.
+/// The requests of a runtime.
 #[derive(Default)]
 pub struct HttpTable {
     requests: HashMap<u32, Entry>,
@@ -104,30 +168,21 @@ impl HttpTable {
         self.dropped
     }
 
-    /// `start(secret, method, url, headers, body) -> u64`
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
-        &mut self,
-        heap: &dyn Heap,
-        secret: u32,
-        method: (u32, u32),
-        url: (u32, u32),
-        headers: (u32, u32),
-        body: (u32, u32),
-    ) -> u64 {
-        let read = |(pointer, length): (u32, u32)| heap.read(pointer, length).ok();
-        let request = (|| {
-            Some(HttpRequest {
-                method: String::from_utf8(read(method)?).ok()?,
-                url: String::from_utf8(read(url)?).ok()?,
-                headers: read(headers)?,
-                body: read(body)?,
-                secret,
-            })
-        })();
-        let Some(request) = request else {
-            return START_FAILED;
+    /// Whether a live request has no response yet.
+    pub fn is_pending(&self, id: u32) -> bool {
+        self.requests.get(&id).is_some_and(|entry| entry.response.is_none())
+    }
+
+    /// `start(request) -> result<u32, start-error>`; the result goes to `result`, as for every function here.
+    pub fn start(&mut self, heap: &dyn Heap, request: RawRequest, result: u32) -> Result<()> {
+        let started = match request.lift(heap) {
+            Ok(request) => Ok(self.insert(request)),
+            Err(_) => Err(StartError::Failed),
         };
+        started.lower(heap, result)
+    }
+
+    fn insert(&mut self, request: HttpRequest) -> u32 {
         self.last_id += 1;
         let id = self.last_id;
         self.requests.insert(
@@ -140,77 +195,58 @@ impl HttpTable {
         self.started.push_back((id, request));
         self.pending += 1;
         self.max_pending = self.max_pending.max(self.pending);
-        u64::from(id)
+        id
     }
 
-    /// `ready(request)` and `body_ready(request)`: 1 ready, 0 pending, -1 unknown.
-    pub fn ready(&self, id: u32) -> i32 {
-        match self.requests.get(&id) {
-            Some(entry) => i32::from(entry.response.is_some()),
-            None => -1,
-        }
-    }
-
-    /// `subscribe_response(request)` and `subscribe_body(request)`: a pollable is the request id.
-    pub fn subscribe(&self, id: u32) -> i32 {
-        if self.requests.contains_key(&id) { id as i32 } else { -1 }
-    }
-
-    /// `take_response(request, status_out, headers_out, headers_capacity, headers_len_out, body_pollable_out)`: the
-    /// arguments of the import, one to one
-    #[allow(clippy::too_many_arguments)]
-    pub fn take_response(
-        &mut self,
-        heap: &dyn Heap,
-        id: u32,
-        status_out: u32,
-        headers_out: u32,
-        capacity: u32,
-        headers_len_out: u32,
-        body_out: u32,
-    ) -> i32 {
-        let Some(response) = self.requests.get(&id).and_then(|entry| entry.response.as_ref()) else {
-            return -1;
+    /// `get-response(id, headers) -> response-state`
+    pub fn get_response(&self, heap: &dyn Heap, id: u32, headers: (u32, u32), result: u32) -> Result<()> {
+        let state = match self.requests.get(&id).map(|entry| &entry.response) {
+            None => ResponseState::Failed,
+            Some(None) => ResponseState::Pending,
+            Some(Some(response)) => {
+                let mut packed = Vec::new();
+                for (name, value) in &response.headers {
+                    packed.extend((name.len() as u32).to_le_bytes());
+                    packed.extend((value.len() as u32).to_le_bytes());
+                    packed.extend(name.as_bytes());
+                    packed.extend(value.as_bytes());
+                }
+                if packed.len() > headers.1 as usize {
+                    ResponseState::Failed
+                } else {
+                    heap.write(headers.0, &packed)?;
+                    ResponseState::Ready(response.status, packed.len() as u32)
+                }
+            }
         };
-        let mut packed = Vec::new();
-        for (name, value) in &response.headers {
-            packed.extend((name.len() as u32).to_le_bytes());
-            packed.extend((value.len() as u32).to_le_bytes());
-            packed.extend(name.as_bytes());
-            packed.extend(value.as_bytes());
-        }
-        if packed.len() > capacity as usize {
-            return -1;
-        }
-        let written = heap.write_u16(status_out, response.status).is_ok()
-            && heap.write(headers_out, &packed).is_ok()
-            && heap.write_u32(headers_len_out, packed.len() as u32).is_ok()
-            && heap.write_u32(body_out, id).is_ok();
-        if written { 0 } else { -1 }
+        state.lower(heap, result)
     }
 
-    /// `read_body(request, destination, capacity, bytes_read_out)`: 0 bytes read, 2 end of body, -1 failure.
-    pub fn read_body(&mut self, heap: &dyn Heap, id: u32, destination: u32, capacity: u32, read_out: u32) -> i32 {
-        let Some(entry) = self.requests.get_mut(&id) else {
-            return -1;
+    /// `read-body(id, into) -> body-state`
+    pub fn read_body(&mut self, heap: &dyn Heap, id: u32, into: (u32, u32), result: u32) -> Result<()> {
+        let state = match self.requests.get_mut(&id) {
+            None => BodyState::Failed,
+            Some(Entry { response: None, .. }) => BodyState::Pending,
+            Some(Entry {
+                response: Some(response),
+                body_offset,
+            }) => {
+                let remaining = response.body.get(*body_offset..).unwrap_or_default();
+                let chunk = &remaining[..remaining.len().min(into.1 as usize)];
+                if remaining.is_empty() {
+                    BodyState::End
+                } else {
+                    heap.write(into.0, chunk)?;
+                    *body_offset += chunk.len();
+                    BodyState::Read(chunk.len() as u32)
+                }
+            }
         };
-        let Some(response) = &entry.response else {
-            return -1;
-        };
-        let remaining = response.body.get(entry.body_offset..).unwrap_or_default();
-        if remaining.is_empty() {
-            return if heap.write_u32(read_out, 0).is_ok() { 2 } else { -1 };
-        }
-        let chunk = &remaining[..remaining.len().min(capacity as usize)];
-        if heap.write(destination, chunk).is_err() || heap.write_u32(read_out, chunk.len() as u32).is_err() {
-            return -1;
-        }
-        entry.body_offset += chunk.len();
-        0
+        state.lower(heap, result)
     }
 
-    /// `drop(request)`: releases the request; a pending response is ignored when it arrives.
-    pub fn drop_request(&mut self, id: u32) {
+    /// `close(id)`: releases the request; a pending response is ignored when it arrives.
+    pub fn close(&mut self, id: u32) {
         if let Some(entry) = self.requests.remove(&id) {
             if entry.response.is_none() {
                 self.pending -= 1;

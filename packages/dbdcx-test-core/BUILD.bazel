@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
 # The host core: portable between native hosts (wasmtime) and the browser host module (wasm32-unknown-unknown).
@@ -19,6 +19,14 @@ rust_library(
     ],
 )
 
+rust_test(
+    name = "unit_test",
+    crate = ":dbdcx_test_core",
+)
+
 rustfmt_test()
 
-clippy_test(deps = [":dbdcx_test_core"])
+clippy_test(deps = [
+    ":dbdcx_test_core",
+    ":unit_test",
+])

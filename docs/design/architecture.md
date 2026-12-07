@@ -1,7 +1,7 @@
 # dbdcx SDK Architecture
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine. The contracts are normative:
-[worker](../contract/worker/v0.1.0.md) (packaging, worker, memory, threads, step ABI, reports, HTTP) and
+[runtime](../contract/runtime/v0.1.0.md) (packaging, module, memory, threads, calls that wait, HTTP) and
 [functions](../contract/functions/v0.1.0.md) (scalar and table functions as steps and morsels). This document is the
 map of the SDK that implements them for Rust, C++ and later Go.
 
@@ -12,8 +12,9 @@ map of the SDK that implements them for Rust, C++ and later Go.
 | Packing (manifest) and validation of extensions | every language | `dbdcx-cli` |
 | Test hosts: the host side of the contracts, for tests and as an example (not a production host) | every language | `dbdcx-test-core`, `dbdcx-test-native`, `dbdcx-test-web` |
 | Thread attach on wasi-libc: stack pointer and TLS of a reserved thread | C++, Rust | `dbdcx-wasi-threads` |
-| Worker side: allocator, handle registry, step dispatch, executor, reports, HTTP client | one language | inside each SDK (`dbdcx::worker` in Rust) |
-| Authoring API: query, step and local state, steps, Arrow views and builders, metadata | one language | inside each SDK |
+| Guest side of the runtime contract: allocator, calls that wait, HTTP client | one language | inside each SDK (`dbdcx::runtime` in Rust) |
+| The interfaces of the capabilities for the author's functions | one language | inside each SDK (`dbdcx::functions` in Rust) |
+| Authoring API: operator, step and local state, steps, Arrow views and builders, metadata | one language | inside each SDK |
 
 Most of the contract is language independent, so most of the tooling is written once. The test hosts are the
 executable form of the contracts: every SDK builds the same reference extensions and runs the same cases against them.
@@ -22,25 +23,24 @@ The production host is the SQL engine itself (C++), which implements the host si
 ## Repository
 
 ```
-spec/<area>/*.fbs                payload schemas (structure only; types and values are Arrow)
+spec/<area>/*.wit                interfaces: the functions of the extension and of the host
+spec/<area>/*.fbs                documents: manifest, metadata, descriptions (structure only; types and values are Arrow)
 docs/contract/<capability>/      normative contracts, versioned
 docs/design/                     how the SDK is built
 docs/agents/                     instructions for coding agents
 docs/reports/                    results of spikes and experiments
 packages/
   dbdcx-cli/                     `dbdcx pack | validate | inspect | run`
-  dbdcx-test-core/               test host core in Rust: step decoding, HTTP table, coroutine scheduler; native and browser
-  dbdcx-test-native/             test host on wasmtime: instances on blocking threads, preemption tests
-  dbdcx-test-web/                test host in browsers: TypeScript, the host module (host/), Mocha tests in a Vite site
-  dbdcx-test-extensions/         the extensions under test, one module output for both test hosts
-  dbdcx-wasi-threads/            wasm assembly for the thread attach on wasi-libc (guest side)
-  dbdcx-rust/                    crate `dbdcx`
-  dbdcx-rust-macros/             proc macros of `dbdcx`
-  dbdcx-cpp/                     headers, library, wasi-sdk toolchain file, `dbdcx_add_extension()`
-  dbdcx-go/                      after the Go spike
+  dbdcx-test-core/               test host core in Rust: results of calls, HTTP table, coroutine scheduler;
+  native and browser dbdcx-test-native/             test host on wasmtime: instances on blocking threads, preemption
+  tests dbdcx-test-web/                test host in browsers: TypeScript, the host module (host/), Mocha tests in a Vite
+  site dbdcx-test-extensions/         the extensions under test, one module output for both test hosts
+  dbdcx-wasi-threads/            wasm assembly for the thread attach on wasi-libc (guest side) dbdcx-rust/              
+       crate `dbdcx` dbdcx-rust-macros/             proc macros of `dbdcx` dbdcx-cpp/                     headers,
+  library, wasi-sdk toolchain file, `dbdcx_add_extension()` dbdcx-go/                      after the Go spike
 examples/<extension>/<language>/ double, echo, integers, sort, enrich, geocode (HTTP)
 bazel/                           rules (defs.bzl: the public ones), platforms, crate universes, patches
-tests/conformance/               cases: metadata, Arrow inputs, expected outputs, operation scripts
+tests/conformance/               cases: metadata, Arrow inputs, expected outputs, scripts of calls
 ```
 
 The repository builds with Bazel, like dashql: one build graph across languages and targets, with pinned toolchains
@@ -75,49 +75,60 @@ CORS, because the page has another origin.
 
 ## Extensions And Test Hosts
 
-An extension is one core module, the worker, with its manifest in a custom section. Hosts drive it directly through
-the step ABI; there is no component wrapper, because a wrapper would only forward calls and would make every
-suspended call hold a parked call of its own. `dbdcx pack` embeds the manifest, `dbdcx validate` checks the module.
+An extension is one core module with its manifest in a custom section. It exports the functions of the WIT interfaces
+itself, with the names and layouts of the Canonical ABI, and hosts call them directly. There is no component around it:
+components cannot share their memory, so a component could only forward calls to the module. If a host ever needs one,
+it can be generated from the WIT, the same for every extension, because it imports and exports the same interfaces.
+`dbdcx pack` embeds the manifest, `dbdcx validate` checks the module.
 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
-side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it decodes steps, keeps the HTTP
-table and schedules morsels as one coroutine, on any `Engine` and HTTP `Transport`. Between the morsels,
-`Host::complete` runs `describe-call`, a prepare operation, `begin-work` or `finish-step` to its end, through HTTP waits
-and yields. Engine calls are asynchronous: the coroutine keeps every idle instance busy, so steps on different instances
-run in parallel. It runs natively on wasmtime, each instance called on a blocking thread, and, compiled to wasm32, in
-browsers, each instance in a Web Worker. Both test hosts run the same extension module output (`dbdcx-test-extensions`).
+side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it reads the results of calls
+from the heap (`canonical`), keeps the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP
+`Transport`. Between the morsels, `Host::complete` runs a function that may wait, e.g. `describe`, a `prepare` or
+`begin-work`, to its end, through HTTP waits and yields. Calls of the engine are asynchronous: the coroutine keeps every
+idle instance busy, so calls on different instances run in parallel. It runs natively on wasmtime, each instance called
+on a blocking thread, and, compiled to wasm32, in browsers, each instance in a Web Worker. Both test hosts run the same
+extension module output (`dbdcx-test-extensions`).
 
-The wasmtime test host runs Wasmtime synchronously: a step is a short call on one of its threads, every suspension
-(`-1`, `-2`, `-3`) returns from it, and suspended operations live in the shared heap. Native I/O (HTTP) runs on an async
-runtime that resumes continuations when they are ready. Preemption follows the three levels of the worker contract
-(yield flag, parking with epoch interruption, deadline).
+The wasmtime test host runs Wasmtime synchronously: a call is short and runs on one of its threads, a function that
+waits returns from it, and what it keeps is in the shared heap. Native I/O (HTTP) runs on an async runtime; the host
+resumes the calls whose requests are ready. Preemption follows the three levels of the runtime contract (yield flag,
+parking with epoch interruption, deadline).
 
-## The Worker Side Of The SDKs
+## The Guest Side Of The SDKs
 
-Each SDK implements the worker side of the contracts:
+Each SDK implements the guest side of the contracts:
 
 - **Target.** `wasm32-wasip1-threads`, linked with `--import-memory --shared-memory --max-memory=…` and the exports of
-  the worker contract. The SDK build tooling sets the flags; the result is checked by `dbdcx validate`, not trusted
+  the runtime contract. The SDK build tooling sets the flags; the result is checked by `dbdcx validate`, not trusted
   from the target triple.
 - **Threads** (why, in [concurrency](concurrency.md)). `dbdcx_thread_create` uses `pthread_create`, whose
   `thread-spawn` the host intercepts. `attach` sets `__stack_pointer` and the TLS base from the pthread start arguments
   without running the thread function. Setting a Wasm global needs assembly and depends on wasi-libc internals, so it
   lives in `dbdcx-wasi-threads` and is shared by C++ and Rust. Verified for Rust's wasi-libc in
   [the threads spike](../reports/spike_threads.md).
-- **Shared state in the heap.** The allocator (wasi-libc's, thread-safe), the handle registry, the per-local report
-  buffers and input buffers live in the shared heap. Wasm globals and TLS hold only per-instance data.
-- **Executor.** Every operation is a stackless task: a Rust future, a C++ coroutine. A step polls it once with a
-  no-op waker; the leaf futures record why they are pending: `emit` stores the output (`-1`), an HTTP wait its request
-  (`-2`), a yield nothing (`-3`). The continuation id refers to the stored task. Tasks hold no stack or TLS references
-  and no locks across awaits (in Rust they are `Send`), so they can resume on any instance.
+- **Interfaces.** `wit-bindgen` generates the exports and imports from `spec/*/*.wit`. It returns records through a
+  static area, which the instances on one heap would share. In Rust, `spec/bindgen` runs the generator and makes the
+  area thread-local; C and C++ need the same. The test `instances_return_records_at_the_same_time` fails without it. A
+  patch of the crate would not work: rules_rust looks for patches in the root module, so not for extensions in other
+  repositories. `functions/interfaces.rs` implements the interfaces for every extension, with one type per resource. The
+  host keeps the table of handles (runtime contract, Resources); in the test hosts, `ResourceTable`.
+- **Shared state in the heap.** The allocator (wasi-libc's, thread-safe), the resources and the input buffers of the
+  locals live in the shared heap. Wasm globals and TLS hold only per-instance data.
+- **Calls that wait.** What a function does is a stackless task: a Rust future, a C++ coroutine. A call polls it once
+  with a no-op waker; the leaf futures record why they are pending: `emit` its output, an HTTP wait its request, a yield
+  nothing. The call returns the reason, and the task stays in its resource until `-resume` polls it again or the host
+  drops the resource. Tasks hold no stack or TLS references and no locks across awaits (in Rust they are `Send`), so
+  they can resume on any instance. This is inside the SDK: other languages can use a state machine.
 - **Yielding.** The context exposes `should_yield()`, an atomic load of the instance's yield flag, and
   `yield_now()`; the SDK's loops and iteration helpers check the flag.
-- **Payloads.** Metadata, descriptions and steps are FlatBuffers of `spec/<capability>/*.fbs`, generated with a
-  pinned `flatc` per language. The FlatBuffers runtime is needed for Arrow IPC anyway.
-- **Errors.** Expected failures are error statuses with a message. Panics in Rust abort (trap); C++ builds without
-  exceptions.
-- **Reports.** The context collects progress, metrics and status during a morsel and writes the report buffer at its
-  end. The SDK adds metrics of its own (live heap bytes, HTTP requests and bytes).
+- **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/*/*.fbs`, generated with a pinned
+  `flatc` per language: they grow with new versions, and tables can gain fields. The records of the WIT cannot, so a new
+  version of an interface adds functions, or is another interface. The FlatBuffers runtime is needed for Arrow IPC
+  anyway.
+- **Errors.** Expected failures are `failed` with a message. Panics in Rust abort (trap); C++ builds without exceptions.
+- **Reports.** The context collects progress, metrics and status during a morsel and returns them at its end. The SDK
+  adds metrics of its own (live heap bytes, HTTP requests and bytes).
 
 ## Authoring APIs
 
@@ -128,8 +139,8 @@ Rust functions are registered with `dbdcx::export!`:
 | `scalar "name" => T` | `ScalarFunction` | Scalar functions: `evaluate` turns a batch of arguments into a column |
 | `table "name" => T` | `Function`, with `WorkStep` and `InputStep` | Table functions: any inputs and steps |
 
-In both, the type is the query state: `describe_call` plans a call, `prepare_query` creates the state. A scalar function
-and a table function without inputs (`Result<T>` stands for `Result<T, dbdcx::Error>`):
+In both, the type is the operator state: `describe_call` plans a call, `prepare_operator` creates the state. A scalar
+function and a table function without inputs (`Result<T>` stands for `Result<T, dbdcx::Error>`):
 
 ```rust
 struct Double;
@@ -141,7 +152,7 @@ impl ScalarFunction for Double {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_query(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
+    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
 
     async fn evaluate(&self, _: &mut (), batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef> {
         let values = batch.column(0).as_primitive::<Int64Type>();
@@ -153,7 +164,7 @@ struct Integers { next: AtomicI64, stop: i64 }
 
 impl Function for Integers {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
-    async fn prepare_query(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
+    async fn prepare_operator(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
     async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>> { Ok(Some(self.boxed())) }
 }
 
@@ -198,19 +209,21 @@ The contract in Rust:
 
 | Contract | Rust |
 | --- | --- |
-| `describe-call`, `prepare-query`, `begin-work` | `Function::describe_call`, `prepare_query`, `begin_work` |
-| `prepare-step` of an input | `Function::input_step` creates the `InputStep`, then its `prepare` |
-| `prepare-step` of a work step | `prepare` of the `WorkStep` that `begin_work` or a `finish` returned |
-| `prepare-local-step-state`, `finish-local-step-state` | `prepare_local_state`, `finish_local_state` of the step |
-| `consume`, `work` | `InputStep::consume`, `WorkStep::work` |
-| `finish-step` | `finish` of the step |
-| `destroy-*` | Dropping the local, the step, the function |
+| `call.describe` | `describe_call` of the `Function` or `ScalarFunction` |
+| `operator.prepare`, `operator.begin-work` | `prepare_operator`; `Function::begin_work` |
+| `input-step.prepare` | `Function::input_step` creates the `InputStep`, then its `prepare` |
+| `work-step.prepare` | `prepare` of the `WorkStep` that `begin_work` or a `finish` returned |
+| `scalar-step.prepare`, `scalar-step.finish` | Nothing: a `ScalarFunction` has no state of its own for its step |
+| `prepare` and `finish` of a local | `prepare_local_state`, `finish_local_state` of the step or the `ScalarFunction` |
+| `consume`, `work`, `evaluate` | `InputStep::consume`, `WorkStep::work`, `ScalarFunction::evaluate` |
+| `input-step.finish`, `work-step.finish` | `finish` of the step |
+| Dropping a resource | Dropping the local, the step, the function, with what a call that waits owns |
 
 A step is the state that its locals share, and owns what it needs. `begin_work` takes the function by value and `finish`
 the step, so each moves its state into the next step without locks. Input steps run while the function still exists.
-They share with it what they leave for `begin_work` or another input, e.g. an `Arc<OnceLock<_>>`. The SDK gives every
-returned step a new id and keeps the step until the host prepares it. If that is canceled or fails, the step is kept for
-another attempt. A canceled `begin_work` or `finish` has consumed its state: the host only destroys.
+They share with it what they leave for `begin_work` or another input, e.g. an `Arc<OnceLock<_>>`. A returned step
+belongs to the host, which prepares it or drops it. A canceled `prepare`, `begin_work` or `finish` has consumed its
+state: the host only drops.
 
 A `LocalState` can be `()`, and `prepare_local_state` is then left out. With another type, leaving it out does not
 compile. The host decides how many locals there are and which batches they get, so the results of a scalar function must
@@ -218,12 +231,12 @@ not depend on its local state. A thread-local is no replacement: a batch that wa
 
 Steps emit unless their options are `silent()`. Batches are Arrow record batches: `read_batch` decodes the input of
 `consume`, `Context::emit_batch` encodes an output. `evaluate` gets a `Reporter`, so it can wait on HTTP and report, but
-not emit; the SDK emits the column and checks that it has one value per row.
+not emit; the SDK returns the column and checks that it has one value per row.
 
 `describe_call`, the prepare hooks, `begin_work` and `finish` are asynchronous too. They get a `HostContext` (HTTP and
 yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not
-compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which `prepare_query`
-reads with `Metadata::plan_data`.
+compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which
+`prepare_operator` reads with `Metadata::plan_data`.
 
 C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
 `DBDCX_TABLE("integers", Integers)`.
@@ -234,7 +247,7 @@ C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines 
   reports).
 - **Cases are readable.** Conformance cases write metadata as JSON or YAML; the runner converts them with the schema.
 - **Conformance.** `dbdcx-test-native` instantiates the packed extension like a host: an owner and attached
-  instances, morsels scheduled over instances, resumption on other instances, cancellation at every suspension, mock
+  instances, morsels scheduled over instances, resumption on other instances, cancellation wherever a call waits, mock
   HTTP. Cases in `tests/conformance/` are language neutral; each language builds the reference extensions in
   `examples/` and the runner checks them all.
 - **No timing.** Tests wait for conditions, not durations (see `AGENTS.md`): the test extensions in
@@ -246,13 +259,13 @@ C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines 
   deadlines, a parked lock holder, scalar functions, table inputs, HTTP waits around the morsels, and cancellation.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
-  instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake. Steps
-  are messages to the instance workers and run in parallel; the extension's HTTP imports reach the host worker as
-  synchronous calls (a message and `Atomics.wait`); HTTP goes through `fetch`, in the tests of the host to static pages. The tests (`test/`,
-  Mocha with its HTML reporter) are a static Vite site with relative paths that Playwright opens in Chromium, Firefox
-  and WebKit; `tsc` type checks the package. The same site can be published on GitHub
-  Pages; Pages cannot send the cross-origin isolation headers that shared memory needs, so a published site needs a
-  service worker that adds them.
+  instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake.
+  Calls are messages to the instance workers and run in parallel; the extension's HTTP imports reach the host
+  worker as synchronous calls (a message and `Atomics.wait`); HTTP goes through `fetch`, in the tests of the host to
+  static pages. The tests (`test/`, Mocha with its HTML reporter) are a static Vite site with relative paths that
+  Playwright opens in Chromium, Firefox and WebKit; `tsc` type checks the package. The same site can be published on
+  GitHub Pages; Pages cannot send the cross-origin isolation headers that shared memory needs, so a published site needs
+  a service worker that adds them.
 
 ## CI
 
@@ -264,14 +277,13 @@ publish the crates, the CLI binaries and the C++ package.
 
 ## Roadmap
 
-1. Spikes, written up in `docs/reports/`: a raw Rust worker with the exact imports and exports and the thread
+1. Spikes, written up in `docs/reports/`: a raw Rust module with the exact imports and exports and the thread
    attach on wasi-libc (done); TinyGo feasibility.
-2. The step ABI on the worker side of the Rust SDK (dispatch, executor, suspension, yield flag) and the async host tests (native
-   I/O on tokio, resumption on other instances, yield flag, preemption, deadlines, a parked lock holder,
+2. The interfaces on the guest side of the Rust SDK (resources, calls that wait, yield flag) and the async host
+   tests (native I/O on tokio, resumption on other instances, yield flag, preemption, deadlines, a parked lock holder,
    cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
-   Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Table inputs
-   in both: done. Scalar functions (`double`) with
-   Arrow batches: done. Next: `dbdcx-cli` (pack, validate).
+   Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Table inputs in both: done.
+   Scalar functions (`double`) with Arrow batches: done. Next: `dbdcx-cli` (pack, validate).
 3. Rust authoring API, Arrow and metadata, multiple instances and migration, all step shapes, reports.
 4. C++ SDK on `dbdcx-wasi-threads`.
 5. HTTP in both SDKs.

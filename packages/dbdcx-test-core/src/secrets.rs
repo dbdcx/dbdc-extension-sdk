@@ -1,8 +1,9 @@
-//! The host side of `dbdcx:worker/secrets`: the secrets that a test created, all of them readable.
+//! The host side of `dbdcx:runtime/secrets`: the secrets that a test created, all of them readable.
 
 use std::collections::HashMap;
 
-use crate::Heap;
+use crate::canonical::{Lower, align_to, lift_string};
+use crate::{Heap, Result};
 
 struct Secret {
     /// The URL prefix that the secret is for
@@ -10,7 +11,7 @@ struct Secret {
     fields: HashMap<String, String>,
 }
 
-/// The secrets of a worker by their binding.
+/// The secrets of a runtime by their binding.
 #[derive(Default)]
 pub struct SecretTable(HashMap<u32, Secret>);
 
@@ -25,38 +26,40 @@ impl SecretTable {
         self.0.insert(binding, secret);
     }
 
-    /// `read(binding, field, url, value_out, capacity, value_len_out)`: 0 success, 1 `capacity` is too small, -1 failure.
-    #[allow(clippy::too_many_arguments)]
+    /// `read(binding, field, url, into) -> value`; the result goes to `result`. The URL has its case first.
     pub fn read(
         &self,
         heap: &dyn Heap,
         binding: u32,
         field: (u32, u32),
-        url: (u32, u32),
-        value_out: u32,
-        capacity: u32,
-        value_len_out: u32,
-    ) -> i32 {
-        let read = |(pointer, length): (u32, u32)| String::from_utf8(heap.read(pointer, length).ok()?).ok();
-        let value = (|| {
-            let (field, url) = (read(field)?, read(url)?);
-            let secret = self.0.get(&binding)?;
-            url.starts_with(&secret.scope).then_some(())?;
-            secret.fields.get(&field)
-        })();
-        let Some(value) = value else {
-            return -1;
+        url: (u32, u32, u32),
+        into: (u32, u32),
+        result: u32,
+    ) -> Result<()> {
+        let field = lift_string(heap, field.0, field.1)?;
+        let url = match url {
+            (0, ..) => String::new(),
+            (_, address, length) => lift_string(heap, address, length)?,
         };
-        if heap.write_u32(value_len_out, value.len() as u32).is_err() {
-            return -1;
-        }
-        if value.len() > capacity as usize {
-            return 1;
-        }
-        if heap.write(value_out, value.as_bytes()).is_ok() {
-            0
-        } else {
-            -1
-        }
+        let secret = self.0.get(&binding).filter(|secret| url.starts_with(&secret.scope));
+        let (case, length) = match secret.map(|secret| secret.fields.get(&field)) {
+            None => (Case::NoSecret, 0),
+            Some(None) => (Case::UnknownField, 0),
+            Some(Some(value)) if value.len() > into.1 as usize => (Case::TooSmall, value.len() as u32),
+            Some(Some(value)) => {
+                heap.write(into.0, value.as_bytes())?;
+                (Case::Read, value.len() as u32)
+            }
+        };
+        length.lower(heap, result + align_to(1, 4))?;
+        (case as u8).lower(heap, result)
     }
+}
+
+/// The cases of `value` that the test hosts return; the first two have a length.
+enum Case {
+    Read = 0,
+    TooSmall = 1,
+    NoSecret = 2,
+    UnknownField = 4,
 }

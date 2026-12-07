@@ -1,22 +1,22 @@
-//! Reading secrets (worker contract, Secrets), with the string arguments and secret bindings of the metadata.
+//! Reading secrets (runtime contract, Secrets), with the string arguments and secret bindings of the metadata.
 
 mod common;
 
 use dbdcx_test_core::functions::{string_output, table_metadata};
-use dbdcx_test_native::WorkerOptions;
+use dbdcx_test_native::RuntimeOptions;
 use dbdcx_test_native::pool::Pool;
 
-use common::{GatedPages, suspend_worker, try_run};
+use common::{GatedPages, suspend_runtime, try_run};
 
 const URL: &str = "https://example.com/login";
 
 /// The output of read_secret, for a secret with the fields `user` and `token`.
 fn read(arguments: &[&str], secrets: &[(&str, u32)], token: &str) -> Result<String, String> {
-    let worker = suspend_worker(WorkerOptions::default());
-    let table = worker.secrets().clone();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let table = runtime.secrets().clone();
     let fields = [("user", "jane"), ("token", token)];
     table.lock().unwrap().bind(3, "https://example.com/", &fields);
-    let pool = Pool::new(&worker, 1).unwrap();
+    let pool = Pool::new(&runtime, 1).unwrap();
     let call = table_metadata("read_secret", arguments, &[], secrets).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), &call, 1, &[]).map_err(|e| e.0)?;
     pool.release().unwrap();

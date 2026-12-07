@@ -1,9 +1,9 @@
 //! The reference host of the dbdcx contracts.
 //!
-//! A [`Worker`] is a core worker module with its shared heap. The host instantiates it once as the owner and attaches
-//! further instances to threads reserved through the handshake of the worker contract (`docs/contract/worker`).
-//! Every instance has its own store, so instances can run on different OS threads. Steps are plain synchronous calls
-//! (`Instance::step`) or, for preemption with epoch interruption, async calls (`Instance::step_async`).
+//! A [`Runtime`] is an extension module with its shared heap. The host instantiates it once as the owner and attaches
+//! further instances to threads reserved through the handshake of the runtime contract (`docs/contract/runtime`).
+//! Every instance has its own store, so instances can run on different OS threads. Calls are plain synchronous calls
+//! (`Instance::start`, `Instance::resume`) or, for preemption with epoch interruption, async calls.
 
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,16 +12,17 @@ use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Extern, ExternType, Linker, MemoryType, Module, SharedMemory, Store, Val};
 use wasmtime::{Result, bail, ensure, format_err};
 
+mod call;
 pub mod client;
 pub mod functions;
 mod heap;
 pub mod http;
 pub mod pool;
+mod resources;
 mod secrets;
-mod step;
 
-use dbdcx_test_core::SecretTable;
-pub use dbdcx_test_core::{Report, Status};
+pub use dbdcx_test_core::{Report, Status, Wait};
+use dbdcx_test_core::{ResourceTable, SecretTable, YIELD_FLAG};
 pub use heap::Heap;
 
 /// WASI errno `ENOSYS`, returned by every preview1 function the host does not provide.
@@ -29,7 +30,7 @@ const ENOSYS: i32 = 52;
 /// Highest thread id a host may assign.
 const MAX_THREAD_ID: u32 = 0x1fff_ffff;
 
-/// The state of thread reservations, shared by every instance of a worker.
+/// The state of thread reservations, shared by every instance of a runtime.
 #[derive(Default)]
 struct Reservations {
     /// Set while the host expects exactly one `thread-spawn`.
@@ -39,15 +40,15 @@ struct Reservations {
     last_thread_id: u32,
 }
 
-/// How the host runs a worker.
+/// How the host runs an extension.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct WorkerOptions {
+pub struct RuntimeOptions {
     /// Epoch interruption: stores start with a distant deadline, tests set their own policy.
     pub epoch_interruption: bool,
 }
 
-/// A worker module, its shared heap and its host functions.
-pub struct Worker {
+/// An extension module, its shared heap and its host functions.
+pub struct Runtime {
     engine: Engine,
     module: Module,
     heap: Heap,
@@ -55,21 +56,21 @@ pub struct Worker {
     reservations: Arc<Mutex<Reservations>>,
     http: Arc<Mutex<http::HttpTable>>,
     secrets: Arc<Mutex<SecretTable>>,
-    options: WorkerOptions,
+    resources: Arc<Mutex<ResourceTable>>,
+    options: RuntimeOptions,
 }
 
-/// One instance of a worker in its own store.
+/// One instance of a runtime in its own store.
 pub struct Instance {
     store: Store<()>,
     instance: wasmtime::Instance,
     heap: Heap,
-    /// The host-owned result record of this instance's steps
-    pub(crate) result: u32,
-    /// The yield flag of this instance, 0 if the worker has none
+    resources: Arc<Mutex<ResourceTable>>,
+    /// The address of the yield flag of this instance
     yield_flag: u32,
 }
 
-/// Epoch ticks that stores of an epoch-interrupted worker may run before their policy applies.
+/// Epoch ticks that stores of an epoch-interrupted runtime may run before their policy applies.
 const DISTANT_DEADLINE: u64 = 1 << 40;
 
 /// A thread reserved by the owner, ready to be attached.
@@ -80,19 +81,19 @@ pub struct ReservedThread {
     pub start_argument: u32,
 }
 
-impl Worker {
-    /// Compiles a core worker and creates its shared heap with the limits the module declares.
+impl Runtime {
+    /// Compiles an extension module and creates its shared heap with the limits the module declares.
     pub fn load(bytes: &[u8]) -> Result<Self> {
-        Self::load_with(bytes, WorkerOptions::default())
+        Self::load_with(bytes, RuntimeOptions::default())
     }
 
-    pub fn load_with(bytes: &[u8], options: WorkerOptions) -> Result<Self> {
+    pub fn load_with(bytes: &[u8], options: RuntimeOptions) -> Result<Self> {
         let mut config = Config::new();
         config.wasm_threads(true);
         config.shared_memory(true);
         config.epoch_interruption(options.epoch_interruption);
         let engine = Engine::new(&config)?;
-        let module = Module::new(&engine, bytes).context("compiling the worker")?;
+        let module = Module::new(&engine, bytes).context("compiling the extension")?;
 
         let memory_type = shared_memory_import(&module)?;
         let heap = Heap::new(SharedMemory::new(&engine, memory_type)?);
@@ -102,6 +103,8 @@ impl Worker {
         http::define(&mut linker, &heap, &http)?;
         let secrets = Arc::new(Mutex::new(SecretTable::default()));
         secrets::define(&mut linker, &heap, &secrets)?;
+        let resources = Arc::new(Mutex::new(ResourceTable::default()));
+        resources::define(&mut linker, &module, &resources)?;
         Ok(Self {
             engine,
             module,
@@ -110,6 +113,7 @@ impl Worker {
             reservations,
             http,
             secrets,
+            resources,
             options,
         })
     }
@@ -122,17 +126,22 @@ impl Worker {
         &self.engine
     }
 
-    /// The HTTP requests of the worker (`dbdcx:worker/http`).
+    /// The HTTP requests of the runtime (`dbdcx:runtime/http`).
     pub fn http(&self) -> &Arc<Mutex<http::HttpTable>> {
         &self.http
     }
 
-    /// The secrets that the worker can read (`dbdcx:worker/secrets`).
+    /// The secrets that the extension can read (`dbdcx:runtime/secrets`).
     pub fn secrets(&self) -> &Arc<Mutex<SecretTable>> {
         &self.secrets
     }
 
-    /// Instantiates the worker on the shared heap without initializing it.
+    /// The resources of the extension, which the host has not dropped yet.
+    pub fn resources(&self) -> &Arc<Mutex<ResourceTable>> {
+        &self.resources
+    }
+
+    /// Instantiates the module on the shared heap without initializing it.
     fn instantiate(&self) -> Result<Instance> {
         let mut store = Store::new(&self.engine, ());
         let mut linker = self.linker.clone();
@@ -150,7 +159,7 @@ impl Worker {
             store,
             instance,
             heap: self.heap.clone(),
-            result: 0,
+            resources: self.resources.clone(),
             yield_flag: 0,
         })
     }
@@ -182,7 +191,7 @@ impl Worker {
         })
     }
 
-    /// Instantiates the worker again and attaches it to a reserved thread.
+    /// Instantiates the module again and attaches it to a reserved thread.
     pub fn attach(&self, thread: &ReservedThread) -> Result<Instance> {
         let mut instance = self.instantiate()?;
         instance.call::<u32, ()>("dbdcx_thread_attach", thread.start_argument)?;
@@ -220,26 +229,16 @@ impl Instance {
         &mut self.store
     }
 
-    /// Allocates this instance's result record and looks up its yield flag.
+    /// Looks up this instance's yield flag.
     fn prepare(&mut self) -> Result<()> {
-        self.result = self.call::<u32, u32>("dbdcx_worker_alloc", 16)?;
-        ensure!(self.result != 0, "no memory for the result record");
-        if self
-            .instance
-            .get_export(&mut self.store, "dbdcx_worker_yield_flag")
-            .is_some()
-        {
-            self.yield_flag = self.call::<(), u32>("dbdcx_worker_yield_flag", ())?;
-        }
+        self.yield_flag = self.call_export(YIELD_FLAG, &[])?;
+        ensure!(self.yield_flag != 0, "the instance has no yield flag");
         Ok(())
     }
 
-    /// Asks the instance to yield (worker contract, Yield Flag).
+    /// Asks the instance to yield (runtime contract, Yield Flag).
     pub fn request_yield(&self) -> Result<()> {
-        if self.yield_flag != 0 {
-            self.heap.write_u32(self.yield_flag, 1)?;
-        }
-        Ok(())
+        self.heap.write_u32(self.yield_flag, 1)
     }
 
     /// The address of the yield flag, for a host thread that sets it.
@@ -248,16 +247,16 @@ impl Instance {
     }
 }
 
-/// The type of the single shared `env.memory` the worker must import.
+/// The type of the single shared `env.memory` the extension must import.
 fn shared_memory_import(module: &Module) -> Result<MemoryType> {
     let mut memories = module.imports().filter_map(|import| match import.ty() {
         ExternType::Memory(memory) => Some((import.module().to_owned(), import.name().to_owned(), memory)),
         _ => None,
     });
     let Some((module_name, name, memory)) = memories.next() else {
-        bail!("the worker imports no memory");
+        bail!("the extension imports no memory");
     };
-    ensure!(memories.next().is_none(), "the worker imports more than one memory");
+    ensure!(memories.next().is_none(), "the extension imports more than one memory");
     ensure!(
         module_name == "env" && name == "memory",
         "the memory import is {module_name}.{name}, not env.memory"
@@ -268,7 +267,7 @@ fn shared_memory_import(module: &Module) -> Result<MemoryType> {
     Ok(memory)
 }
 
-/// Defines `wasi.thread-spawn` and the preview1 functions the worker imports.
+/// Defines `wasi.thread-spawn` and the preview1 functions the extension imports.
 fn host_functions(
     engine: &Engine,
     module: &Module,
@@ -310,7 +309,7 @@ fn host_functions(
     Ok(linker)
 }
 
-/// The limited preview1 services of the worker contract: clocks and randomness, empty arguments and environment,
+/// The limited preview1 services of the runtime contract: clocks and randomness, empty arguments and environment,
 /// discarded output. Everything else returns `ENOSYS`.
 fn preview1(_caller: Caller<'_, ()>, heap: &Heap, name: &str, params: &[Val], results: &mut [Val]) -> Result<()> {
     let arg = |i: usize| -> u32 { params[i].unwrap_i32() as u32 };
@@ -336,7 +335,7 @@ fn preview1(_caller: Caller<'_, ()>, heap: &Heap, name: &str, params: &[Val], re
                 text.extend(heap.read(pointer, length)?);
                 written += length;
             }
-            if std::env::var_os("DBDCX_WORKER_OUTPUT").is_some() {
+            if std::env::var_os("DBDCX_RUNTIME_OUTPUT").is_some() {
                 eprint!("{}", String::from_utf8_lossy(&text));
             }
             heap.write_u32(arg(3), written)?;
@@ -348,7 +347,7 @@ fn preview1(_caller: Caller<'_, ()>, heap: &Heap, name: &str, params: &[Val], re
             0
         }
         "environ_get" | "args_get" | "sched_yield" => 0,
-        "proc_exit" => bail!("the worker called proc_exit({})", params[0].unwrap_i32()),
+        "proc_exit" => bail!("the extension called proc_exit({})", params[0].unwrap_i32()),
         _ => ENOSYS,
     };
     match results {

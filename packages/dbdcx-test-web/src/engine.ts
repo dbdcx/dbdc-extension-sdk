@@ -1,8 +1,8 @@
 // The engine that the host module drives: the extension's instances, each in an instance worker of its own, on one
-// shared WebAssembly.Memory. Calls are promises, so steps on different instances run in parallel. The extension's
-// HTTP imports arrive here as messages and go into the host module.
+// shared WebAssembly.Memory. Calls are promises, so calls on different instances run in parallel. The functions of the
+// host that the extension imports arrive here as messages and go into the host module.
 
-import { CHANNEL_BYTES, type FromInstance, type ToInstance } from './protocol';
+import { CHANNEL_BYTES, type CoreValue, type FromInstance, type HostArgument, type ToInstance } from './protocol';
 
 const STACK_BYTES = 256 * 1024;
 
@@ -22,7 +22,6 @@ const liveWorkers = new Set<InstanceWorker>();
 class InstanceWorker {
     readonly worker = new Worker(new URL('./instance_worker.ts', import.meta.url), { type: 'module' });
     readonly channel = new SharedArrayBuffer(CHANNEL_BYTES);
-    result = 0;
     yieldFlag = 0;
     private readonly pending = new Map<number, Pending>();
     private ready: Pending | null = null;
@@ -36,17 +35,22 @@ class InstanceWorker {
 
     private receive(message: FromInstance): void {
         if (message.type === 'import') {
-            // A synchronous import of the extension: answer through the channel and wake the instance
-            const call = (this.host as unknown as Record<string, (...args: number[]) => unknown>)[message.name];
-            const value = call(...message.args);
-            new BigInt64Array(this.channel, 8, 1)[0] = typeof value === 'bigint' ? value : BigInt((value as number) ?? 0);
-            const signal = new Int32Array(this.channel, 0, 1);
-            Atomics.store(signal, 0, 1);
+            // A function of the host, which the extension calls synchronously: it writes its result into the memory, or
+            // returns a number. Wake the instance, also if the function failed
+            const functions = this.host as unknown as Record<string, (...args: HostArgument[]) => number | void>;
+            const signal = new Int32Array(this.channel);
+            let outcome = 1;
+            try {
+                signal[1] = functions[message.name](...message.args) ?? 0;
+            } catch (error) {
+                console.error(`${message.name}:`, error);
+                outcome = 2;
+            }
+            Atomics.store(signal, 0, outcome);
             Atomics.notify(signal, 0);
             return;
         }
         if (message.type === 'ready') {
-            this.result = message.result;
             this.yieldFlag = message.yieldFlag;
             this.ready?.resolve(message);
             return;
@@ -79,7 +83,7 @@ class InstanceWorker {
         });
     }
 
-    async call(name: string, args: number[]): Promise<number> {
+    async call(name: string, args: CoreValue[]): Promise<number> {
         const message = await this.request({ type: 'call', name, args });
         return message.type === 'done' ? message.value : 0;
     }
@@ -160,34 +164,19 @@ export class Engine {
         return this.workers.length;
     }
 
-    resultRecord(instance: number): number {
-        return this.workers[instance].result;
-    }
-
     yieldFlag(instance: number): number {
         return this.workers[instance].yieldFlag;
     }
 
-    callStep(instance: number, operation: number, handle: number, input: number, length: number): Promise<number> {
+    /// Calls an export of the extension; resolves with its result, or 0.
+    async call(instance: number, name: string, args: CoreValue[]): Promise<number> {
         const worker = this.workers[instance];
-        const done = worker.call('dbdcx_worker_step', [operation, handle, input, length, worker.result]);
-        // The host core reset the flag before this call: set again, the step finds the request when it checks
-        if (this.yieldOnDispatch && worker.yieldFlag !== 0) {
+        const done = worker.call(name, args);
+        // The host core reset the flag before this call: set again, the call finds the request when it checks
+        if (this.yieldOnDispatch) {
             Atomics.store(new Int32Array(this.memory.buffer), worker.yieldFlag >>> 2, 1);
         }
-        return done;
-    }
-
-    async alloc(instance: number, size: number): Promise<number> {
-        return (await this.workers[instance].call('dbdcx_worker_alloc', [size])) >>> 0;
-    }
-
-    free(instance: number, pointer: number): Promise<number> {
-        return this.workers[instance].call('dbdcx_worker_free', [pointer]);
-    }
-
-    async input(instance: number, handle: number, length: number): Promise<number> {
-        return (await this.workers[instance].call('dbdcx_worker_input', [handle, length])) >>> 0;
+        return (await done) >>> 0;
     }
 
     /// Whether the request gate opened because enough requests were sent.
@@ -196,7 +185,7 @@ export class Engine {
     }
 
     /// Sends a request of the extension through the request gate; mock pages come from the static pages of the site.
-    /// Without credentials and redirects (worker contract, HTTP).
+    /// Without credentials and redirects (runtime contract, HTTP).
     async fetch(
         method: string,
         url: string,

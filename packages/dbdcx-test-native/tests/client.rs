@@ -8,8 +8,8 @@ use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::client::HttpClient;
 
 fn send(request: HttpRequest) -> HttpResponse {
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    runtime.block_on(HttpClient::default().send(request))
+    let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    tokio.block_on(HttpClient::default().send(request))
 }
 
 /// Answers one request; returns the URL of the server and the request it got.
@@ -33,20 +33,15 @@ fn serve(response: impl Into<Vec<u8>>) -> (String, JoinHandle<String>) {
     (url, server)
 }
 
-fn packed(name: &str, value: &str) -> Vec<u8> {
-    let lengths = [name.len() as u32, value.len() as u32].map(u32::to_le_bytes).concat();
-    [&lengths, name.as_bytes(), value.as_bytes()].concat()
-}
-
 #[test]
 fn requests_and_responses_are_complete() {
     let (url, server) = serve("HTTP/1.1 422 No\r\nx-answer: b\r\ncontent-length: 3\r\nconnection: close\r\n\r\nbad");
     let response = send(HttpRequest {
         method: "POST".into(),
         url: url + "/path?q=1",
-        headers: [packed("x-first", "a"), packed("x-empty", "")].concat(),
+        headers: vec![("x-first".into(), "a".into()), ("x-empty".into(), String::new())],
         body: b"body".to_vec(),
-        secret: 0,
+        secret: None,
     });
     assert_eq!((response.status, response.body.as_slice()), (422, b"bad".as_slice()));
     assert!(
@@ -87,12 +82,12 @@ fn redirects_are_not_followed() {
         secret,
         ..HttpRequest::default()
     };
-    assert_eq!(send(get(url.clone(), 0)).status, 302);
+    assert_eq!(send(get(url.clone(), None)).status, 302);
     server.join().unwrap();
 
     // Nothing listens anymore; and the client must not send a request without the credentials it should have
-    assert_eq!(send(get(url.clone(), 0)).status, 599);
-    let refused = send(get(url, 1));
+    assert_eq!(send(get(url.clone(), None)).status, 599);
+    let refused = send(get(url, Some(1)));
     assert_eq!(refused.status, 599);
     assert!(String::from_utf8_lossy(&refused.body).contains("applies no secrets"));
 }

@@ -1,9 +1,9 @@
-//! Bounds-checked access to the shared heap of a worker.
+//! Bounds-checked access to the shared heap of a runtime.
 
 use wasmtime::SharedMemory;
 use wasmtime::{Result, bail};
 
-/// The shared memory of a worker, as seen by the host.
+/// The shared memory of a runtime, as seen by the host.
 #[derive(Clone)]
 pub struct Heap(SharedMemory);
 

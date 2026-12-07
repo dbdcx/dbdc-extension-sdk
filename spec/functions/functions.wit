@@ -1,0 +1,171 @@
+/// Scalar and table functions.
+///
+/// The host gets every resource from its parent: an operator makes its steps, a step its locals. A resource has at most
+/// one call in flight. A call that waits is continued with the function's `-resume`, on any instance.
+///
+/// Dropping a resource tears it down. Every resource has a destructor, although WIT does not show it: the module
+/// exports it as `[dtor]<resource>`. The host calls it exactly once, after `finish` or, if there was an error or a
+/// cancellation, instead of it. It cancels a call that waits, and neither waits nor emits itself.
+package dbdcx:functions@0.1.0;
+
+interface types {
+    use dbdcx:runtime/types@0.1.0.{wait};
+
+    variant completion { done, waiting(wait), failed(string) }
+
+    record metric { id: u32, value: u64 }
+    record report {
+        progress: u64,
+        estimated-total: option<u64>,
+        metrics: list<metric>,
+        status: option<string>,
+    }
+    enum progress-unit { none, rows, bytes, items }
+}
+
+/// While the query is planned.
+interface planning {
+    use dbdcx:runtime/types@0.1.0.{buffer, wait};
+
+    variant described {
+        /// A `Description` FlatBuffer, valid until the call is dropped.
+        done(buffer),
+        waiting(wait),
+        failed(string),
+    }
+
+    /// One call of a function.
+    resource call {
+        /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the call is dropped.
+        constructor(metadata: buffer);
+        describe: func() -> described;
+        describe-resume: func() -> described;
+    }
+}
+
+/// While the query runs.
+interface execution {
+    use dbdcx:runtime/types@0.1.0.{buffer, wait};
+    use types.{completion, report, progress-unit};
+
+    /// One call site, shared by its steps.
+    resource operator {
+        /// A `Metadata` FlatBuffer, which the host keeps until `prepare` is done or the operator is dropped.
+        constructor(metadata: buffer);
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+
+        /// Scalar functions: their only step.
+        create-scalar-step: func(locals: u32) -> scalar-step;
+        /// Table functions: the step of a table input.
+        create-input-step: func(input: u32, locals: u32, estimated-rows: option<u64>) -> input-step;
+        /// Table functions, after every input is consumed: the first work step, or none.
+        begin-work: func() -> next-step;
+        begin-work-resume: func() -> next-step;
+    }
+
+    /// Evaluates a scalar function.
+    resource scalar-step {
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+        create-local: func(index: u32) -> scalar-step-local;
+        finish: func() -> completion;
+        finish-resume: func() -> completion;
+    }
+
+    /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
+    resource scalar-step-local {
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+        /// The buffer that the host writes the next batch into.
+        reserve: func(length: u32) -> buffer;
+        evaluate: func(batch: buffer) -> evaluated;
+        evaluate-resume: func() -> evaluated;
+        finish: func() -> reported;
+        finish-resume: func() -> reported;
+    }
+
+    /// Consumes a table input.
+    resource input-step {
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+        create-local: func(index: u32) -> input-step-local;
+        /// A work step that must run before the next input, or none.
+        finish: func() -> next-step;
+        finish-resume: func() -> next-step;
+    }
+
+    /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
+    resource input-step-local {
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+        reserve: func(length: u32) -> buffer;
+        consume: func(batch: buffer) -> emitted;
+        consume-resume: func() -> emitted;
+        finish: func() -> emitted;
+        finish-resume: func() -> emitted;
+    }
+
+    /// Work that the extension asked for.
+    resource work-step {
+        prepare: func(locals: u32) -> completion;
+        prepare-resume: func() -> completion;
+        create-local: func(index: u32) -> work-step-local;
+        /// The work step that follows, or none.
+        finish: func() -> next-step;
+        finish-resume: func() -> next-step;
+    }
+
+    /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
+    resource work-step-local {
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+        work: func() -> worked;
+        work-resume: func() -> worked;
+        finish: func() -> emitted;
+        finish-resume: func() -> emitted;
+    }
+
+    /// A work step, and what the host needs to know to run it.
+    record announced-step {
+        step: work-step,
+        label: string,
+        emits: bool,
+        serial: bool,
+        progress: progress-unit,
+        estimated-total: option<u64>,
+    }
+    variant next-step { done(option<announced-step>), waiting(wait), failed(string) }
+
+    record column {
+        /// One column with as many rows as the batch, unchanged until the next `evaluate`.
+        values: buffer,
+        report: report,
+    }
+    variant evaluated { done(column), waiting(wait), failed(string) }
+    variant reported { done(report), waiting(wait), failed(string) }
+    variant emitted {
+        done(report),
+        /// An Arrow stream, unchanged until the host resumes the call.
+        output(buffer),
+        waiting(wait),
+        failed(string),
+    }
+    variant worked {
+        /// One morsel is done; call `work` again.
+        more(report),
+        /// This local has nothing left to do.
+        done(report),
+        output(buffer),
+        waiting(wait),
+        failed(string),
+    }
+}
+
+world extension {
+    import dbdcx:runtime/http@0.1.0;
+    import dbdcx:runtime/secrets@0.1.0;
+    export dbdcx:runtime/heap@0.1.0;
+    export planning;
+    export execution;
+}

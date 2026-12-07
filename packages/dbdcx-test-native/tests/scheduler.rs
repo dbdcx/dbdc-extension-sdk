@@ -1,21 +1,21 @@
-//! The host core's scheduler natively: instances run steps in parallel on their own threads, morsels suspend on HTTP
-//! and yield, and continuations resume on any instance. The browser tests run the same scheduler with Web Workers.
+//! The host core's scheduler natively: instances run calls in parallel on their own threads, morsels wait on HTTP and
+//! yield, and resume on any instance. The browser tests run the same scheduler with Web Workers.
 
 mod common;
 
-use dbdcx_test_core::{EngineExt, Host, HttpResponse, Status, functions};
-use dbdcx_test_native::WorkerOptions;
-use dbdcx_test_native::functions::{Kind, OP_WORK, metadata};
+use dbdcx_test_core::{EngineExt, Host, HttpResponse, Status, Wait, functions};
+use dbdcx_test_native::RuntimeOptions;
+use dbdcx_test_native::functions::{Kind, metadata, operator, work_step_local};
 use dbdcx_test_native::pool::Pool;
 
-use common::{GatedPages, YieldSetter, run, suspend_worker};
+use common::{GatedPages, YieldSetter, run, suspend_runtime};
 
 #[test]
 fn every_instance_runs_and_waiting_morsels_hold_none() {
     const PAGES: usize = 24;
     const LOCALS: usize = 8;
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 2).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 2).unwrap();
     let pages = GatedPages::new(LOCALS);
     let run = run(
         &pool,
@@ -40,14 +40,19 @@ fn every_instance_runs_and_waiting_morsels_hold_none() {
         pages.opened(),
         "all {LOCALS} requests were in flight at once, from 3 instances: {run:?}"
     );
-    // When the gate opened, every morsel had sent its request; at most the 2 steps still running on the other
+    // When the gate opened, every morsel had sent its request; at most the 2 calls still running on the other
     // instances had not reported their wait yet. So at least 6 morsels waited at once, more than there are instances.
     assert!(run.max_waiting >= LOCALS - 2, "{run:?}");
-    assert_eq!(run.max_running, 3, "a step was started on every instance: {run:?}");
+    assert_eq!(run.max_running, 3, "a call was started on every instance: {run:?}");
     assert_eq!(
-        worker.http().lock().unwrap().live(),
+        runtime.http().lock().unwrap().live(),
         0,
         "every request was dropped by the guest"
+    );
+    assert_eq!(
+        runtime.resources().lock().unwrap().live(),
+        0,
+        "every resource was dropped by the host"
     );
     pool.release().unwrap();
 }
@@ -55,8 +60,8 @@ fn every_instance_runs_and_waiting_morsels_hold_none() {
 #[test]
 fn morsels_on_different_instances_run_at_the_same_time() {
     // Each morsel waits until the other arrived: they finish only if two instances run them in parallel
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 1).unwrap();
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
     let run = run(
         &pool,
         &GatedPages::new(0),
@@ -68,25 +73,26 @@ fn morsels_on_different_instances_run_at_the_same_time() {
 }
 
 #[test]
-fn a_continuation_resumes_on_another_instance() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 1).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+fn a_call_resumes_on_another_instance() {
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
+    let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let pages = GatedPages::new(0);
     let host = Host {
         engine: &pool,
-        http: worker.http(),
+        http: runtime.http(),
         transport: &pages,
     };
-    runtime.block_on(async {
+    tokio.block_on(async {
         let metadata = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
-        let query = functions::prepare_query(host, &metadata).await.unwrap();
-        let first = functions::begin_work(host, query).await.unwrap().expect("a work step");
-        let (step, locals) = functions::prepare_work_step(host, query, &first, 1).await.unwrap();
-        let local = locals[0];
+        let operator = functions::prepare_operator(host, &metadata).await.unwrap();
+        let first = host.complete(operator::BEGIN_WORK, operator, &[]).await.unwrap();
+        let step = first.expect("a work step").step;
+        let local = functions::prepare_work_step(host, step, 1).await.unwrap()[0];
 
-        // Suspends on instance 0 ...
-        let Status::Http { continuation, request } = pool.step_raw(0, OP_WORK, local, 0, 0).await.unwrap() else {
+        // Waits on instance 0 ...
+        let work = work_step_local::WORK;
+        let Status::Waiting(Wait::Http(request)) = pool.start(0, work, local, &[]).await.unwrap() else {
             panic!("expected an HTTP wait");
         };
         let response = HttpResponse {
@@ -94,31 +100,26 @@ fn a_continuation_resumes_on_another_instance() {
             headers: vec![],
             body: b"page 0".to_vec(),
         };
-        worker.http().lock().unwrap().complete(request, response);
+        runtime.http().lock().unwrap().complete(request, response);
         // ... and continues on instance 1, which reads the response that instance 0 asked for
-        let Status::Output { continuation, output } = pool.resume(1, continuation).await.unwrap() else {
-            panic!("expected output");
-        };
-        assert_eq!(output, b"page 0");
-        let Status::Done {
-            report: Some(report), ..
-        } = pool.resume(1, continuation).await.unwrap()
-        else {
+        let output = pool.resume(1, work, local).await.unwrap();
+        assert_eq!(output, Status::Output(b"page 0".to_vec()));
+        let Status::Done(morsel) = pool.resume(1, work, local).await.unwrap() else {
             panic!("expected the end of the morsel");
         };
-        assert_eq!(report.progress, 1);
-        functions::destroy_local_step_state(&pool, 0, local).await.unwrap();
-        functions::destroy_step(&pool, 0, step).await.unwrap();
-        functions::destroy_query(&pool, 0, query).await.unwrap();
+        assert_eq!(morsel.report.progress, 1);
+        pool.drop(0, local).await.unwrap();
+        pool.drop(0, step).await.unwrap();
+        pool.drop(0, operator).await.unwrap();
     });
     pool.release().unwrap();
 }
 
 #[test]
 fn the_yield_flag_hands_the_instance_back() {
-    let worker = suspend_worker(WorkerOptions::default());
-    let pool = Pool::new(&worker, 1).unwrap();
-    let setter = YieldSetter::start(worker.heap(), pool.yield_flags());
+    let runtime = suspend_runtime(RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
+    let setter = YieldSetter::start(runtime.heap(), pool.yield_flags());
     let run = run(
         &pool,
         &GatedPages::new(0),

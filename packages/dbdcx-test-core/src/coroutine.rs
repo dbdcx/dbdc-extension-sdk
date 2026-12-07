@@ -1,11 +1,10 @@
 //! A scheduler of morsels as one coroutine, for any engine and any HTTP transport.
 //!
-//! The coroutine keeps every idle instance busy with a ready morsel: steps on different instances run at the same
-//! time, each instance runs one step at a time. A morsel that waits on HTTP (-2) is parked with its continuation; its
-//! request runs concurrently as a future of the transport. When a request completes, the morsels waiting on it are
-//! ready again and resume on whichever instance is idle. Outputs are taken at once (-1), yields go to the back of the
-//! queue (-3). Between events the coroutine hands the thread back to its executor: tokio natively, the event loop of
-//! a Web Worker in browsers.
+//! The coroutine keeps every idle instance busy with a ready morsel: calls on different instances run at the same time,
+//! each instance runs one call at a time. A morsel that waits on HTTP is put aside; its request runs concurrently as a
+//! future of the transport. When a request completes, the morsels waiting on it are ready again and resume on whichever
+//! instance is idle. Outputs are taken at once, yields go to the back of the queue. Between events the coroutine hands
+//! the thread back to its executor: tokio natively, the event loop of a Web Worker in browsers.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -16,8 +15,14 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::functions::{self, Description, OP_CONSUME, OP_FINISH_LOCAL_STEP_STATE, OP_WORK, Step};
-use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Result, Status, Transport};
+use crate::functions::{
+    self, AnnouncedStep, Description, InputStepLocal, Morsel, Operator, ScalarStepLocal, TakesBatches, WorkStepLocal,
+    input_step, input_step_local, operator, scalar_step, scalar_step_local, work_step, work_step_local,
+};
+use crate::{
+    Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Resource, ResourceType, Result, Status, Transport,
+    Wait,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -30,75 +35,71 @@ pub struct Options {
 /// What happened while running a call site.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Run {
-    /// What `describe-call` returned
+    /// What `describe` returned
     pub description: Description,
     pub outputs: Vec<Vec<u8>>,
     pub reports: Vec<Report>,
-    pub steps: usize,
+    /// Calls of the functions of locals, resumptions included
+    pub calls: usize,
     pub http_waits: usize,
     pub yields: usize,
     /// Resumptions on another instance than the one the morsel suspended on
     pub migrations: usize,
     /// The most morsels that waited on HTTP at the same time
     pub max_waiting: usize,
-    /// The most steps that ran at the same time, on different instances
+    /// The most calls that ran at the same time, on different instances
     pub max_running: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Job {
-    Work {
-        local: u32,
-    },
-    /// Batch `batch` of the step's input
-    Consume {
-        local: u32,
-        batch: usize,
-    },
-    /// finish-local-step-state, then destroy-local-step-state
-    Finish {
-        local: u32,
-    },
-    Resume {
-        local: u32,
-        operation: u32,
-        continuation: u32,
-        suspended_on: usize,
-    },
+/// What a local does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Task {
+    Work,
+    /// `consume` or `evaluate`, with this batch of the input
+    Batch(usize),
+    /// `finish`, then drop the local
+    Finish,
 }
 
-impl Job {
-    fn local(&self) -> u32 {
-        match self {
-            Job::Work { local } | Job::Consume { local, .. } | Job::Finish { local } | Job::Resume { local, .. } => {
-                *local
-            }
-        }
-    }
+struct Job<L> {
+    local: Resource<L>,
+    task: Task,
+    /// The instance on which the task suspended; None if it did not start yet
+    suspended_on: Option<usize>,
+}
 
-    fn operation(&self) -> u32 {
-        match self {
-            Job::Work { .. } => OP_WORK,
-            Job::Consume { .. } => OP_CONSUME,
-            Job::Finish { .. } => OP_FINISH_LOCAL_STEP_STATE,
-            Job::Resume { operation, .. } => *operation,
+impl<L> Clone for Job<L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L> Copy for Job<L> {}
+
+impl<L> Job<L> {
+    fn new(local: Resource<L>, task: Task) -> Self {
+        Self {
+            local,
+            task,
+            suspended_on: None,
         }
     }
 }
 
-/// A finished step: its instance, its job and its status.
-type Finished = (usize, Job, Result<Status>);
-type Running<'a> = Pin<Box<dyn Future<Output = Finished> + 'a>>;
+/// A finished call: its instance, its job and its status.
+type Finished<L> = (usize, Job<L>, Result<Status<Morsel>>);
+type Running<'a, L> = Pin<Box<dyn Future<Output = Finished<L>> + 'a>>;
 type Response = Pin<Box<dyn Future<Output = (u32, HttpResponse)>>>;
 
-enum Event {
-    Step(Finished),
+enum Event<L> {
+    Call(Finished<L>),
     Response(u32, HttpResponse),
 }
 
-/// Plans a call site and runs it to completion: `describe-call`, `prepare-query` with its plan data, the steps of the
-/// breaking inputs with their tails, those of the pipelined inputs, the chain of work steps from `begin-work`, then
-/// `destroy-query`. The inputs are consumed one after the other; a database may run breaking inputs in parallel.
+/// Plans a call site and runs it to completion: describes the call, prepares the operator with the plan data, and runs
+/// the step of a scalar function, or the steps of a table function. Those are the steps of the breaking inputs with
+/// their tails, those of the pipelined inputs, and the chain of work steps from `begin-work`. The inputs are consumed
+/// one after the other; a database may run breaking inputs in parallel.
 pub async fn run_call_site(
     engine: &dyn Engine,
     http: &Mutex<HttpTable>,
@@ -121,43 +122,117 @@ pub async fn run_call_site(
         )));
     }
     let metadata = functions::with_plan_data(&metadata, description.plan_data.as_deref())?;
-    let query = functions::prepare_query(host, &metadata).await?;
+    let operator = functions::prepare_operator(host, &metadata).await?;
     let mut run = Run {
         description,
         ..Run::default()
     };
-    // Breaking inputs with their tails, then pipelined ones
-    for breaking in [true, false] {
-        for index in 0..options.inputs.len() {
-            if run.description.inputs[index].breaking == breaking {
-                let tail = execute_input_step(host, query, index, options, &mut run).await?;
-                execute_steps(host, query, tail, options, &mut run).await?;
+    if functions::is_scalar(&metadata)? {
+        evaluate(host, operator, options, &mut run).await?;
+    } else {
+        // Breaking inputs with their tails, then pipelined ones
+        for breaking in [true, false] {
+            for index in 0..options.inputs.len() {
+                if run.description.inputs[index].breaking == breaking {
+                    let tail = execute_input_step(host, operator, index, options, &mut run).await?;
+                    execute_work_steps(host, tail, options, &mut run).await?;
+                }
             }
         }
+        let first = host.complete(operator::BEGIN_WORK, operator, &[]).await?;
+        execute_work_steps(host, first, options, &mut run).await?;
     }
-    let first = functions::begin_work(host, query).await?;
-    execute_steps(host, query, first, options, &mut run).await?;
-    functions::destroy_query(engine, 0, query).await?;
+    engine.drop(0, operator).await?;
     Ok(run)
 }
 
-/// One step of a job on an instance.
-async fn run_job(engine: &dyn Engine, instance: usize, job: Job, batches: &[Vec<u8>]) -> Finished {
-    let status = match job {
-        Job::Work { local } => engine.step_raw(instance, OP_WORK, local, 0, 0).await,
-        Job::Consume { local, batch } => functions::consume(engine, instance, local, &batches[batch]).await,
-        Job::Finish { local } => match engine.step_raw(instance, OP_FINISH_LOCAL_STEP_STATE, local, 0, 0).await {
-            Ok(Status::Done { value, payload, report }) => functions::destroy_local_step_state(engine, instance, local)
-                .await
-                .map(|()| Status::Done { value, payload, report }),
-            other => other,
+/// How the scheduler runs the tasks of a type of local: each starts, or continues if the job is suspended.
+trait Local: ResourceType + Sized {
+    /// `work`, `consume` or `evaluate`
+    async fn morsel(
+        engine: &dyn Engine,
+        instance: usize,
+        job: Job<Self>,
+        batches: &[Vec<u8>],
+    ) -> Result<Status<Morsel>>;
+    async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>>;
+}
+
+macro_rules! start_or_resume {
+    ($engine:ident, $instance:ident, $job:ident, $function:expr) => {
+        match $job.suspended_on {
+            Some(_) => $engine.resume($instance, $function, $job.local).await,
+            None => $engine.start($instance, $function, $job.local, &[]).await,
+        }
+    };
+}
+
+async fn batch<L: TakesBatches>(
+    engine: &dyn Engine,
+    instance: usize,
+    job: Job<L>,
+    batches: &[Vec<u8>],
+) -> Result<Status<Morsel>> {
+    match (job.suspended_on, job.task) {
+        (Some(_), _) => engine.resume(instance, L::FUNCTION, job.local).await,
+        (None, Task::Batch(batch)) => functions::start_batch(engine, instance, job.local, &batches[batch]).await,
+        (None, task) => Err(Error::new(format!("{:?} takes batches, but got {task:?}", job.local))),
+    }
+}
+
+impl Local for ScalarStepLocal {
+    async fn morsel(
+        engine: &dyn Engine,
+        instance: usize,
+        job: Job<Self>,
+        batches: &[Vec<u8>],
+    ) -> Result<Status<Morsel>> {
+        batch(engine, instance, job, batches).await
+    }
+
+    async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>> {
+        start_or_resume!(engine, instance, job, scalar_step_local::FINISH)
+    }
+}
+
+impl Local for InputStepLocal {
+    async fn morsel(
+        engine: &dyn Engine,
+        instance: usize,
+        job: Job<Self>,
+        batches: &[Vec<u8>],
+    ) -> Result<Status<Morsel>> {
+        batch(engine, instance, job, batches).await
+    }
+
+    async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>> {
+        start_or_resume!(engine, instance, job, input_step_local::FINISH)
+    }
+}
+
+impl Local for WorkStepLocal {
+    async fn morsel(engine: &dyn Engine, instance: usize, job: Job<Self>, _: &[Vec<u8>]) -> Result<Status<Morsel>> {
+        start_or_resume!(engine, instance, job, work_step_local::WORK)
+    }
+
+    async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>> {
+        start_or_resume!(engine, instance, job, work_step_local::FINISH)
+    }
+}
+
+/// One call of a job on an instance.
+async fn run_job<L: Local>(engine: &dyn Engine, instance: usize, job: Job<L>, batches: &[Vec<u8>]) -> Finished<L> {
+    let status = match job.task {
+        Task::Work | Task::Batch(_) => L::morsel(engine, instance, job, batches).await,
+        Task::Finish => match L::finish(engine, instance, job).await {
+            Ok(Status::Done(done)) => engine.drop(instance, job.local).await.map(|()| Status::Done(done)),
+            status => status,
         },
-        Job::Resume { continuation, .. } => engine.resume(instance, continuation).await,
     };
     (instance, job, status)
 }
 
-/// Where the morsels of a step come from.
+/// Where the morsels of the locals come from.
 enum Morsels {
     /// The extension claims them in `work`
     Claimed,
@@ -167,75 +242,93 @@ enum Morsels {
 
 impl Morsels {
     /// What a local does next.
-    fn next(&mut self, local: u32) -> Job {
+    fn next<L>(&mut self, local: Resource<L>) -> Job<L> {
         match self {
-            Morsels::Claimed => Job::Work { local },
+            Morsels::Claimed => Job::new(local, Task::Work),
             Morsels::Batches { next, count } if *next < *count => {
                 *next += 1;
-                Job::Consume {
-                    local,
-                    batch: *next - 1,
-                }
+                Job::new(local, Task::Batch(*next - 1))
             }
-            Morsels::Batches { .. } => Job::Finish { local },
+            Morsels::Batches { .. } => Job::new(local, Task::Finish),
         }
     }
 }
 
-/// Executes a step and the work steps that follow it, until a step names none.
-async fn execute_steps(
-    host: Host<'_>,
-    query: u32,
-    mut next: Option<Step>,
-    options: &Options,
-    run: &mut Run,
-) -> Result<()> {
-    while let Some(step) = next {
-        let locals = functions::locals(options.locals, step.serial);
-        let prepared = functions::prepare_work_step(host, query, &step, locals).await?;
-        next = execute_step(host, prepared, Morsels::Claimed, &[], step.emits, run).await?;
+/// The batches of an input, and the locals that consume it. An empty input gets none.
+fn batches(run: &Run, index: usize, options: &Options) -> (Morsels, u32) {
+    let count = options.inputs[index].len();
+    let locals = match count {
+        0 => 0,
+        _ => functions::locals(options.locals, run.description.inputs[index].serial),
+    };
+    (Morsels::Batches { next: 0, count }, locals)
+}
+
+/// Evaluates a scalar function for the batches of its argument columns.
+async fn evaluate(host: Host<'_>, operator: Resource<Operator>, options: &Options, run: &mut Run) -> Result<()> {
+    for (index, input) in options.inputs.iter().enumerate() {
+        let (morsels, locals) = batches(run, index, options);
+        let (step, locals) = functions::prepare_scalar_step(host, operator, locals).await?;
+        run_locals(host, locals, morsels, input, false, run).await?;
+        host.complete(scalar_step::FINISH, step, &[]).await?;
+        host.engine.drop(0, step).await?;
     }
     Ok(())
 }
 
-/// Executes the step of a table input; returns the first step of its tail. An empty input gets no locals.
+/// Executes a work step and those that follow it, until a step names none.
+async fn execute_work_steps(
+    host: Host<'_>,
+    mut next: Option<AnnouncedStep>,
+    options: &Options,
+    run: &mut Run,
+) -> Result<()> {
+    while let Some(AnnouncedStep {
+        step, emits, serial, ..
+    }) = next
+    {
+        let locals = functions::locals(options.locals, serial);
+        let locals = functions::prepare_work_step(host, step, locals).await?;
+        run_locals(host, locals, Morsels::Claimed, &[], emits, run).await?;
+        next = host.complete(work_step::FINISH, step, &[]).await?;
+        host.engine.drop(0, step).await?;
+    }
+    Ok(())
+}
+
+/// Executes the step of a table input; returns the first step of its tail.
 async fn execute_input_step(
     host: Host<'_>,
-    query: u32,
+    operator: Resource<Operator>,
     index: usize,
     options: &Options,
     run: &mut Run,
-) -> Result<Option<Step>> {
-    let (input, batches) = (run.description.inputs[index], &options.inputs[index]);
-    let locals = match batches.len() {
-        0 => 0,
-        _ => functions::locals(options.locals, input.serial),
-    };
-    let setup = functions::input_step_setup(index as u32, locals);
-    let prepared = functions::prepare_step_with_locals(host, query, &setup, locals).await?;
-    let morsels = Morsels::Batches {
-        next: 0,
-        count: batches.len(),
-    };
-    execute_step(host, prepared, morsels, batches, !input.breaking, run).await
+) -> Result<Option<AnnouncedStep>> {
+    let (morsels, locals) = batches(run, index, options);
+    let emits = !run.description.inputs[index].breaking;
+    let (step, locals) = functions::prepare_input_step(host, operator, index as u32, locals).await?;
+    run_locals(host, locals, morsels, &options.inputs[index], emits, run).await?;
+    let next = host.complete(input_step::FINISH, step, &[]).await?;
+    host.engine.drop(0, step).await?;
+    Ok(next)
 }
 
-/// Executes a prepared step to its barrier and destroys it; returns the next step of the chain.
-async fn execute_step(
+/// Runs the morsels of prepared locals, finishes and drops them.
+async fn run_locals<L: Local>(
     host: Host<'_>,
-    (handle, locals): (u32, Vec<u32>),
+    locals: Vec<Resource<L>>,
     mut morsels: Morsels,
     batches: &[Vec<u8>],
     emits: bool,
     run: &mut Run,
-) -> Result<Option<Step>> {
+) -> Result<()> {
     let (engine, transport) = (host.engine, host.transport);
     let lock = || host.requests();
-    let mut ready: VecDeque<Job> = locals.into_iter().map(|local| morsels.next(local)).collect();
+    let mut ready: VecDeque<Job<L>> = locals.into_iter().map(|local| morsels.next(local)).collect();
     let mut active = ready.len();
     let mut idle: VecDeque<usize> = (0..engine.instances()).collect();
-    let mut waiting: HashMap<u32, Vec<Job>> = HashMap::new();
-    let mut running: FuturesUnordered<Running> = FuturesUnordered::new();
+    let mut waiting: HashMap<u32, Vec<Job<L>>> = HashMap::new();
+    let mut running: FuturesUnordered<Running<L>> = FuturesUnordered::new();
     let mut responses: FuturesUnordered<Response> = FuturesUnordered::new();
 
     while active > 0 {
@@ -244,26 +337,26 @@ async fn execute_step(
             let (Some(instance), Some(job)) = (idle.pop_front(), ready.pop_front()) else {
                 break;
             };
-            if let Job::Resume { suspended_on, .. } = job
-                && suspended_on != instance
-            {
+            if job.suspended_on.is_some_and(|suspended_on| suspended_on != instance) {
                 run.migrations += 1;
             }
-            run.steps += 1;
+            run.calls += 1;
             running.push(Box::pin(run_job(engine, instance, job, batches)));
         }
         run.max_running = run.max_running.max(running.len());
 
-        // Wait for the next event: a step that finished or a response that arrived
+        // Wait for the next event: a call that finished or a response that arrived
         let event = match (running.is_empty(), responses.is_empty()) {
-            (true, true) => return Err(Error::new("morsels wait, but no step runs and no request is pending")),
-            (false, true) => running.next().await.map(Event::Step),
+            (true, true) => {
+                return Err(Error::new("morsels wait, but no call runs and no request is pending"));
+            }
+            (false, true) => running.next().await.map(Event::Call),
             (true, false) => responses
                 .next()
                 .await
                 .map(|(id, response)| Event::Response(id, response)),
             (false, false) => match select(running.next(), responses.next()).await {
-                Either::Left((step, _)) => step.map(Event::Step),
+                Either::Left((finished, _)) => finished.map(Event::Call),
                 Either::Right((response, _)) => response.map(|(id, response)| Event::Response(id, response)),
             },
         };
@@ -276,65 +369,50 @@ async fn execute_step(
                 ready.extend(waiting.remove(&request).unwrap_or_default());
                 continue;
             }
-            Event::Step(finished) => finished,
+            Event::Call(finished) => finished,
         };
         idle.push_back(instance);
-        // Send the requests that the step started; they run while other morsels do
+        // Send the requests that the call started; they run while other morsels do
         for (id, request) in lock()?.take_started() {
             let response = transport.send(request);
             responses.push(Box::pin(async move { (id, response.await) }));
         }
-        let (local, operation) = (job.local(), job.operation());
-        match status? {
-            Status::Error(message) => return Err(Error::new(format!("local {local}: {message}"))),
-            Status::Done { report, .. } => {
-                let done = report.as_ref().is_some_and(|report| report.done);
-                run.reports.extend(report);
-                match operation {
-                    OP_FINISH_LOCAL_STEP_STATE => active -= 1,
-                    OP_WORK if done => ready.push_back(Job::Finish { local }),
+        let local = job.local;
+        let suspended = Job {
+            suspended_on: Some(instance),
+            ..job
+        };
+        match status.map_err(|error| Error::new(format!("{local:?}: {error}")))? {
+            Status::Done(done) => {
+                run.outputs.extend(done.result);
+                run.reports.push(done.report);
+                match job.task {
+                    Task::Finish => active -= 1,
+                    Task::Work if done.exhausted => ready.push_back(Job::new(local, Task::Finish)),
                     _ => ready.push_back(morsels.next(local)),
                 }
             }
-            Status::Output { .. } if !emits => {
-                return Err(Error::new(format!("local {local}: the step must not emit")));
+            Status::Output(_) if !emits => {
+                return Err(Error::new(format!("{local:?}: the step must not emit")));
             }
-            Status::Output { continuation, output } => {
+            Status::Output(output) => {
                 run.outputs.push(output);
-                ready.push_back(Job::Resume {
-                    local,
-                    operation,
-                    continuation,
-                    suspended_on: instance,
-                });
+                ready.push_back(suspended);
             }
-            Status::Yield { continuation } => {
+            Status::Waiting(Wait::Turn) => {
                 run.yields += 1;
-                ready.push_back(Job::Resume {
-                    local,
-                    operation,
-                    continuation,
-                    suspended_on: instance,
-                });
+                ready.push_back(suspended);
             }
-            Status::Http { continuation, request } => {
+            Status::Waiting(Wait::Http(request)) => {
                 run.http_waits += 1;
-                let job = Job::Resume {
-                    local,
-                    operation,
-                    continuation,
-                    suspended_on: instance,
-                };
-                if lock()?.ready(request) == 1 {
-                    ready.push_back(job);
-                } else {
-                    waiting.entry(request).or_default().push(job);
+                if lock()?.is_pending(request) {
+                    waiting.entry(request).or_default().push(suspended);
                     run.max_waiting = run.max_waiting.max(waiting.values().map(Vec::len).sum());
+                } else {
+                    ready.push_back(suspended);
                 }
             }
         }
     }
-    let next = functions::finish_step(host, handle).await?;
-    functions::destroy_step(engine, 0, handle).await?;
-    Ok(next)
+    Ok(())
 }

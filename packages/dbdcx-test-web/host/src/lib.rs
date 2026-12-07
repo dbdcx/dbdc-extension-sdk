@@ -1,7 +1,7 @@
 //! The test host in browsers: the host core of `dbdcx-test-core`, compiled to wasm32 with wasm-bindgen.
 //!
 //! It runs in the host worker of the page. The extension's instances run in instance workers on one shared
-//! `WebAssembly.Memory`; `src/engine.ts` passes them in as a [`JsEngine`] whose calls are promises, so steps on
+//! `WebAssembly.Memory`; `src/engine.ts` passes them in as a [`JsEngine`] whose calls are promises, so calls on
 //! different instances run in parallel. The extension's HTTP imports reach the `http_*` exports of this module through
 //! the host worker, into one table per run.
 
@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
@@ -17,17 +17,19 @@ use arrow_array::{Array as _, ArrayRef};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::coroutine::{self, Options, Run};
-use dbdcx_test_core::functions::{self, Kind, OP_WORK};
+use dbdcx_test_core::functions::{self, Kind, Operator, WorkStep, WorkStepLocal, operator, work_step_local};
+use dbdcx_test_core::http::RawRequest;
 use dbdcx_test_core::{
-    Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, SecretTable, Status, Transport,
+    Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, Resource, ResourceTable,
+    SecretTable, Status, Transport, Value, Wait,
 };
-use js_sys::{Array, Object, Promise, Reflect, Uint8Array, WebAssembly};
+use js_sys::{Array, BigInt, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 #[wasm_bindgen]
 extern "C" {
-    /// The extension's instances in their workers (src/engine.ts).
+    /// The extension's instances in their Web Workers (src/engine.ts).
     #[derive(Clone)]
     pub type JsEngine;
 
@@ -37,24 +39,12 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn instances(this: &JsEngine) -> u32;
 
-    #[wasm_bindgen(method, js_name = resultRecord)]
-    fn result_record(this: &JsEngine, instance: u32) -> u32;
-
     #[wasm_bindgen(method, js_name = yieldFlag)]
     fn yield_flag(this: &JsEngine, instance: u32) -> u32;
 
-    /// Resolves with the status of `dbdcx_worker_step` on the instance.
-    #[wasm_bindgen(method, js_name = callStep)]
-    fn call_step(this: &JsEngine, instance: u32, operation: u32, handle: u32, input: u32, length: u32) -> Promise;
-
+    /// Calls an export of the extension with numbers and, for 64 bits, bigints; resolves with its result, or 0.
     #[wasm_bindgen(method)]
-    fn alloc(this: &JsEngine, instance: u32, size: u32) -> Promise;
-
-    #[wasm_bindgen(method)]
-    fn free(this: &JsEngine, instance: u32, pointer: u32) -> Promise;
-
-    #[wasm_bindgen(method)]
-    fn input(this: &JsEngine, instance: u32, handle: u32, length: u32) -> Promise;
+    fn call(this: &JsEngine, instance: u32, name: &str, arguments: Array) -> Promise;
 
     /// Sends a request with `[name, value]` headers: resolves to `{status, headers, body: Uint8Array}`.
     #[wasm_bindgen(method)]
@@ -123,32 +113,21 @@ impl Engine for WebEngine {
         self.js.instances() as usize
     }
 
-    fn result_record(&self, instance: usize) -> u32 {
-        self.js.result_record(instance as u32)
+    fn resources(&self) -> &Mutex<ResourceTable> {
+        &RESOURCES
     }
 
     fn yield_flag(&self, instance: usize) -> u32 {
         self.js.yield_flag(instance as u32)
     }
 
-    fn call_step(&self, instance: usize, operation: u32, handle: u32, input: u32, length: u32) -> Call<'_, i32> {
-        let promise = self.js.call_step(instance as u32, operation, handle, input, length);
-        Box::pin(async move { Ok(number(promise).await? as i32) })
-    }
-
-    fn alloc(&self, instance: usize, size: u32) -> Call<'_, u32> {
-        let promise = self.js.alloc(instance as u32, size);
-        Box::pin(async move { Ok(number(promise).await? as u32) })
-    }
-
-    fn free(&self, instance: usize, pointer: u32) -> Call<'_, ()> {
-        let promise = self.js.free(instance as u32, pointer);
-        Box::pin(async move { number(promise).await.map(|_| ()) })
-    }
-
-    fn input(&self, instance: usize, handle: u32, length: u32) -> Call<'_, u32> {
-        let promise = self.js.input(instance as u32, handle, length);
-        Box::pin(async move { Ok(number(promise).await? as u32) })
+    fn call(&self, instance: usize, export: &str, arguments: &[Value]) -> Call<'_, u32> {
+        let arguments = arguments.iter().map(|argument| match argument {
+            Value::I32(value) => JsValue::from(*value),
+            Value::I64(value) => BigInt::from(*value).into(),
+        });
+        let promise = self.js.call(instance as u32, export, arguments.collect());
+        Box::pin(async move { Ok(number(promise).await? as i64 as u32) })
     }
 }
 
@@ -157,11 +136,11 @@ impl Engine for WebEngine {
 struct FetchTransport(JsEngine);
 
 async fn fetch(engine: JsEngine, request: HttpRequest) -> dbdcx_test_core::Result<HttpResponse> {
-    if request.secret != 0 {
+    if request.secret.is_some() {
         return Err(Error::new("the HTTP client of the test host applies no secrets"));
     }
     let pair = |(name, value): (String, String)| Array::of2(&name.into(), &value.into());
-    let headers: Array = request.header_list()?.into_iter().map(pair).collect();
+    let headers: Array = request.headers.into_iter().map(pair).collect();
     let body = Uint8Array::from(request.body.as_slice());
     let response = JsFuture::from(engine.fetch(&request.method, &request.url, headers, body))
         .await
@@ -196,19 +175,29 @@ impl Transport for FetchTransport {
 /// The requests of the extension under test; reset by every run.
 static HTTP: LazyLock<Mutex<HttpTable>> = LazyLock::new(Mutex::default);
 
+/// The resources of the extension under test; reset by every run.
+static RESOURCES: LazyLock<Mutex<ResourceTable>> = LazyLock::new(Mutex::default);
+
 /// The secrets that the extension under test can read; reset by every run.
 static SECRETS: LazyLock<Mutex<SecretTable>> = LazyLock::new(Mutex::default);
 
 thread_local! {
-    /// The heap that the HTTP imports read and write.
+    /// The heap that the functions of the host read and write.
     static IMPORT_HEAP: RefCell<Option<JsHeap>> = const { RefCell::new(None) };
 }
 
-fn with_table<R>(f: impl FnOnce(&mut HttpTable, &dyn Heap) -> R, default: R) -> R {
-    IMPORT_HEAP.with_borrow(|heap| match (heap, HTTP.lock()) {
-        (Some(heap), Ok(mut table)) => f(&mut table, heap),
-        _ => default,
-    })
+/// Runs a function of the host on the heap of the extension.
+fn with_heap(f: impl FnOnce(&dyn Heap) -> dbdcx_test_core::Result<()>) -> Result<(), JsError> {
+    IMPORT_HEAP
+        .with_borrow(|heap| match heap {
+            Some(heap) => f(heap),
+            None => Err(Error::new("no extension runs")),
+        })
+        .map_err(|error| JsError::new(&error.0))
+}
+
+fn http_table() -> dbdcx_test_core::Result<MutexGuard<'static, HttpTable>> {
+    HTTP.lock().map_err(|_| Error::new("the HTTP table is poisoned"))
 }
 
 /// Prepares a run: fresh tables and the heap of its engine.
@@ -218,6 +207,9 @@ fn begin(js: &JsEngine) -> WebEngine {
     }
     if let Ok(mut table) = SECRETS.lock() {
         *table = SecretTable::default();
+    }
+    if let Ok(mut table) = RESOURCES.lock() {
+        *table = ResourceTable::default();
     }
     IMPORT_HEAP.set(Some(JsHeap(js.memory())));
     WebEngine {
@@ -234,6 +226,11 @@ fn requests(summary: &Object) {
     let (live, dropped) = HTTP.lock().map(|t| (t.live(), t.dropped())).unwrap_or_default();
     set(summary, "liveRequests", live as u32);
     set(summary, "droppedRequests", dropped as u32);
+    set(
+        summary,
+        "liveResources",
+        RESOURCES.lock().map(|t| t.live()).unwrap_or_default() as u32,
+    );
 }
 
 fn summarize(run: &Run) -> Object {
@@ -279,7 +276,7 @@ fn summarize(run: &Run) -> Object {
         set(&metrics, &id.to_string(), total as f64);
     }
     set(&summary, "metrics", metrics);
-    set(&summary, "steps", run.steps as u32);
+    set(&summary, "calls", run.calls as u32);
     set(&summary, "httpWaits", run.http_waits as u32);
     set(&summary, "yields", run.yields as u32);
     set(&summary, "migrations", run.migrations as u32);
@@ -293,31 +290,26 @@ fn to_js(error: Error) -> JsValue {
     JsError::new(&error.0).into()
 }
 
-/// Prepares a query, its first work step and one local of it.
-async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<(u32, u32, u32)> {
+/// An operator, its first work step and one local of it.
+type CallSite = (Resource<Operator>, Resource<WorkStep>, Resource<WorkStepLocal>);
+
+/// Prepares a call site.
+async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<CallSite> {
     let transport = FetchTransport(engine.js.clone());
     let host = Host {
         engine,
         http: &HTTP,
         transport: &transport,
     };
-    let query = functions::prepare_query(host, metadata).await?;
-    let first = functions::begin_work(host, query)
-        .await?
-        .ok_or_else(|| Error::new("no work step"))?;
-    let (step, locals) = functions::prepare_work_step(host, query, &first, 1).await?;
+    let operator = functions::prepare_operator(host, metadata).await?;
+    let first = host.complete(operator::BEGIN_WORK, operator, &[]).await?;
+    let step = first.ok_or_else(|| Error::new("no work step"))?.step;
+    let locals = functions::prepare_work_step(host, step, 1).await?;
     let local = locals.first().copied().ok_or_else(|| Error::new("no local"))?;
-    Ok((query, step, local))
+    Ok((operator, step, local))
 }
 
-/// Destroys what `call_site` prepared, children first.
-async fn destroy_call_site(engine: &WebEngine, query: u32, step: u32, local: u32) -> dbdcx_test_core::Result<()> {
-    functions::destroy_local_step_state(engine, 0, local).await?;
-    functions::destroy_step(engine, 0, step).await?;
-    functions::destroy_query(engine, 0, query).await
-}
-
-/// The memory limits of a worker module: `[minimum, maximum]` pages of its shared `env.memory`.
+/// The memory limits of an extension module: `[minimum, maximum]` pages of its shared `env.memory`.
 #[wasm_bindgen(js_name = memoryLimits)]
 pub fn memory_limits(module: &[u8]) -> Result<Vec<u32>, JsError> {
     let (minimum, maximum) = dbdcx_test_core::memory_limits(module).map_err(|e| JsError::new(&e.0))?;
@@ -482,126 +474,163 @@ pub fn run_table_call(
     })
 }
 
-/// Suspends a morsel on HTTP, cancels it on another instance and drops its local; resolves to the request counts.
+/// Starts a morsel that waits on HTTP on instance 0.
+async fn start_http_wait(engine: &WebEngine, local: Resource<WorkStepLocal>) -> dbdcx_test_core::Result<()> {
+    match engine.start(0, work_step_local::WORK, local, &[]).await? {
+        Status::Waiting(Wait::Http(_)) => Ok(()),
+        other => Err(Error::new(format!("expected an HTTP wait, got {other:?}"))),
+    }
+}
+
+/// Starts a morsel that waits on HTTP and cancels it on another instance, by dropping its local; resolves to the
+/// request counts.
 #[wasm_bindgen(js_name = cancelHttpWait)]
 pub fn cancel_http_wait(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
-        let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)]).map_err(to_js)?;
-        let (query, step, local) = call_site(&engine, &metadata).await.map_err(to_js)?;
-        let continuation = match engine.step_raw(0, OP_WORK, local, 0, 0).await.map_err(to_js)? {
-            Status::Http { continuation, .. } => continuation,
-            other => return Err(to_js(Error::new(format!("expected an HTTP wait, got {other:?}")))),
+        let run = async {
+            let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)])?;
+            let (operator, step, local) = call_site(&engine, &metadata).await?;
+            start_http_wait(&engine, local).await?;
+            let other = 1 % engine.instances();
+            engine.drop(other, local).await?;
+            engine.drop(0, step).await?;
+            engine.drop(0, operator).await?;
+            let summary = Object::new();
+            requests(&summary);
+            Ok(summary)
         };
-        let other = 1 % engine.instances();
-        match engine.cancel(other, continuation).await.map_err(to_js)? {
-            Status::Done { .. } => {}
-            status => return Err(to_js(Error::new(format!("cancel: {status:?}")))),
-        }
-        destroy_call_site(&engine, query, step, local).await.map_err(to_js)?;
-        let summary = Object::new();
-        requests(&summary);
-        Ok(summary.into())
+        Ok(run.await.map_err(to_js)?.into())
     })
 }
 
-/// Suspends a morsel on HTTP on instance 0, sends its request and resumes it on instance 1, which reads the response
-/// that instance 0 asked for; resolves to `{output}`.
+/// Starts a morsel that waits on HTTP on instance 0, sends its request and resumes it on instance 1, which reads the
+/// response that instance 0 asked for; resolves to `{output}`.
 #[wasm_bindgen(js_name = resumeOnAnotherInstance)]
 pub fn resume_on_another_instance(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
-        let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)]).map_err(to_js)?;
-        let (query, step, local) = call_site(&engine, &metadata).await.map_err(to_js)?;
-        let continuation = match engine.step_raw(0, OP_WORK, local, 0, 0).await.map_err(to_js)? {
-            Status::Http { continuation, .. } => continuation,
-            other => return Err(to_js(Error::new(format!("expected an HTTP wait, got {other:?}")))),
-        };
-        let started = HTTP.lock().map(|mut table| table.take_started()).unwrap_or_default();
-        let transport = FetchTransport(js.clone());
-        for (id, request) in started {
-            let response = transport.send(request).await;
-            if let Ok(mut table) = HTTP.lock() {
-                table.complete(id, response);
+        let run = async {
+            let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)])?;
+            let (operator, step, local) = call_site(&engine, &metadata).await?;
+            start_http_wait(&engine, local).await?;
+            let started = http_table()?.take_started();
+            let transport = FetchTransport(js.clone());
+            for (id, request) in started {
+                let response = transport.send(request).await;
+                http_table()?.complete(id, response);
             }
-        }
-        let other = 1 % engine.instances();
-        let (continuation, output) = match engine.resume(other, continuation).await.map_err(to_js)? {
-            Status::Output { continuation, output } => (continuation, output),
-            other => return Err(to_js(Error::new(format!("expected output, got {other:?}")))),
-        };
-        match engine.resume(other, continuation).await.map_err(to_js)? {
-            Status::Done { .. } => {}
-            other => {
-                return Err(to_js(Error::new(format!(
-                    "expected the end of the morsel, got {other:?}"
-                ))));
+            let other = 1 % engine.instances();
+            let output = match engine.resume(other, work_step_local::WORK, local).await? {
+                Status::Output(output) => output,
+                other => return Err(Error::new(format!("expected output, got {other:?}"))),
+            };
+            match engine.resume(other, work_step_local::WORK, local).await? {
+                Status::Done(_) => {}
+                other => return Err(Error::new(format!("expected the end of the morsel, got {other:?}"))),
             }
-        }
-        destroy_call_site(&engine, query, step, local).await.map_err(to_js)?;
-        let summary = Object::new();
-        set(&summary, "output", String::from_utf8_lossy(&output).into_owned());
-        Ok(summary.into())
+            engine.drop(0, local).await?;
+            engine.drop(0, step).await?;
+            engine.drop(0, operator).await?;
+            let summary = Object::new();
+            set(&summary, "output", String::from_utf8_lossy(&output).into_owned());
+            Ok(summary)
+        };
+        Ok(run.await.map_err(to_js)?.into())
     })
 }
 
-// The imports of `dbdcx:worker/http`, called by the host worker on behalf of the instance workers.
+// The interface `dbdcx:runtime/http`, called by the host worker on behalf of the instance workers. The arguments are
+// the core values of the function; its result goes to the address in the last one.
 
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
-pub fn http_start(secret: u32, mp: u32, ml: u32, up: u32, ul: u32, hp: u32, hl: u32, bp: u32, bl: u32) -> i64 {
-    with_table(
-        |table, heap| table.start(heap, secret, (mp, ml), (up, ul), (hp, hl), (bp, bl)),
-        u64::MAX,
-    ) as i64
+pub fn http_start(
+    method: u32,
+    method_length: u32,
+    url: u32,
+    url_length: u32,
+    headers: u32,
+    headers_length: u32,
+    has_body: u32,
+    body: u32,
+    body_length: u32,
+    has_secret: u32,
+    secret: u32,
+    result: u32,
+) -> Result<(), JsError> {
+    let request = RawRequest {
+        method: (method, method_length),
+        url: (url, url_length),
+        headers: (headers, headers_length),
+        body: (has_body, body, body_length),
+        secret: (has_secret, secret),
+    };
+    with_heap(|heap| http_table()?.start(heap, request, result))
 }
 
 #[wasm_bindgen]
-pub fn http_ready(request: u32) -> i32 {
-    with_table(|table, _| table.ready(request), -1)
+pub fn http_get_response(id: u32, headers: u32, length: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| http_table()?.get_response(heap, id, (headers, length), result))
 }
 
 #[wasm_bindgen]
-pub fn http_subscribe(request: u32) -> i32 {
-    with_table(|table, _| table.subscribe(request), -1)
+pub fn http_read_body(id: u32, into: u32, length: u32, result: u32) -> Result<(), JsError> {
+    with_heap(|heap| http_table()?.read_body(heap, id, (into, length), result))
 }
 
 #[wasm_bindgen]
-pub fn http_take_response(request: u32, status: u32, headers: u32, capacity: u32, headers_len: u32, body: u32) -> i32 {
-    with_table(
-        |table, heap| table.take_response(heap, request, status, headers, capacity, headers_len, body),
-        -1,
-    )
+pub fn http_close(id: u32) -> Result<(), JsError> {
+    with_heap(|_| {
+        http_table()?.close(id);
+        Ok(())
+    })
 }
 
-#[wasm_bindgen]
-pub fn http_read_body(request: u32, destination: u32, capacity: u32, read: u32) -> i32 {
-    with_table(
-        |table, heap| table.read_body(heap, request, destination, capacity, read),
-        -1,
-    )
-}
-
-#[wasm_bindgen]
-pub fn http_drop(request: u32) {
-    with_table(|table, _| table.drop_request(request), ())
-}
-
-/// The import of `dbdcx:worker/secrets`.
+/// The interface `dbdcx:runtime/secrets`.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn secrets_read(
     binding: u32,
-    fp: u32,
-    fl: u32,
-    up: u32,
-    ul: u32,
-    value: u32,
-    capacity: u32,
-    value_len: u32,
-) -> i32 {
-    IMPORT_HEAP.with_borrow(|heap| match (heap, SECRETS.lock()) {
-        (Some(heap), Ok(secrets)) => secrets.read(heap, binding, (fp, fl), (up, ul), value, capacity, value_len),
-        _ => -1,
+    field: u32,
+    field_length: u32,
+    has_url: u32,
+    url: u32,
+    url_length: u32,
+    into: u32,
+    length: u32,
+    result: u32,
+) -> Result<(), JsError> {
+    with_heap(|heap| {
+        let secrets = SECRETS.lock().map_err(|_| Error::new("the secrets are poisoned"))?;
+        let url = (has_url, url, url_length);
+        secrets.read(heap, binding, (field, field_length), url, (into, length), result)
     })
+}
+
+// The resources of the extension, called by the host worker like the functions above; these return a number.
+
+#[wasm_bindgen]
+pub fn resource_new(name: &str, address: u32) -> Result<u32, JsError> {
+    let mut resources = RESOURCES
+        .lock()
+        .map_err(|_| JsError::new("the resources are poisoned"))?;
+    Ok(resources.insert(name, address))
+}
+
+#[wasm_bindgen]
+pub fn resource_rep(name: &str, handle: u32) -> Result<u32, JsError> {
+    let resources = RESOURCES
+        .lock()
+        .map_err(|_| JsError::new("the resources are poisoned"))?;
+    resources.address(name, handle).map_err(|error| JsError::new(&error.0))
+}
+
+/// Removes a resource; returns the address for its destructor.
+#[wasm_bindgen]
+pub fn resource_remove(name: &str, handle: u32) -> Result<u32, JsError> {
+    let mut resources = RESOURCES
+        .lock()
+        .map_err(|_| JsError::new("the resources are poisoned"))?;
+    resources.remove(name, handle).map_err(|error| JsError::new(&error.0))
 }
