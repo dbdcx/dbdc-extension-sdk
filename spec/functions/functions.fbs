@@ -35,7 +35,7 @@ table ScalarArgument {
 
 table TableInput {
     name: string;
-    /// Index of this input in the operator's inputs.
+    /// Index of this input in the function's inputs.
     input: uint;
     /// Schema-only Arrow IPC stream of the input's columns, in the order of its batches.
     schema: [ubyte];
@@ -84,15 +84,9 @@ table Argument {
     data: ArgumentData;
 }
 
-enum FunctionKind : ubyte {
-    Scalar,
-    Table,
-}
-
 table Metadata {
-    /// Selector of the implementation; may differ from the SQL name.
+    /// Selector of the implementation among the functions of its kind; may differ from the SQL name.
     name: string;
-    kind: FunctionKind;
     /// In SQL order, including expanded variadic arguments.
     arguments: [Argument];
     /// Arrow IPC stream: one field per scalar argument (its type) and one row (the values of metadata arguments).
@@ -105,7 +99,7 @@ table Metadata {
     settings: [ubyte];
     /// The secret types the call site may use, by their type.
     secrets: [dbdcx.runtime.SecretBinding];
-    /// For `operator` only: `Description.plan_data` of the call, unchanged. Absent if it had none.
+    /// For an `executor` only: `Description.plan_data` of the call, unchanged. Absent if it had none.
     plan_data: [ubyte];
 }
 
@@ -130,23 +124,23 @@ table MetricDescriptor {
     kind: MetricKind;
 }
 
-/// Whether the operator is a pipeline breaker for a table input; the database plans the input's pipeline from it.
+/// Whether the function is a pipeline breaker for a table input; the database plans the input's pipeline from it.
 enum InputMode : ubyte {
-    /// The input's pipeline ends at the operator: its input step emits nothing; output comes later from work steps.
-    /// The operator keeps what it needs (all rows, groups, a count).
+    /// The input's pipeline ends at the function: its input step emits nothing; output comes later from work steps.
+    /// The function keeps what it needs (all rows, groups, a count).
     Breaking,
-    /// The operator runs inside the input's pipeline: its input step may emit while the input arrives.
+    /// The function runs inside the input's pipeline: its input step may emit while the input arrives.
     Pipelined,
 }
 
-/// How the operator consumes a table input.
+/// How the function consumes a table input.
 table InputDescriptor {
     mode: InputMode;
     /// Whether one local consumes the whole input. Otherwise the input step is parallel: the host chooses its locals.
     serial: bool;
 }
 
-/// The result of `call.describe`: what the host needs to plan one call of a function.
+/// The result of `planner.describe`: what the host needs to plan one call of a function.
 table Description {
     /// Schema-only Arrow IPC stream of the output.
     schema: [ubyte];
@@ -154,7 +148,7 @@ table Description {
     /// Pipelined and parallel.
     inputs: [InputDescriptor];
     metrics: [MetricDescriptor];
-    /// Bytes that only the extension interprets; the host passes them to `operator`. They may be cached with the plan
+    /// Bytes that only the extension interprets; the host passes them to `executor`. They may be cached with the plan
     /// and used in other runtimes: no handles, addresses, secret bindings or secret values.
     plan_data: [ubyte];
 }

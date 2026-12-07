@@ -43,17 +43,20 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
             hostFunctions[module][name] = (...args) => void call(host, ...args);
         }
     }
-    // The functions for the resources of the extension: `[resource-new]operator` of `[export]<interface>` etc.
+    // The functions for the resources of the extension: `[resource-new]executor` of `[export]<interface>` etc.
     for (const { module, name } of WebAssembly.Module.imports(message.module)) {
         if (!module.startsWith('[export]')) continue;
         const [, operation, resource] = /^\[resource-(new|rep|drop)\](.+)$/.exec(name) ?? [];
+        const interfaceName = module.slice('[export]'.length);
+        // The type of the resource in the table of the host: `resource_id` of the host core
+        const id = `${interfaceName}#${resource}`;
         const functions = (hostFunctions[module] ??= {});
-        if (operation === 'new') functions[name] = address => call('resource_new', resource, address);
-        else if (operation === 'rep') functions[name] = handle => call('resource_rep', resource, handle);
+        if (operation === 'new') functions[name] = address => call('resource_new', id, address);
+        else if (operation === 'rep') functions[name] = handle => call('resource_rep', id, handle);
         else if (operation === 'drop') {
             // The extension drops a resource that it did not return
-            const destructor = `${module.slice('[export]'.length)}#[dtor]${resource}`;
-            functions[name] = handle => void exports[destructor](call('resource_remove', resource, handle));
+            const destructor = `${interfaceName}#[dtor]${resource}`;
+            functions[name] = handle => void exports[destructor](call('resource_remove', id, handle));
         }
     }
     const imports = {

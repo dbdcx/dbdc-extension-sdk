@@ -1,8 +1,10 @@
 //! Calls of the functions of resources on a wasmtime instance: synchronous and, for preemption, async. The layout
 //! of their results is the host core's (`dbdcx_test_core::canonical`).
 
+use dbdcx_test_core::canonical::Lift;
 use dbdcx_test_core::functions::Outcome;
-use dbdcx_test_core::{ALLOC, Create, FREE, Function, Resource, ResourceType, Status, Value, with_self};
+use dbdcx_test_core::interfaces::runtime::heap;
+use dbdcx_test_core::{Create, Function, Method, Resource, ResourceType, Status, Value, with_self};
 use wasmtime::error::Context;
 use wasmtime::{Func, Result, Val, ensure};
 
@@ -52,14 +54,14 @@ impl Instance {
     /// Copies a document into an allocation, which the caller frees.
     pub fn put(&mut self, document: &[u8]) -> Result<u32> {
         let length = u32::try_from(document.len())?;
-        let address = self.call_export(ALLOC, &[length.into()])?;
+        let address = self.call_export(heap::ALLOC, &[length.into()])?;
         ensure!(address != 0, "no memory for a document");
         self.heap.write(address, document)?;
         Ok(address)
     }
 
     pub fn free(&mut self, address: u32) -> Result<()> {
-        self.call_export(FREE, &[address.into()]).map(|_| ())
+        self.call_export(heap::FREE, &[address.into()]).map(|_| ())
     }
 
     fn lift<T: Outcome>(&self, address: u32) -> Result<Status<T::Done>> {
@@ -106,9 +108,21 @@ impl Instance {
 
     /// Drops a resource, which cancels its call.
     pub fn drop<R: ResourceType>(&mut self, resource: Resource<R>) -> Result<()> {
-        let address = self.resources.lock().unwrap().remove(R::NAME, resource.handle())?;
+        let address = self.resources.lock().unwrap().remove(&R::id(), resource.handle())?;
         let export = format!("{}#[dtor]{}", R::INTERFACE, R::NAME);
         self.call_export(&export, &[address.into()]).map(|_| ())
+    }
+
+    /// Calls a function that returns at once; its result owns nothing.
+    pub fn method<R: ResourceType, T: Lift>(
+        &mut self,
+        method: Method<R, T>,
+        resource: Resource<R>,
+        arguments: &[Value],
+    ) -> Result<T> {
+        let arguments = with_self(&self.resources, resource, arguments)?;
+        let address = self.call_export(method.name, &arguments)?;
+        Ok(T::lift(&self.heap, address)?)
     }
 
     /// Calls a function that may wait. A call that failed is an error.

@@ -1,12 +1,25 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
+# The module `interfaces` of the crate: what a host calls, in the order of their dependencies
+genrule(
+    name = "interfaces",
+    srcs = [
+        "//spec:runtime/runtime.wit",
+        "//spec:functions/functions.wit",
+    ],
+    outs = ["src/interfaces.rs"],
+    cmd = "$(execpath //spec/bindgen) host $@ $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
+    tools = ["//spec/bindgen"],
+)
+
 # The host core: portable between native hosts (wasmtime) and the browser host module (wasm32-unknown-unknown).
 # Engines, heaps and HTTP transports are traits; the scheduler is a single-threaded coroutine.
 rust_library(
     name = "dbdcx_test_core",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = glob(["src/**/*.rs"]) + [":interfaces"],
     crate_name = "dbdcx_test_core",
+    crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
     deps = [
         "//spec:schemas",

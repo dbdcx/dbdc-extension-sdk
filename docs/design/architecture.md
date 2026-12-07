@@ -14,7 +14,7 @@ map of the SDK that implements them for Rust, C++ and later Go.
 | Thread attach on wasi-libc: stack pointer and TLS of a reserved thread | C++, Rust | `dbdcx-wasi-threads` |
 | Guest side of the runtime contract: allocator, calls that wait, HTTP client | one language | inside each SDK (`dbdcx::runtime` in Rust) |
 | The interfaces of the capabilities for the author's functions | one language | inside each SDK (`dbdcx::functions` in Rust) |
-| Authoring API: operator, step and local state, steps, Arrow views and builders, metadata | one language | inside each SDK |
+| Authoring API: executor, step and local state, steps, Arrow views and builders, metadata | one language | inside each SDK |
 
 Most of the contract is language independent, so most of the tooling is written once. The test hosts are the
 executable form of the contracts: every SDK builds the same reference extensions and runs the same cases against them.
@@ -82,8 +82,8 @@ it can be generated from the WIT, the same for every extension, because it impor
 `dbdcx pack` embeds the manifest, `dbdcx validate` checks the module.
 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
-side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it reads the results of calls
-from the heap (`canonical`), keeps the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP
+side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it reads the results of calls from the heap
+(`canonical`), with the types and functions that `spec/bindgen` generates from the WIT for hosts (`interfaces`), keeps the HTTP table and schedules morsels as one coroutine, on any `Engine` and HTTP
 `Transport`. Between the morsels, `Host::complete` runs a function that may wait, e.g. `describe`, a `prepare` or
 `begin-work`, to its end, through HTTP waits and yields. Calls of the engine are asynchronous: the coroutine keeps every
 idle instance busy, so calls on different instances run in parallel. It runs natively on wasmtime, each instance called
@@ -108,8 +108,7 @@ Each SDK implements the guest side of the contracts:
   lives in `dbdcx-wasi-threads` and is shared by C++ and Rust. Verified for Rust's wasi-libc in
   [the threads spike](../reports/spike_threads.md).
 - **Interfaces.** `wit-bindgen` generates the exports and imports from `spec/*/*.wit`. It returns records through a
-  static area, which the instances on one heap would share. In Rust, `spec/bindgen` runs the generator and makes the
-  area thread-local; C and C++ need the same. The test `instances_return_records_at_the_same_time` fails without it. A
+  static area, which the instances on one heap would share. In Rust, `spec/bindgen` (side `guest`) runs the generator and makes the area thread-local; C and C++ need the same. The test `instances_return_records_at_the_same_time` fails without it. A
   patch of the crate would not work: rules_rust looks for patches in the root module, so not for extensions in other
   repositories. `functions/interfaces.rs` implements the interfaces for every extension, with one type per resource. The
   host keeps the table of handles (runtime contract, Resources); in the test hosts, `ResourceTable`.
@@ -139,7 +138,7 @@ Rust functions are registered with `dbdcx::export!`:
 | `scalar "name" => T` | `ScalarFunction` | Scalar functions: `evaluate` turns a batch of arguments into a column |
 | `table "name" => T` | `Function`, with `WorkStep` and `InputStep` | Table functions: any inputs and steps |
 
-In both, the type is the operator state: `describe_call` plans a call, `prepare_operator` creates the state. A scalar
+In both, the type is the executor state: `describe_call` plans a call, `prepare_executor` creates the state. A scalar
 function and a table function without inputs (`Result<T>` stands for `Result<T, dbdcx::Error>`):
 
 ```rust
@@ -152,7 +151,7 @@ impl ScalarFunction for Double {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
 
     async fn evaluate(&self, _: &mut (), batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef> {
         let values = batch.column(0).as_primitive::<Int64Type>();
@@ -164,7 +163,7 @@ struct Integers { next: AtomicI64, stop: i64 }
 
 impl Function for Integers {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
-    async fn prepare_operator(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
+    async fn prepare_executor(meta: &Metadata, _: &HostContext) -> Result<Self> { /* read `count` */ }
     async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>> { Ok(Some(self.boxed())) }
 }
 
@@ -209,11 +208,11 @@ The contract in Rust:
 
 | Contract | Rust |
 | --- | --- |
-| `call.describe` | `describe_call` of the `Function` or `ScalarFunction` |
-| `operator.prepare`, `operator.begin-work` | `prepare_operator`; `Function::begin_work` |
+| `planner.describe` | `describe_call` of the `Function` or `ScalarFunction` |
+| `executor.prepare`, `executor.begin-work` | `prepare_executor`; `Function::begin_work` |
 | `input-step.prepare` | `Function::input_step` creates the `InputStep`, then its `prepare` |
 | `work-step.prepare` | `prepare` of the `WorkStep` that `begin_work` or a `finish` returned |
-| `scalar-step.prepare`, `scalar-step.finish` | Nothing: a `ScalarFunction` has no state of its own for its step |
+| `step.prepare`, `step.finish` | Nothing: a `ScalarFunction` has no state of its own for its step |
 | `prepare` and `finish` of a local | `prepare_local_state`, `finish_local_state` of the step or the `ScalarFunction` |
 | `consume`, `work`, `evaluate` | `InputStep::consume`, `WorkStep::work`, `ScalarFunction::evaluate` |
 | `input-step.finish`, `work-step.finish` | `finish` of the step |
@@ -236,7 +235,7 @@ not emit; the SDK returns the column and checks that it has one value per row.
 `describe_call`, the prepare hooks, `begin_work` and `finish` are asynchronous too. They get a `HostContext` (HTTP and
 yielding) instead of the `Context` of a morsel, which can also emit and report, so emitting outside a morsel does not
 compile. `describe_call` plans one call: it may infer the schema over HTTP and return plan data, which
-`prepare_operator` reads with `Metadata::plan_data`.
+`prepare_executor` reads with `Metadata::plan_data`.
 
 C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
 `DBDCX_TABLE("integers", Integers)`.

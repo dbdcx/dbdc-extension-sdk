@@ -3,12 +3,9 @@
 
 mod common;
 
-use dbdcx_test_core::canonical::Lift;
-use dbdcx_test_core::functions::{Buffer, TakesBatches, batch, with_inputs};
-use dbdcx_test_core::with_self;
-use dbdcx_test_native::functions::{
-    InputStepLocal, Kind, input_step, input_step_arguments, input_step_local, metadata, operator,
-};
+use dbdcx_test_core::functions::{Kind, batch, with_inputs};
+use dbdcx_test_native::functions::table_function::{executor, input_step, input_step_local};
+use dbdcx_test_native::functions::{input_step_arguments, metadata};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Instance, RuntimeOptions, Status, Wait};
 
@@ -22,7 +19,7 @@ fn sorted(outputs: &[Vec<u8>]) -> Vec<String> {
 
 fn sum_rows(serial: i64, emit_early: i64) -> Vec<u8> {
     let settings = [("serial", serial), ("emit_early", emit_early)];
-    metadata("sum_rows", Kind::Table, &settings)
+    metadata("sum_rows", &settings)
 }
 
 #[test]
@@ -77,7 +74,7 @@ fn the_build_side_and_its_tail_finish_before_the_probe_side() {
     let pool = Pool::new(&runtime, 2).unwrap();
     let probe = vec![vec![1, 2, 3], vec![4, 5], vec![6, 7, 8]];
     let build = vec![vec![2, 4], vec![6, 9]];
-    let call = metadata("enrich_rows", Kind::Table, &[]);
+    let call = metadata("enrich_rows", &[]);
     let run = try_run(&pool, &GatedPages::new(0), &call, 4, &[probe, build]).unwrap();
     assert_eq!(sorted(&run.outputs), ["2", "4", "6"]);
     pool.release().unwrap();
@@ -90,7 +87,7 @@ fn morsels_wait_on_http_while_they_consume() {
     let pool = Pool::new(&runtime, 2).unwrap();
     let pages = GatedPages::new(LOCALS);
     let input: Vec<Vec<i64>> = (0..6).map(|i| vec![2 * i, 2 * i + 1]).collect();
-    let call = metadata("fetch_rows", Kind::Table, &[]);
+    let call = metadata("fetch_rows", &[]);
     let run = try_run(&pool, &pages, &call, LOCALS, &[input]).unwrap();
     let mut expected: Vec<String> = (0..12).map(|value| format!("{value}: page {value}")).collect();
     expected.sort();
@@ -112,10 +109,10 @@ fn morsels_wait_on_http_while_they_consume() {
 fn a_waiting_morsel_keeps_its_input_buffer() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let call = with_inputs(&metadata("fetch_rows", Kind::Table, &[]), 1).unwrap();
-    let operator = owner.prepare_operator(&call).unwrap();
+    let call = with_inputs(&metadata("fetch_rows", &[]), Kind::Table, 1).unwrap();
+    let executor = owner.prepare_executor(&call).unwrap();
     let arguments = input_step_arguments(0, 2);
-    let step = owner.create(operator::CREATE_INPUT_STEP, operator, &arguments).unwrap();
+    let step = owner.create(executor::CREATE_INPUT_STEP, executor, &arguments).unwrap();
     owner.complete(input_step::PREPARE, step, &[]).unwrap();
 
     let batch = batch(&[7]).unwrap();
@@ -124,9 +121,9 @@ fn a_waiting_morsel_keeps_its_input_buffer() {
     for index in 0..2u32 {
         let local = owner.create(input_step::CREATE_LOCAL, step, &[index.into()]).unwrap();
         let reserve = |owner: &mut Instance| {
-            let arguments = with_self(runtime.resources(), local, &[length.into()]).unwrap();
-            let address = owner.call_export(InputStepLocal::RESERVE, &arguments).unwrap();
-            Buffer::lift(runtime.heap(), address).unwrap()
+            owner
+                .method(input_step_local::RESERVE, local, &[length.into()])
+                .unwrap()
         };
         assert_eq!(reserve(&mut owner).length, 0, "the local is not prepared");
         owner.complete(input_step_local::PREPARE, local, &[]).unwrap();
@@ -153,6 +150,6 @@ fn a_waiting_morsel_keeps_its_input_buffer() {
     }
     assert!(owner.complete(input_step::FINISH, step, &[]).unwrap().is_none());
     owner.drop(step).unwrap();
-    owner.drop(operator).unwrap();
+    owner.drop(executor).unwrap();
     assert_eq!(runtime.resources().lock().unwrap().live(), 0);
 }

@@ -66,6 +66,12 @@ impl Lift for bool {
     }
 }
 
+impl Lower for bool {
+    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
+        u8::from(*self).lower(heap, address)
+    }
+}
+
 impl<T: Layout> Layout for Option<T> {
     const SIZE: u32 = align_to(align_to(1, T::ALIGN) + T::SIZE, T::ALIGN);
     const ALIGN: u32 = T::ALIGN;
@@ -79,6 +85,15 @@ impl<T: Lift> Lift for Option<T> {
             1 => T::lift(heap, address + align_to(1, T::ALIGN)).map(Some),
             case => Err(Error::new(format!("invalid case {case} of an option"))),
         }
+    }
+}
+
+impl<T: Lower> Lower for Option<T> {
+    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
+        if let Some(value) = self {
+            value.lower(heap, address + align_to(1, T::ALIGN))?;
+        }
+        u8::from(self.is_some()).lower(heap, address)
     }
 }
 
@@ -149,10 +164,27 @@ impl Lift for String {
     }
 }
 
-/// Declares a record of an interface: `record! { pub struct Name { pub field: Type, … } }`.
+/// Declares a record of an interface: `record! { pub struct Name { pub field: Type, … } }`. With `write` before it, the
+/// host can also write it.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! record {
+    (write $(#[$meta:meta])* pub struct $name:ident { $($(#[$field_meta:meta])* pub $field:ident: $type:ty,)* }) => {
+        $crate::record! { $(#[$meta])* pub struct $name { $($(#[$field_meta])* pub $field: $type,)* } }
+
+        impl $crate::canonical::Lower for $name {
+            fn lower(&self, heap: &dyn $crate::Heap, address: u32) -> $crate::Result<()> {
+                let mut end = address;
+                $(
+                    end = $crate::canonical::align_to(end, <$type as $crate::canonical::Layout>::ALIGN);
+                    $crate::canonical::Lower::lower(&self.$field, heap, end)?;
+                    end += <$type as $crate::canonical::Layout>::SIZE;
+                )*
+                let _ = end;
+                Ok(())
+            }
+        }
+    };
     ($(#[$meta:meta])* pub struct $name:ident { $($(#[$field_meta:meta])* pub $field:ident: $type:ty,)* }) => {
         $(#[$meta])*
         pub struct $name { $($(#[$field_meta])* pub $field: $type,)* }
@@ -187,10 +219,35 @@ macro_rules! record {
     };
 }
 
-/// Declares a variant of an interface: `variant! { pub enum Name { Case, Case(Type), … } }`.
+/// Declares a variant or an enum of an interface: `variant! { pub enum Name { Case, Case(Type), … } }`. With `write`
+/// before it, the host can also write it.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! variant {
+    (write $(#[$meta:meta])* pub enum $name:ident { $($(#[$case_meta:meta])* $case:ident $(($type:ty))?,)* }) => {
+        $crate::variant! { $(#[$meta])* pub enum $name { $($(#[$case_meta])* $case $(($type))?,)* } }
+
+        impl $crate::canonical::Lower for $name {
+            #[allow(unused_assignments, irrefutable_let_patterns)]
+            fn lower(&self, heap: &dyn $crate::Heap, address: u32) -> $crate::Result<()> {
+                let mut index = 0u8;
+                $(
+                    if matches!(self, $crate::variant!(@pattern Self::$case $(($type))?)) {
+                        $(
+                            if let Self::$case(payload) = self {
+                                <$type as $crate::canonical::Lower>::lower(payload, heap, address + Self::PAYLOAD)?;
+                            }
+                        )?
+                        return $crate::canonical::Lower::lower(&index, heap, address);
+                    }
+                    index += 1;
+                )*
+                Ok(())
+            }
+        }
+    };
+    (@pattern $enum:ident::$case:ident ($type:ty)) => { $enum::$case(_) };
+    (@pattern $enum:ident::$case:ident) => { $enum::$case };
     ($(#[$meta:meta])* pub enum $name:ident { $($(#[$case_meta:meta])* $case:ident $(($type:ty))?,)* }) => {
         $(#[$meta])*
         pub enum $name { $($(#[$case_meta])* $case $(($type))?,)* }
@@ -199,6 +256,8 @@ macro_rules! variant {
             const PAYLOAD: u32 = $crate::canonical::align_to(1, <Self as $crate::canonical::Layout>::ALIGN);
         }
 
+        // Enums have no payloads
+        #[allow(unused_mut)]
         impl $crate::canonical::Layout for $name {
             const SIZE: u32 = {
                 let mut size = 0;
@@ -290,6 +349,36 @@ mod tests {
             (8, 4)
         );
         assert!((Choice::OWNS, Option::<u64>::OWNS) == (true, false));
+    }
+
+    variant! { write
+        #[derive(Debug, PartialEq)]
+        pub enum Written {
+            Nothing,
+            Length(u32),
+            Point(Point),
+        }
+    }
+
+    record! { write
+        #[derive(Debug, PartialEq)]
+        pub struct Point {
+            pub status: u16,
+            pub length: Option<u32>,
+        }
+    }
+
+    #[test]
+    fn what_the_host_writes_reads_the_same() {
+        let heap = Bytes(RefCell::new(vec![0xff; 64]));
+        let point = Point {
+            status: 404,
+            length: Some(7),
+        };
+        for written in [Written::Nothing, Written::Length(3), Written::Point(point)] {
+            written.lower(&heap, 8).unwrap();
+            assert_eq!(Written::lift(&heap, 8).unwrap(), written);
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::Heap;
 
 /// Defines the functions of `dbdcx:runtime/http` on a table.
 pub(crate) fn define(linker: &mut Linker<()>, heap: &Heap, table: &Arc<Mutex<HttpTable>>) -> Result<()> {
-    const MODULE: &str = "dbdcx:runtime/http@0.1.0";
+    const MODULE: &str = dbdcx_test_core::interfaces::runtime::http::INTERFACE;
 
     let (h, t) = (heap.clone(), table.clone());
     linker.func_wrap(

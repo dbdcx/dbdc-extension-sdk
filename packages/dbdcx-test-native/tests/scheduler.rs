@@ -5,7 +5,8 @@ mod common;
 
 use dbdcx_test_core::{EngineExt, Host, HttpResponse, Status, Wait, functions};
 use dbdcx_test_native::RuntimeOptions;
-use dbdcx_test_native::functions::{Kind, metadata, operator, work_step_local};
+use dbdcx_test_native::functions::metadata;
+use dbdcx_test_native::functions::table_function::{executor, work_step_local};
 use dbdcx_test_native::pool::Pool;
 
 use common::{GatedPages, YieldSetter, run, suspend_runtime};
@@ -20,7 +21,7 @@ fn every_instance_runs_and_waiting_morsels_hold_none() {
     let run = run(
         &pool,
         &pages,
-        &metadata("fetch_pages", Kind::Table, &[("pages", PAGES as i64)]),
+        &metadata("fetch_pages", &[("pages", PAGES as i64)]),
         LOCALS,
     );
 
@@ -65,7 +66,7 @@ fn morsels_on_different_instances_run_at_the_same_time() {
     let run = run(
         &pool,
         &GatedPages::new(0),
-        &metadata("rendezvous", Kind::Table, &[("parties", 2)]),
+        &metadata("rendezvous", &[("parties", 2)]),
         2,
     );
     assert_eq!(run.outputs, vec![b"met".to_vec(), b"met".to_vec()]);
@@ -84,9 +85,11 @@ fn a_call_resumes_on_another_instance() {
         transport: &pages,
     };
     tokio.block_on(async {
-        let metadata = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
-        let operator = functions::prepare_operator(host, &metadata).await.unwrap();
-        let first = host.complete(operator::BEGIN_WORK, operator, &[]).await.unwrap();
+        let metadata = metadata("fetch_pages", &[("pages", 1)]);
+        let executor = functions::prepare_executor(host, executor::PREPARE, &metadata)
+            .await
+            .unwrap();
+        let first = host.complete(executor::BEGIN_WORK, executor, &[]).await.unwrap();
         let step = first.expect("a work step").step;
         let local = functions::prepare_work_step(host, step, 1).await.unwrap()[0];
 
@@ -110,7 +113,7 @@ fn a_call_resumes_on_another_instance() {
         assert_eq!(morsel.report.progress, 1);
         pool.drop(0, local).await.unwrap();
         pool.drop(0, step).await.unwrap();
-        pool.drop(0, operator).await.unwrap();
+        pool.drop(0, executor).await.unwrap();
     });
     pool.release().unwrap();
 }
@@ -120,12 +123,7 @@ fn the_yield_flag_hands_the_instance_back() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let setter = YieldSetter::start(runtime.heap(), pool.yield_flags());
-    let run = run(
-        &pool,
-        &GatedPages::new(0),
-        &metadata("wait_for_yield_request", Kind::Table, &[]),
-        1,
-    );
+    let run = run(&pool, &GatedPages::new(0), &metadata("wait_for_yield_request", &[]), 1);
     drop(setter);
 
     assert_eq!(run.outputs, vec![b"yielded".to_vec()]);
@@ -134,8 +132,8 @@ fn the_yield_flag_hands_the_instance_back() {
         .reports
         .iter()
         .flat_map(|r| &r.metrics)
-        .filter(|(id, _)| *id == 1)
-        .map(|(_, v)| v)
+        .filter(|metric| metric.id == 1)
+        .map(|metric| metric.value)
         .sum();
     assert_eq!(reported, 1, "the yields metric counts the yield");
     pool.release().unwrap();

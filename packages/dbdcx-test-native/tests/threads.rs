@@ -4,8 +4,10 @@
 
 use std::path::PathBuf;
 
-use dbdcx_test_core::{ALLOC, FREE, Resource};
-use dbdcx_test_native::functions::{Kind, PlannedCall, metadata, planned_call};
+use dbdcx_test_core::Resource;
+use dbdcx_test_core::interfaces::runtime::heap::{ALLOC, FREE};
+use dbdcx_test_native::functions::metadata;
+use dbdcx_test_native::functions::table_function::{Planner, planner};
 use dbdcx_test_native::{Instance, Runtime};
 
 const STACK_BYTES: u32 = 256 * 1024;
@@ -139,12 +141,12 @@ fn instances_return_records_at_the_same_time() {
                     // Every instance gets messages of its own, with the name of the function that it asks for
                     for call in 0..CALLS {
                         let name = format!("instance_{index}_call_{}", call % 10);
-                        let metadata = metadata(&name, Kind::Table, &[]);
+                        let metadata = metadata(&name, &[]);
                         let address = instance.put(&metadata).unwrap();
                         let arguments = [address.into(), (metadata.len() as u32).into()];
-                        let call: Resource<PlannedCall> = instance.construct(&arguments).unwrap();
-                        let error = instance.start(planned_call::DESCRIBE, call, &[]).unwrap_err();
-                        assert_eq!(error.to_string(), format!("no Table function named {name:?}"));
+                        let call: Resource<Planner> = instance.construct(&arguments).unwrap();
+                        let error = instance.start(planner::DESCRIBE, call, &[]).unwrap_err();
+                        assert_eq!(error.to_string(), format!("no table function named {name:?}"));
                         instance.drop(call).unwrap();
                         instance.free(address).unwrap();
                     }
@@ -175,8 +177,8 @@ fn wrong_addresses_of_the_host_are_errors() {
         (allocation, u32::MAX),
         (u32::MAX, 8),
     ] {
-        let call: Resource<PlannedCall> = owner.construct(&[address.into(), length.into()]).unwrap();
-        let error = owner.start(planned_call::DESCRIBE, call, &[]).unwrap_err().to_string();
+        let call: Resource<Planner> = owner.construct(&[address.into(), length.into()]).unwrap();
+        let error = owner.start(planner::DESCRIBE, call, &[]).unwrap_err().to_string();
         assert!(error.contains("not in an allocation"), "{address}+{length}: {error}");
         owner.drop(call).unwrap();
     }

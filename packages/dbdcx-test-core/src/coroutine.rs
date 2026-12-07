@@ -4,7 +4,7 @@
 //! each instance runs one call at a time. A morsel that waits on HTTP is put aside; its request runs concurrently as a
 //! future of the transport. When a request completes, the morsels waiting on it are ready again and resume on whichever
 //! instance is idle. Outputs are taken at once, yields go to the back of the queue. Between events the coroutine hands
-//! the thread back to its executor: tokio natively, the event loop of a Web Worker in browsers.
+//! the thread back: to tokio natively, to the event loop of a Web Worker in browsers.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -15,17 +15,17 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::functions::{
-    self, AnnouncedStep, Description, InputStepLocal, Morsel, Operator, ScalarStepLocal, TakesBatches, WorkStepLocal,
-    input_step, input_step_local, operator, scalar_step, scalar_step_local, work_step, work_step_local,
-};
-use crate::{
-    Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Report, Resource, ResourceType, Result, Status, Transport,
-    Wait,
-};
+use crate::functions::{self, Description, Kind, Morsel, Status, TakesBatches};
+use crate::interfaces::functions::table_function::AnnouncedStep;
+use crate::interfaces::functions::types::Report;
+use crate::interfaces::functions::{scalar_function, table_function};
+use crate::interfaces::runtime::types::Wait;
+use crate::{Engine, EngineExt, Error, Host, HttpResponse, HttpTable, Resource, ResourceType, Result, Transport};
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
+    /// The kind of the function; a table function by default
+    pub kind: Kind,
     /// Locals per parallel step, a serial one has one: the morsels in flight.
     pub locals: usize,
     /// The batches of every table input, each an Arrow IPC stream
@@ -96,7 +96,7 @@ enum Event<L> {
     Response(u32, HttpResponse),
 }
 
-/// Plans a call site and runs it to completion: describes the call, prepares the operator with the plan data, and runs
+/// Plans a call site and runs it to completion: describes the call, prepares the executor with the plan data, and runs
 /// the step of a scalar function, or the steps of a table function. Those are the steps of the breaking inputs with
 /// their tails, those of the pipelined inputs, and the chain of work steps from `begin-work`. The inputs are consumed
 /// one after the other; a database may run breaking inputs in parallel.
@@ -112,8 +112,8 @@ pub async fn run_call_site(
         http,
         transport,
     };
-    let metadata = functions::with_inputs(metadata, options.inputs.len())?;
-    let description = functions::describe_call(host, &metadata).await?;
+    let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
+    let description = functions::describe_call(host, options.kind, &metadata).await?;
     if description.inputs.len() != options.inputs.len() {
         return Err(Error::new(format!(
             "the call has {} table inputs, its description {}",
@@ -122,28 +122,47 @@ pub async fn run_call_site(
         )));
     }
     let metadata = functions::with_plan_data(&metadata, description.plan_data.as_deref())?;
-    let operator = functions::prepare_operator(host, &metadata).await?;
     let mut run = Run {
         description,
         ..Run::default()
     };
-    if functions::is_scalar(&metadata)? {
-        evaluate(host, operator, options, &mut run).await?;
-    } else {
-        // Breaking inputs with their tails, then pipelined ones
-        for breaking in [true, false] {
-            for index in 0..options.inputs.len() {
-                if run.description.inputs[index].breaking == breaking {
-                    let tail = execute_input_step(host, operator, index, options, &mut run).await?;
-                    execute_work_steps(host, tail, options, &mut run).await?;
-                }
+    match options.kind {
+        Kind::Scalar => run_scalar(host, &metadata, options, &mut run).await?,
+        Kind::Table => run_table(host, &metadata, options, &mut run).await?,
+    }
+    Ok(run)
+}
+
+async fn run_table(host: Host<'_>, metadata: &[u8], options: &Options, run: &mut Run) -> Result<()> {
+    let prepare = table_function::executor::PREPARE;
+    let executor = functions::prepare_executor(host, prepare, metadata).await?;
+    // Breaking inputs with their tails, then pipelined ones
+    for breaking in [true, false] {
+        for index in 0..options.inputs.len() {
+            if run.description.inputs[index].breaking == breaking {
+                let tail = execute_input_step(host, executor, index, options, run).await?;
+                execute_work_steps(host, tail, options, run).await?;
             }
         }
-        let first = host.complete(operator::BEGIN_WORK, operator, &[]).await?;
-        execute_work_steps(host, first, options, &mut run).await?;
     }
-    engine.drop(0, operator).await?;
-    Ok(run)
+    let begin_work = table_function::executor::BEGIN_WORK;
+    let first = host.complete(begin_work, executor, &[]).await?;
+    execute_work_steps(host, first, options, run).await?;
+    host.engine.drop(0, executor).await
+}
+
+/// Evaluates a scalar function for the batches of its argument columns.
+async fn run_scalar(host: Host<'_>, metadata: &[u8], options: &Options, run: &mut Run) -> Result<()> {
+    let prepare = scalar_function::executor::PREPARE;
+    let executor = functions::prepare_executor(host, prepare, metadata).await?;
+    for (index, input) in options.inputs.iter().enumerate() {
+        let (morsels, locals) = batches(run, index, options);
+        let (step, locals) = functions::prepare_scalar_step(host, executor, locals).await?;
+        run_locals(host, locals, morsels, input, false, run).await?;
+        host.complete(scalar_function::step::FINISH, step, &[]).await?;
+        host.engine.drop(0, step).await?;
+    }
+    host.engine.drop(0, executor).await
 }
 
 /// How the scheduler runs the tasks of a type of local: each starts, or continues if the job is suspended.
@@ -180,7 +199,7 @@ async fn batch<L: TakesBatches>(
     }
 }
 
-impl Local for ScalarStepLocal {
+impl Local for scalar_function::StepLocal {
     async fn morsel(
         engine: &dyn Engine,
         instance: usize,
@@ -191,11 +210,11 @@ impl Local for ScalarStepLocal {
     }
 
     async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>> {
-        start_or_resume!(engine, instance, job, scalar_step_local::FINISH)
+        start_or_resume!(engine, instance, job, scalar_function::step_local::FINISH)
     }
 }
 
-impl Local for InputStepLocal {
+impl Local for table_function::InputStepLocal {
     async fn morsel(
         engine: &dyn Engine,
         instance: usize,
@@ -206,17 +225,17 @@ impl Local for InputStepLocal {
     }
 
     async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>> {
-        start_or_resume!(engine, instance, job, input_step_local::FINISH)
+        start_or_resume!(engine, instance, job, table_function::input_step_local::FINISH)
     }
 }
 
-impl Local for WorkStepLocal {
+impl Local for table_function::WorkStepLocal {
     async fn morsel(engine: &dyn Engine, instance: usize, job: Job<Self>, _: &[Vec<u8>]) -> Result<Status<Morsel>> {
-        start_or_resume!(engine, instance, job, work_step_local::WORK)
+        start_or_resume!(engine, instance, job, table_function::work_step_local::WORK)
     }
 
     async fn finish(engine: &dyn Engine, instance: usize, job: Job<Self>) -> Result<Status<Morsel>> {
-        start_or_resume!(engine, instance, job, work_step_local::FINISH)
+        start_or_resume!(engine, instance, job, table_function::work_step_local::FINISH)
     }
 }
 
@@ -264,18 +283,6 @@ fn batches(run: &Run, index: usize, options: &Options) -> (Morsels, u32) {
     (Morsels::Batches { next: 0, count }, locals)
 }
 
-/// Evaluates a scalar function for the batches of its argument columns.
-async fn evaluate(host: Host<'_>, operator: Resource<Operator>, options: &Options, run: &mut Run) -> Result<()> {
-    for (index, input) in options.inputs.iter().enumerate() {
-        let (morsels, locals) = batches(run, index, options);
-        let (step, locals) = functions::prepare_scalar_step(host, operator, locals).await?;
-        run_locals(host, locals, morsels, input, false, run).await?;
-        host.complete(scalar_step::FINISH, step, &[]).await?;
-        host.engine.drop(0, step).await?;
-    }
-    Ok(())
-}
-
 /// Executes a work step and those that follow it, until a step names none.
 async fn execute_work_steps(
     host: Host<'_>,
@@ -290,7 +297,7 @@ async fn execute_work_steps(
         let locals = functions::locals(options.locals, serial);
         let locals = functions::prepare_work_step(host, step, locals).await?;
         run_locals(host, locals, Morsels::Claimed, &[], emits, run).await?;
-        next = host.complete(work_step::FINISH, step, &[]).await?;
+        next = host.complete(table_function::work_step::FINISH, step, &[]).await?;
         host.engine.drop(0, step).await?;
     }
     Ok(())
@@ -299,16 +306,16 @@ async fn execute_work_steps(
 /// Executes the step of a table input; returns the first step of its tail.
 async fn execute_input_step(
     host: Host<'_>,
-    operator: Resource<Operator>,
+    executor: Resource<table_function::Executor>,
     index: usize,
     options: &Options,
     run: &mut Run,
 ) -> Result<Option<AnnouncedStep>> {
     let (morsels, locals) = batches(run, index, options);
     let emits = !run.description.inputs[index].breaking;
-    let (step, locals) = functions::prepare_input_step(host, operator, index as u32, locals).await?;
+    let (step, locals) = functions::prepare_input_step(host, executor, index as u32, locals).await?;
     run_locals(host, locals, morsels, &options.inputs[index], emits, run).await?;
-    let next = host.complete(input_step::FINISH, step, &[]).await?;
+    let next = host.complete(table_function::input_step::FINISH, step, &[]).await?;
     host.engine.drop(0, step).await?;
     Ok(next)
 }

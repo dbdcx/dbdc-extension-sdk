@@ -59,7 +59,7 @@ impl Function for SumRows {
         })
     }
 
-    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             emit_early: setting(metadata, "emit_early")? == 1,
             totals: Arc::default(),
@@ -173,7 +173,7 @@ impl Function for EnrichRows {
         })
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             set: Arc::default(),
             probed: Arc::default(),
@@ -294,7 +294,7 @@ impl Function for FetchRows {
         })
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self)
     }
 

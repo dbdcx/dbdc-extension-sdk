@@ -7,7 +7,8 @@ use std::sync::{Mutex, MutexGuard};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 
-use crate::functions::{Outcome, Status, Wait};
+use crate::functions::{Outcome, Status};
+use crate::interfaces::runtime::types::Wait;
 use crate::resources::{Resource, ResourceType};
 use crate::{Engine, EngineExt, Error, Function, HttpRequest, HttpResponse, HttpTable, Result, Value};
 

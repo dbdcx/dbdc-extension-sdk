@@ -7,17 +7,14 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use crate::canonical::Layout;
+use crate::canonical::{Layout, Lift};
 use crate::functions::{Outcome, Status};
+use crate::interfaces::runtime::heap;
 use crate::resources::{Resource, ResourceTable, ResourceType};
 use crate::{Error, Heap, Result};
 
 /// A call into an instance that completes later.
 pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
-
-pub const ALLOC: &str = "dbdcx:runtime/heap@0.1.0#alloc";
-pub const FREE: &str = "dbdcx:runtime/heap@0.1.0#free";
-pub const YIELD_FLAG: &str = "dbdcx:runtime/heap@0.1.0#yield-flag";
 
 /// An argument of an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +89,29 @@ impl<P, C> Create<P, C> {
     }
 }
 
+/// Another function of the resource `R`, which returns `T` at once.
+pub struct Method<R, T> {
+    pub name: &'static str,
+    types: PhantomData<fn(R) -> T>,
+}
+
+impl<R, T> Clone for Method<R, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R, T> Copy for Method<R, T> {}
+
+impl<R, T> Method<R, T> {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            types: PhantomData,
+        }
+    }
+}
+
 /// The address of a resource, for its functions, before their other arguments.
 pub fn with_self<R: ResourceType>(
     resources: &Mutex<ResourceTable>,
@@ -99,7 +119,7 @@ pub fn with_self<R: ResourceType>(
     arguments: &[Value],
 ) -> Result<Vec<Value>> {
     let table = resources.lock().map_err(|_| Error::new("the resources are poisoned"))?;
-    let address = table.address(R::NAME, resource.handle())?;
+    let address = table.address(&R::id(), resource.handle())?;
     Ok([&[address.into()], arguments].concat())
 }
 
@@ -131,10 +151,23 @@ pub trait EngineExt: Engine {
                 .resources()
                 .lock()
                 .map_err(|_| Error::new("the resources are poisoned"))?;
-            table.remove(R::NAME, resource.handle())?
+            table.remove(&R::id(), resource.handle())?
         };
         let export = format!("{}#[dtor]{}", R::INTERFACE, R::NAME);
         self.call(instance, &export, &[address.into()]).await.map(|_| ())
+    }
+
+    /// Calls a function that returns at once; its result owns nothing.
+    async fn method<R: ResourceType, T: Lift>(
+        &self,
+        instance: usize,
+        method: Method<R, T>,
+        resource: Resource<R>,
+        arguments: &[Value],
+    ) -> Result<T> {
+        let arguments = with_self(self.resources(), resource, arguments)?;
+        let address = self.call(instance, method.name, &arguments).await?;
+        T::lift(self.heap(), address)
     }
 
     /// Calls a function. The status has a copy of output and documents.
@@ -174,7 +207,7 @@ pub trait EngineExt: Engine {
     /// Copies a document into an allocation, which the caller frees.
     async fn put(&self, instance: usize, document: &[u8]) -> Result<u32> {
         let length = u32::try_from(document.len()).map_err(Error::other)?;
-        let address = self.call(instance, ALLOC, &[length.into()]).await?;
+        let address = self.call(instance, heap::ALLOC, &[length.into()]).await?;
         if address == 0 {
             return Err(Error::new("no memory for a document"));
         }
@@ -183,7 +216,7 @@ pub trait EngineExt: Engine {
     }
 
     async fn free(&self, instance: usize, address: u32) -> Result<()> {
-        self.call(instance, FREE, &[address.into()]).await.map(|_| ())
+        self.call(instance, heap::FREE, &[address.into()]).await.map(|_| ())
     }
 }
 

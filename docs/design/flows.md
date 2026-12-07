@@ -6,7 +6,7 @@ Representative data flows during execution, from the contracts ([runtime](../con
 ## A Call Is Planned
 
 While the database plans the query, `describe` returns the output schema of the call. A function that infers its schema
-from the data waits on HTTP here. The plan data travels with the plan, as bytes, to the `operator`, possibly in another
+from the data waits on HTTP here. The plan data travels with the plan, as bytes, to the `executor`, possibly in another
 runtime.
 
 ```mermaid
@@ -14,25 +14,25 @@ sequenceDiagram
     participant P as Planner of the host
     participant R as Runtime
     participant E as Execution of the host
-    P->>R: call(Metadata): describe
+    P->>R: planner(Metadata): describe
     opt the schema depends on the data, e.g. a file header
         R-->>P: waiting(http request)
         Note over P: sends the request, keeps the metadata
-        P->>R: call: describe-resume, on any instance
+        P->>R: planner: describe-resume, on any instance
     end
     R-->>P: done(Description {schema, inputs, metrics, plan_data})
-    P->>R: drop the call
+    P->>R: drop the planner
     P->>P: plan the query with the schema and the input modes
     P->>E: plan, with plan_data
-    E->>R: operator(Metadata + plan_data): prepare
+    E->>R: executor(Metadata + plan_data): prepare
     R-->>E: done
 ```
 
 ## A Call Site Starts
 
-The metadata travels once more, to the `operator`, now with the plan data; the guest copies what it keeps, the host
+The metadata travels once more, to the `executor`, now with the plan data; the guest copies what it keeps, the host
 frees them when `prepare` ended. Creating a resource returns its handle at once. Every `prepare` may wait on HTTP or
-yield; the diagram shows it once, for the operator.
+yield; the diagram shows it once, for the executor.
 
 ```mermaid
 sequenceDiagram
@@ -41,19 +41,19 @@ sequenceDiagram
     participant R as Runtime (instance 0)
     H->>R: heap: alloc(n)
     H->>M: write Metadata (name, kind, arguments) and Arrow parts (scalar arguments, settings, schemas)
-    H->>R: operator: constructor(metadata)
-    R->>H: [resource-new]operator(address) → handle
+    H->>R: executor: constructor(metadata)
+    R->>H: [resource-new]executor(address) → handle
     R-->>H: handle
-    H->>R: operator: prepare
+    H->>R: executor: prepare
     R->>M: parse Metadata, decode Arrow settings and constants
     opt the function loads something, e.g. a model
         R-->>H: waiting(http request)
         Note over H: sends the request, keeps the metadata
-        H->>R: operator: prepare-resume, on any instance
+        H->>R: executor: prepare-resume, on any instance
     end
     R-->>H: done
     H->>R: heap: free(metadata)
-    H->>R: operator: begin-work
+    H->>R: executor: begin-work
     R-->>H: done(work step, label, emits, serial), or done(none)
     H->>M: read the result, then free it with cabi_post
     H->>R: work-step: prepare(locals)
@@ -113,14 +113,14 @@ sequenceDiagram
 
 ## A Call Site: Steps And Morsels
 
-A table function is an operator made of steps, each parallel inside. The input steps belong to the pipelines of the
+A table function is made of steps, each parallel inside. The input steps belong to the pipelines of the
 plan, whose threads call `consume` as batches arrive; `finish` of a step names at most one next work step; `begin-work`
 begins the final chain once every input is done. `finish` runs on the success path, dropping always. Everything in the
 diagram may wait, except creating and dropping.
 
 ```mermaid
 flowchart TD
-    operator[operator: prepare] --> breaking
+    executor[executor: prepare] --> breaking
     subgraph inputs [input steps, planned by the host]
         breaking[breaking inputs, possibly in parallel] --> pipelined[pipelined inputs]
         subgraph input [one input step]
@@ -131,7 +131,7 @@ flowchart TD
             inputfinish --> inputend[input-step: finish → work step?, drop]
         end
     end
-    pipelined --> first[operator: begin-work → work step?]
+    pipelined --> first[executor: begin-work → work step?]
     first -- work step --> workstep
     subgraph one [one work step]
         workstep[work-step: prepare] --> worklocal[work-step-local × n: prepare]
@@ -141,7 +141,7 @@ flowchart TD
         workfinish --> workend[work-step: finish → work step?, drop]
     end
     workend -- next work step --> workstep
-    workend -- none --> dropped[drop the operator]
+    workend -- none --> dropped[drop the executor]
     first -- none --> dropped
 ```
 

@@ -21,8 +21,9 @@ pub mod pool;
 mod resources;
 mod secrets;
 
+use dbdcx_test_core::interfaces::runtime::heap::YIELD_FLAG;
 pub use dbdcx_test_core::{Report, Status, Wait};
-use dbdcx_test_core::{ResourceTable, SecretTable, YIELD_FLAG};
+use dbdcx_test_core::{ResourceTable, SecretTable};
 pub use heap::Heap;
 
 /// WASI errno `ENOSYS`, returned by every preview1 function the host does not provide.

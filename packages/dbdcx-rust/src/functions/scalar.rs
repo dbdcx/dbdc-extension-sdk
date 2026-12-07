@@ -15,7 +15,7 @@ use super::{HostContext, Reporter};
 use crate::runtime::Error;
 use crate::runtime::task::Operation;
 
-/// A scalar function: one value per row. `Self` is the operator state, as in [`Function`](super::Function), e.g. with a
+/// A scalar function: one value per row. `Self` is the executor state, as in [`Function`](super::Function), e.g. with a
 /// model. Every local uses it at the same time. Registered with `scalar "name" => Type` in [`export!`](crate::export).
 pub trait ScalarFunction: Sized + Send + Sync + 'static {
     /// What a local keeps between batches, e.g. a parser or a scratch buffer; `()` for none. A local evaluates one
@@ -27,8 +27,8 @@ pub trait ScalarFunction: Sized + Send + Sync + 'static {
     /// `inputs` can have one descriptor, `InputDescriptor::pipelined().serial()`, to evaluate one batch at a time.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
 
-    /// The operator state, like `Function::prepare_operator`.
-    fn prepare_operator(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
+    /// The executor state, like `Function::prepare_executor`.
+    fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
 
     /// The state of a new local. Can be left out if `LocalState` is `()`.
     fn prepare_local_state(
@@ -58,8 +58,8 @@ pub trait ScalarFunction: Sized + Send + Sync + 'static {
     }
 }
 
-/// The operator of a scalar function with its type erased.
-pub(super) trait AnyScalar: Send + Sync {
+/// The executor of a scalar function with its type erased.
+pub trait AnyScalar: Send + Sync {
     fn prepare_local_state(self: Arc<Self>, setup: LocalStepSetup) -> Operation<Box<dyn Any + Send>>;
     /// Returns an Arrow stream with the results.
     fn evaluate<'a>(

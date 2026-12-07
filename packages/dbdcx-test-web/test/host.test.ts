@@ -90,7 +90,7 @@ describe('the host module', () => {
             () => null,
             (reason: Error) => reason.message,
         );
-        assert(error?.includes('no Table function named'), `the error is ${error}`);
+        assert(error?.includes('no table function named'), `the error is ${error}`);
     });
 
     it('runs a call with strings and secrets and returns rows', async () => {

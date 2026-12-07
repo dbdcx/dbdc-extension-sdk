@@ -57,7 +57,7 @@ impl Function for FetchPages {
         no_columns()
     }
 
-    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let pages = u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?;
         Ok(Self {
             next: AtomicU32::new(0),
@@ -101,7 +101,7 @@ impl Function for Rendezvous {
         no_columns()
     }
 
-    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let parties = u32::try_from(setting(metadata, "parties")?).map_err(|_| Error::new("too many parties"))?;
         Ok(Self {
             arrived: AtomicU32::new(0),
@@ -153,7 +153,7 @@ impl Function for CountLocals {
         no_columns()
     }
 
-    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             serial: setting(metadata, "serial")? == 1,
             locals: 0,
@@ -219,7 +219,7 @@ impl Function for DescribeInputs {
         })
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self)
     }
 }
@@ -235,7 +235,7 @@ impl Function for WaitForYieldRequest {
         no_columns()
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -275,7 +275,7 @@ impl Function for SpinUntilFlag {
         no_columns()
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -312,7 +312,7 @@ impl Function for Chain {
         no_columns()
     }
 
-    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let steps = u32::try_from(setting(metadata, "steps")?).map_err(|_| Error::new("too many steps"))?;
         Ok(Self { steps })
     }
@@ -367,9 +367,9 @@ async fn fetch_page(cx: &HostContext, page: u32) -> Result<String, Error> {
     String::from_utf8(response.body).map_err(|_| Error::new(format!("page {page} is not UTF-8")))
 }
 
-/// Waits on HTTP in every operation around the morsels; the `finish` of step 1 also yields. Page 0 is the operator
+/// Waits on HTTP in every operation around the morsels; the `finish` of step 1 also yields. Page 0 is the executor
 /// state, pages 1 and 2 belong to the steps with these numbers, page 3 to each local. Step 1 finishes with page 4, work
-/// begins with page 5. Each step has one morsel, which emits the pages of the operator, `begin_work`, its step, its
+/// begins with page 5. Each step has one morsel, which emits the pages of the executor, `begin_work`, its step, its
 /// local and the `finish` of the step before it.
 pub struct FetchInLifecycle {
     page: String,
@@ -380,7 +380,7 @@ impl Function for FetchInLifecycle {
         no_columns()
     }
 
-    async fn prepare_operator(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, cx: &HostContext) -> Result<Self, Error> {
         let page = fetch_page(cx, 0).await?;
         Ok(Self { page })
     }
@@ -400,7 +400,7 @@ impl Function for FetchInLifecycle {
 
 struct FetchedStep {
     number: u32,
-    /// The pages of the operator and of `begin_work`
+    /// The pages of the executor and of `begin_work`
     before: String,
     /// The page of this step, once it is prepared
     page: String,
@@ -469,7 +469,7 @@ impl Function for InferSchema {
         })
     }
 
-    async fn prepare_operator(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let page = metadata
             .plan_data()
             .ok_or_else(|| Error::new("the plan data is missing"))?;
@@ -512,7 +512,7 @@ impl Function for ReadSecret {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Utf8, true)]))
     }
 
-    async fn prepare_operator(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
         let (field, url) = (metadata.string_argument(0)?, metadata.string_argument(1)?);
         let binding = metadata.secret("credentials").ok_or("the call has no credentials")?;
         Ok(Self {
@@ -561,7 +561,7 @@ impl Function for LockHold {
         no_columns()
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -607,7 +607,7 @@ impl Function for LockTouch {
         no_columns()
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -662,7 +662,7 @@ impl Function for LiveStates {
         no_columns()
     }
 
-    async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
         Ok(Self {
             _step: Counted::new(&LIVE_STEPS),
         })

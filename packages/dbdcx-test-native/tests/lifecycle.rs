@@ -5,9 +5,8 @@
 mod common;
 
 use dbdcx_test_core::functions::{Input, parse_description};
-use dbdcx_test_native::functions::{
-    AnnouncedStep, Kind, metadata, operator, planned_call, scalar_step, with_plan_data, work_step, work_step_local,
-};
+use dbdcx_test_native::functions::table_function::{AnnouncedStep, executor, planner, work_step, work_step_local};
+use dbdcx_test_native::functions::{metadata, scalar_function, with_plan_data};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
@@ -17,12 +16,7 @@ use common::{GatedPages, run, suspend_runtime};
 fn each_step_names_the_next_one() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
-    let run = run(
-        &pool,
-        &GatedPages::new(0),
-        &metadata("chain", Kind::Table, &[("steps", 3)]),
-        2,
-    );
+    let run = run(&pool, &GatedPages::new(0), &metadata("chain", &[("steps", 3)]), 2);
     let outputs: Vec<String> = run
         .outputs
         .iter()
@@ -40,12 +34,7 @@ fn each_step_names_the_next_one() {
 fn prepare_begin_and_finish_wait_on_http() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
-    let run = run(
-        &pool,
-        &GatedPages::new(0),
-        &metadata("fetch_in_lifecycle", Kind::Table, &[]),
-        1,
-    );
+    let run = run(&pool, &GatedPages::new(0), &metadata("fetch_in_lifecycle", &[]), 1);
     let outputs: Vec<String> = run
         .outputs
         .iter()
@@ -65,7 +54,7 @@ fn prepare_begin_and_finish_wait_on_http() {
 
 #[test]
 fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
-    let infer = metadata("infer_schema", Kind::Table, &[]);
+    let infer = metadata("infer_schema", &[]);
     let runtime = suspend_runtime(RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let run = run(&pool, &GatedPages::new(0), &infer, 1);
@@ -106,7 +95,7 @@ fn a_serial_step_gets_one_local() {
         let run = run(
             &pool,
             &GatedPages::new(0),
-            &metadata("count_locals", Kind::Table, &[("serial", serial)]),
+            &metadata("count_locals", &[("serial", serial)]),
             4,
         );
         let mut outputs: Vec<String> = run
@@ -125,8 +114,8 @@ fn a_serial_step_gets_one_local() {
 fn a_description_says_which_inputs_are_serial() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let call = metadata("describe_inputs", Kind::Table, &[]);
-    let (state, description) = owner.with_metadata(planned_call::DESCRIBE, &call).unwrap();
+    let call = metadata("describe_inputs", &[]);
+    let (state, description) = owner.with_metadata(planner::DESCRIBE, &call).unwrap();
     owner.drop(state).unwrap();
     let input = |breaking, serial| Input { breaking, serial };
     assert_eq!(
@@ -139,13 +128,13 @@ fn a_description_says_which_inputs_are_serial() {
 fn a_step_is_prepared_and_finished_once() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let chain = metadata("chain", Kind::Table, &[("steps", 2)]);
-    let operator = owner.prepare_operator(&chain).unwrap();
-    let first = owner.complete(operator::BEGIN_WORK, operator, &[]).unwrap();
+    let chain = metadata("chain", &[("steps", 2)]);
+    let executor = owner.prepare_executor(&chain).unwrap();
+    let first = owner.complete(executor::BEGIN_WORK, executor, &[]).unwrap();
     let AnnouncedStep { step, label, .. } = first.expect("a work step");
     assert_eq!(label, "step 1");
     assert!(
-        owner.complete(operator::BEGIN_WORK, operator, &[]).is_err(),
+        owner.complete(executor::BEGIN_WORK, executor, &[]).is_err(),
         "the work began already"
     );
     let early = owner.create(work_step::CREATE_LOCAL, step, &[0.into()]).unwrap();
@@ -180,35 +169,34 @@ fn a_step_is_prepared_and_finished_once() {
     // The host owns a step that it got, also if it never runs it
     assert_eq!(second.label, "step 2");
     owner.drop(second.step).unwrap();
-    owner.drop(operator).unwrap();
+    owner.drop(executor).unwrap();
 }
 
 #[test]
-fn an_operator_has_the_steps_of_its_kind() {
+fn a_function_is_only_in_the_interface_of_its_kind() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let table = metadata("chain", Kind::Table, &[("steps", 1)]);
-    let operator = owner.prepare_operator(&table).unwrap();
-    let step = owner
-        .create(operator::CREATE_SCALAR_STEP, operator, &[1.into()])
+    let (table, scalar) = (
+        metadata("chain", &[("steps", 1)]),
+        metadata("double", &[("drop_rows", 0)]),
+    );
+    let error = owner
+        .with_metadata(scalar_function::executor::PREPARE, &table)
+        .unwrap_err();
+    assert!(error.to_string().contains("no scalar function named"), "{error:?}");
+    let error = owner.with_metadata(executor::PREPARE, &scalar).unwrap_err();
+    assert!(error.to_string().contains("no table function named"), "{error:?}");
+    owner.with_metadata(executor::PREPARE, &table).unwrap();
+    owner
+        .with_metadata(scalar_function::executor::PREPARE, &scalar)
         .unwrap();
-    let error = owner.complete(scalar_step::PREPARE, step, &[]).unwrap_err();
-    assert!(error.to_string().contains("no scalar step"), "{error:?}");
-    owner.drop(step).unwrap();
-    owner.drop(operator).unwrap();
-
-    let scalar = metadata("double", Kind::Scalar, &[("drop_rows", 0)]);
-    let operator = owner.prepare_operator(&scalar).unwrap();
-    let error = owner.complete(operator::BEGIN_WORK, operator, &[]).unwrap_err();
-    assert!(error.to_string().contains("only a scalar step"), "{error:?}");
-    owner.drop(operator).unwrap();
 }
 
 #[test]
 fn a_resource_has_one_call_at_a_time() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let pages = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
+    let pages = metadata("fetch_pages", &[("pages", 1)]);
     let site = owner.call_site(&pages).unwrap();
     let (work, finish) = (work_step_local::WORK, work_step_local::FINISH);
     assert!(owner.resume(work, site.local).is_err(), "nothing to resume");
@@ -224,16 +212,21 @@ fn a_resource_has_one_call_at_a_time() {
     );
     owner.drop_call_site(site).unwrap();
     let error = owner.start(work, site.local, &[]).unwrap_err();
-    assert!(error.to_string().contains("there is no work-step-local"), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("there is no dbdcx:functions/table-function@0.1.0#work-step-local"),
+        "{error:?}"
+    );
 }
 
 #[test]
 fn a_child_keeps_what_it_needs_of_its_parents() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let chain = metadata("chain", Kind::Table, &[("steps", 1)]);
+    let chain = metadata("chain", &[("steps", 1)]);
     let site = owner.call_site(&chain).unwrap();
-    owner.drop(site.operator).unwrap();
+    owner.drop(site.executor).unwrap();
     owner.drop(site.step).unwrap();
     let output = owner.start(work_step_local::WORK, site.local, &[]).unwrap();
     assert_eq!(output, Status::Output(b"step 1".to_vec()));

@@ -6,7 +6,6 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::functions as fb;
 use flatbuffers::FlatBufferBuilder;
 
-use super::Kind;
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::runtime::Error;
 
@@ -119,16 +118,16 @@ pub struct MetricDescriptor {
     pub kind: MetricKind,
 }
 
-/// Whether the operator is a pipeline breaker for a table input; the database plans the input's pipeline from it.
+/// Whether the function is a pipeline breaker for a table input; the database plans the input's pipeline from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMode {
-    /// The input's pipeline ends at the operator: its input step emits nothing; output comes later from work steps.
+    /// The input's pipeline ends at the function: its input step emits nothing; output comes later from work steps.
     Breaking,
-    /// The operator runs inside the input's pipeline: output may flow while the input arrives.
+    /// The function runs inside the input's pipeline: output may flow while the input arrives.
     Pipelined,
 }
 
-/// How the operator consumes a table input: `InputDescriptor::breaking().serial()`.
+/// How the function consumes a table input: `InputDescriptor::breaking().serial()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDescriptor {
     pub mode: InputMode,
@@ -168,7 +167,7 @@ pub struct Description {
     /// One per table input, in input order. A scalar function may describe its input 0.
     pub inputs: Vec<InputDescriptor>,
     pub metrics: Vec<MetricDescriptor>,
-    /// Bytes for `prepare_operator` ([`Metadata::plan_data`]). They may be cached with the plan and used in other
+    /// Bytes for `prepare_executor` ([`Metadata::plan_data`]). They may be cached with the plan and used in other
     /// runtimes: no handles, addresses, secret bindings or secret values.
     pub plan_data: Option<Vec<u8>>,
 }
@@ -267,15 +266,7 @@ impl Metadata {
         self.root().name().unwrap_or_default()
     }
 
-    pub fn kind(&self) -> Result<Kind, Error> {
-        match self.root().kind() {
-            fb::FunctionKind::Scalar => Ok(Kind::Scalar),
-            fb::FunctionKind::Table => Ok(Kind::Table),
-            other => Err(Error::new(format!("unknown function kind {}", other.0))),
-        }
-    }
-
-    /// In `prepare_operator`: the plan data that `describe_call` returned for this call, if any.
+    /// In `prepare_executor`: the plan data that `describe_call` returned for this call, if any.
     pub fn plan_data(&self) -> Option<&[u8]> {
         self.root().plan_data().map(|bytes| bytes.bytes())
     }

@@ -295,19 +295,19 @@ impl<H: Hooks> RunningStep for Running<H> {
     }
 }
 
-/// The operator of a table function with its type erased.
-pub(super) trait AnyOperator: Send + Sync {
+/// The executor of a table function with its type erased.
+pub trait AnyExecutor: Send + Sync {
     fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error>;
     /// Consumes the function; returns the first work step, or none.
     fn begin_work(&self) -> Result<Operation<Option<BoxedWorkStep>>, Error>;
 }
 
 /// The function of a call site: None once `begin-work` started, which consumes it.
-pub(super) struct Operator<F>(Mutex<Option<F>>);
+pub(super) struct Executor<F>(Mutex<Option<F>>);
 
-const BEGAN: &str = "the work of the operator began already";
+const BEGAN: &str = "the work of the executor began already";
 
-impl<F: Function> Operator<F> {
+impl<F: Function> Executor<F> {
     pub(super) fn new(function: F) -> Self {
         Self(Mutex::new(Some(function)))
     }
@@ -317,7 +317,7 @@ impl<F: Function> Operator<F> {
     }
 }
 
-impl<F: Function> AnyOperator for Operator<F> {
+impl<F: Function> AnyExecutor for Executor<F> {
     fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error> {
         self.lock().as_ref().ok_or_else(|| Error::new(BEGAN))?.input_step(input)
     }

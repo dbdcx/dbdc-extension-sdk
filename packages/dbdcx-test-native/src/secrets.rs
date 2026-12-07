@@ -11,7 +11,7 @@ use crate::Heap;
 pub(crate) fn define(linker: &mut Linker<()>, heap: &Heap, table: &Arc<Mutex<SecretTable>>) -> Result<()> {
     let (heap, table) = (heap.clone(), table.clone());
     linker.func_wrap(
-        "dbdcx:runtime/secrets@0.1.0",
+        dbdcx_test_core::interfaces::runtime::secrets::INTERFACE,
         "read",
         move |binding: u32,
               f: u32,

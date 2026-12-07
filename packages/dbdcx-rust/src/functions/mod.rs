@@ -1,9 +1,9 @@
-//! The functions capability: scalar and table functions as operators made of steps, worked on in parallel morsels
+//! The functions capability: scalar and table functions made of steps, worked on in parallel morsels
 //! (functions contract).
 //!
 //! Authors implement [`ScalarFunction`] or, for table functions, [`Function`] and its steps, [`InputStep`] and
 //! [`WorkStep`], and register the function with [`export!`](crate::export). A function that only generates rows is its
-//! own step. State lives at three levels: the operator (the function), a step (shared by its locals) and a local
+//! own step. State lives at three levels: the executor (the function), a step (shared by its locals) and a local
 //! ([`WorkStep::LocalState`]), which runs one morsel at a time. The host drops a level, and the SDK its state.
 //!
 //! An operation that waits may go on in another instance, on another thread. So what it keeps across an await must be
@@ -19,7 +19,7 @@
 //!     cx.yield_now().await;
 //!     Description::scalar(DataType::clone(&kept))
 //! }
-//! #     async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+//! #     async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
 //! #         Ok(Self)
 //! #     }
 //! # }
@@ -37,7 +37,7 @@
 //!     cx.yield_now().await;
 //!     Description::scalar(DataType::clone(&kept))
 //! }
-//! #     async fn prepare_operator(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
+//! #     async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
 //! #         Ok(Self)
 //! #     }
 //! # }
@@ -60,33 +60,27 @@ pub use model::{
 pub use scalar::ScalarFunction;
 pub use step::{BoxedInputStep, BoxedWorkStep, InputStep, WorkStep};
 
+use interfaces::{Entry, Registered};
 use scalar::{AnyScalar, Scalar};
-use step::{AnyOperator, Operator};
+use step::{AnyExecutor, Executor};
 
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::runtime::http::{self, Request, Response, ResponseStream};
-use crate::runtime::task::Operation;
 use crate::runtime::{Error, secrets, task};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Scalar,
-    Table,
-}
-
-/// A table function with any number of inputs and steps. `Self` is the operator state of a call site: it creates the
+/// A table function with any number of inputs and steps. `Self` is the executor state of a call site: it creates the
 /// steps of the inputs and then becomes the first work step, or makes one. Scalar functions are a [`ScalarFunction`].
 ///
 /// A function without inputs usually is its own first step. It implements [`WorkStep`] too, and `begin_work` returns
 /// `Ok(Some(self.boxed()))`.
 pub trait Function: Sized + Send + Sync + 'static {
     /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
-    /// `prepare_operator`. May infer the schema over HTTP, e.g. from the header of a remote file.
+    /// `prepare_executor`. May infer the schema over HTTP, e.g. from the header of a remote file.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
 
-    /// The operator state. Load here what every step needs, e.g. a model over HTTP. `Metadata::plan_data` holds what
+    /// The executor state. Load here what every step needs, e.g. a model over HTTP. `Metadata::plan_data` holds what
     /// `describe_call` left for the execution.
-    fn prepare_operator(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
+    fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
 
     /// The step that consumes a table input, numbered from 0. Pipelined inputs start when every breaking input and its
     /// tail are done. The step shares with the function what it needs or leaves behind, e.g. an `Arc<OnceLock<_>>`.
@@ -94,7 +88,7 @@ pub trait Function: Sized + Send + Sync + 'static {
         Err(Error::new(format!("this function has no input {input}")))
     }
 
-    /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_operator`.
+    /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_executor`.
     /// Returns the first work step, or none; the `finish` of each step returns the next one. No input step uses the
     /// function anymore, so it can move into the step.
     fn begin_work(self, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep>, Error>> + Send {
@@ -229,54 +223,43 @@ impl DerefMut for Context {
     }
 }
 
-/// An operator that is prepared.
-#[derive(Clone)]
-enum Prepared {
-    Scalar(Arc<dyn AnyScalar>),
-    Table(Arc<dyn AnyOperator>),
-}
-
 /// A function registered with [`export!`](crate::export).
 pub struct Registration {
     name: &'static str,
-    kind: Kind,
-    describe_call: fn(Metadata) -> Operation<Description>,
-    prepare_operator: fn(Metadata) -> Operation<Prepared>,
+    function: Registered,
 }
 
 impl Registration {
     /// A table function.
     pub const fn table<F: Function>(name: &'static str) -> Self {
-        Self {
-            name,
-            kind: Kind::Table,
+        let function = Registered::Table(Entry {
             describe_call: |metadata| {
                 Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
             },
-            prepare_operator: |metadata| {
+            prepare_executor: |metadata| {
                 Box::pin(async move {
-                    let function = F::prepare_operator(&metadata, &HostContext::default()).await?;
-                    Ok(Prepared::Table(Arc::new(Operator::new(function))))
+                    let function = F::prepare_executor(&metadata, &HostContext::default()).await?;
+                    Ok(Arc::new(Executor::new(function)) as Arc<dyn AnyExecutor>)
                 })
             },
-        }
+        });
+        Self { name, function }
     }
 
     /// A scalar function.
     pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
-        Self {
-            name,
-            kind: Kind::Scalar,
+        let function = Registered::Scalar(Entry {
             describe_call: |metadata| {
                 Box::pin(async move { S::describe_call(&metadata, &HostContext::default()).await })
             },
-            prepare_operator: |metadata| {
+            prepare_executor: |metadata| {
                 Box::pin(async move {
-                    let function = S::prepare_operator(&metadata, &HostContext::default()).await?;
-                    Ok(Prepared::Scalar(Arc::new(Scalar(function))))
+                    let function = S::prepare_executor(&metadata, &HostContext::default()).await?;
+                    Ok(Arc::new(Scalar(function)) as Arc<dyn AnyScalar>)
                 })
             },
-        }
+        });
+        Self { name, function }
     }
 }
 

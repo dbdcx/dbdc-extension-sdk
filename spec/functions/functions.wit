@@ -1,6 +1,6 @@
-/// Scalar and table functions.
+/// Scalar and table functions: an interface for each kind.
 ///
-/// The host gets every resource from its parent: an operator makes its steps, a step its locals. A resource has at most
+/// The host gets every resource from its parent: an executor makes its steps, a step its locals. A resource has at most
 /// one call in flight. A call that waits is continued with the function's `-resume`, on any instance.
 ///
 /// Dropping a resource tears it down. Every resource has a destructor, although WIT does not show it: the module
@@ -9,9 +9,15 @@
 package dbdcx:functions@0.1.0;
 
 interface types {
-    use dbdcx:runtime/types@0.1.0.{wait};
+    use dbdcx:runtime/types@0.1.0.{buffer, wait};
 
     variant completion { done, waiting(wait), failed(string) }
+    variant described {
+        /// A `Description` FlatBuffer, valid until the planner is dropped.
+        done(buffer),
+        waiting(wait),
+        failed(string),
+    }
 
     record metric { id: u32, value: u64 }
     record report {
@@ -23,58 +29,40 @@ interface types {
     enum progress-unit { none, rows, bytes, items }
 }
 
-/// While the query is planned.
-interface planning {
+/// Scalar functions: one value per row.
+interface scalar-function {
     use dbdcx:runtime/types@0.1.0.{buffer, wait};
+    use types.{completion, described, report};
 
-    variant described {
-        /// A `Description` FlatBuffer, valid until the call is dropped.
-        done(buffer),
-        waiting(wait),
-        failed(string),
-    }
-
-    /// One call of a function.
-    resource call {
-        /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the call is dropped.
+    /// Plans one call of a function. Only the plan data of its description get to the executor.
+    resource planner {
+        /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the planner is dropped.
         constructor(metadata: buffer);
         describe: func() -> described;
         describe-resume: func() -> described;
     }
-}
 
-/// While the query runs.
-interface execution {
-    use dbdcx:runtime/types@0.1.0.{buffer, wait};
-    use types.{completion, report, progress-unit};
-
-    /// One call site, shared by its steps.
-    resource operator {
-        /// A `Metadata` FlatBuffer, which the host keeps until `prepare` is done or the operator is dropped.
+    /// Executes one call site, while the query runs. Its steps share it.
+    resource executor {
+        /// A `Metadata` FlatBuffer, which the host keeps until `prepare` is done or the executor is dropped.
         constructor(metadata: buffer);
         prepare: func() -> completion;
         prepare-resume: func() -> completion;
 
-        /// Scalar functions: their only step.
-        create-scalar-step: func(locals: u32) -> scalar-step;
-        /// Table functions: the step of a table input.
-        create-input-step: func(input: u32, locals: u32, estimated-rows: option<u64>) -> input-step;
-        /// Table functions, after every input is consumed: the first work step, or none.
-        begin-work: func() -> next-step;
-        begin-work-resume: func() -> next-step;
+        create-step: func(locals: u32) -> step;
     }
 
-    /// Evaluates a scalar function.
-    resource scalar-step {
+    /// The only step: evaluates the function.
+    resource step {
         prepare: func() -> completion;
         prepare-resume: func() -> completion;
-        create-local: func(index: u32) -> scalar-step-local;
+        create-local: func(index: u32) -> step-local;
         finish: func() -> completion;
         finish-resume: func() -> completion;
     }
 
     /// One of the locals that work on it in parallel. Its state lives from `prepare` until the local is dropped.
-    resource scalar-step-local {
+    resource step-local {
         prepare: func() -> completion;
         prepare-resume: func() -> completion;
         /// The buffer that the host writes the next batch into.
@@ -83,6 +71,44 @@ interface execution {
         evaluate-resume: func() -> evaluated;
         finish: func() -> reported;
         finish-resume: func() -> reported;
+    }
+
+    record column {
+        /// One column with as many rows as the batch, unchanged until the next `evaluate`.
+        values: buffer,
+        report: report,
+    }
+
+    variant evaluated { done(column), waiting(wait), failed(string) }
+
+    variant reported { done(report), waiting(wait), failed(string) }
+}
+
+/// Table functions: any number of table inputs, and work steps.
+interface table-function {
+    use dbdcx:runtime/types@0.1.0.{buffer, wait};
+    use types.{completion, described, report, progress-unit};
+
+    /// Plans one call of a function. Only the plan data of its description get to the executor.
+    resource planner {
+        /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the planner is dropped.
+        constructor(metadata: buffer);
+        describe: func() -> described;
+        describe-resume: func() -> described;
+    }
+
+    /// Executes one call site, while the query runs. Its steps share it.
+    resource executor {
+        /// A `Metadata` FlatBuffer, which the host keeps until `prepare` is done or the executor is dropped.
+        constructor(metadata: buffer);
+        prepare: func() -> completion;
+        prepare-resume: func() -> completion;
+
+        /// The step of a table input.
+        create-input-step: func(input: u32, locals: u32, estimated-rows: option<u64>) -> input-step;
+        /// After every input is consumed: the first work step, or none.
+        begin-work: func() -> next-step;
+        begin-work-resume: func() -> next-step;
     }
 
     /// Consumes a table input.
@@ -135,15 +161,9 @@ interface execution {
         progress: progress-unit,
         estimated-total: option<u64>,
     }
+
     variant next-step { done(option<announced-step>), waiting(wait), failed(string) }
 
-    record column {
-        /// One column with as many rows as the batch, unchanged until the next `evaluate`.
-        values: buffer,
-        report: report,
-    }
-    variant evaluated { done(column), waiting(wait), failed(string) }
-    variant reported { done(report), waiting(wait), failed(string) }
     variant emitted {
         done(report),
         /// An Arrow stream, unchanged until the host resumes the call.
@@ -151,6 +171,7 @@ interface execution {
         waiting(wait),
         failed(string),
     }
+
     variant worked {
         /// One morsel is done; call `work` again.
         more(report),
@@ -166,6 +187,6 @@ world extension {
     import dbdcx:runtime/http@0.1.0;
     import dbdcx:runtime/secrets@0.1.0;
     export dbdcx:runtime/heap@0.1.0;
-    export planning;
-    export execution;
+    export scalar-function;
+    export table-function;
 }

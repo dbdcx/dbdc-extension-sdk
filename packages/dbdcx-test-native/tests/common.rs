@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use dbdcx_test_core::coroutine::{Options, Run};
-use dbdcx_test_core::functions::batch;
+use dbdcx_test_core::functions::{Kind, batch};
 use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Heap, Runtime, RuntimeOptions};
@@ -88,11 +88,33 @@ pub fn try_run(
     locals: usize,
     inputs: &[Vec<Vec<i64>>],
 ) -> dbdcx_test_core::Result<Run> {
+    run_kind(Kind::Table, pool, transport, metadata, locals, inputs)
+}
+
+/// Like `try_run` for a scalar function, whose only input has the batches of its argument.
+pub fn try_run_scalar(
+    pool: &Pool,
+    transport: &dyn Transport,
+    metadata: &[u8],
+    locals: usize,
+    inputs: &[Vec<Vec<i64>>],
+) -> dbdcx_test_core::Result<Run> {
+    run_kind(Kind::Scalar, pool, transport, metadata, locals, inputs)
+}
+
+fn run_kind(
+    kind: Kind,
+    pool: &Pool,
+    transport: &dyn Transport,
+    metadata: &[u8],
+    locals: usize,
+    inputs: &[Vec<Vec<i64>>],
+) -> dbdcx_test_core::Result<Run> {
     let inputs = inputs
         .iter()
         .map(|batches| batches.iter().map(|values| batch(values)).collect())
         .collect::<dbdcx_test_core::Result<_>>()?;
-    pool.run(transport, metadata, &Options { locals, inputs })
+    pool.run(transport, metadata, &Options { kind, locals, inputs })
 }
 
 /// A thread that sets yield flags until it is dropped: whenever a call starts (and resets its flag), the flag is

@@ -11,9 +11,19 @@ use crate::{Error, Heap, Result};
 
 /// A type of resource.
 pub trait ResourceType: 'static {
-    /// Its interface, e.g. `dbdcx:functions/execution@0.1.0`
+    /// Its interface, e.g. `dbdcx:functions/table-function@0.1.0`
     const INTERFACE: &'static str;
     const NAME: &'static str;
+
+    /// The type in the table: interfaces can have resources of the same name.
+    fn id() -> String {
+        resource_id(Self::INTERFACE, Self::NAME)
+    }
+}
+
+/// The type of a resource in the table.
+pub fn resource_id(interface: &str, name: &str) -> String {
+    format!("{interface}#{name}")
 }
 
 /// A handle of a resource. It is only a number, so using it after the resource was dropped is an error of the table.
@@ -69,11 +79,11 @@ impl<R> Lift for Resource<R> {
 }
 
 struct Entry {
-    name: String,
+    id: String,
     address: u32,
 }
 
-/// The resources of a runtime by handle; 0 is never a handle.
+/// The resources of a runtime by handle, with their types ([`resource_id`]); 0 is never a handle.
 #[derive(Default)]
 pub struct ResourceTable {
     entries: Vec<Option<Entry>>,
@@ -81,9 +91,9 @@ pub struct ResourceTable {
 
 impl ResourceTable {
     /// `[resource-new]<name>(address) -> handle`
-    pub fn insert(&mut self, name: &str, address: u32) -> u32 {
+    pub fn insert(&mut self, id: &str, address: u32) -> u32 {
         let entry = Some(Entry {
-            name: name.to_owned(),
+            id: id.to_owned(),
             address,
         });
         match self.entries.iter().position(Option::is_none) {
@@ -103,20 +113,17 @@ impl ResourceTable {
     }
 
     /// `[resource-rep]<name>(handle) -> address`, and what the host passes to the functions of the resource.
-    pub fn address(&self, name: &str, handle: u32) -> Result<u32> {
+    pub fn address(&self, id: &str, handle: u32) -> Result<u32> {
         match Self::index(handle).and_then(|index| self.entries.get(index)?.as_ref()) {
-            Some(entry) if entry.name == name => Ok(entry.address),
-            Some(entry) => Err(Error::new(format!(
-                "handle {handle} is of type {}, not {name}",
-                entry.name
-            ))),
-            None => Err(Error::new(format!("there is no {name} {handle}"))),
+            Some(entry) if entry.id == id => Ok(entry.address),
+            Some(entry) => Err(Error::new(format!("handle {handle} is of type {}, not {id}", entry.id))),
+            None => Err(Error::new(format!("there is no {id} {handle}"))),
         }
     }
 
     /// Removes a resource; returns the address for its destructor.
-    pub fn remove(&mut self, name: &str, handle: u32) -> Result<u32> {
-        let address = self.address(name, handle)?;
+    pub fn remove(&mut self, id: &str, handle: u32) -> Result<u32> {
+        let address = self.address(id, handle)?;
         if let Some(entry) = Self::index(handle).and_then(|index| self.entries.get_mut(index)) {
             *entry = None;
         }
@@ -136,18 +143,18 @@ mod tests {
     #[test]
     fn handles_have_a_type_and_an_end() {
         let mut table = ResourceTable::default();
-        let (operator, step) = (table.insert("operator", 64), table.insert("work-step", 128));
+        let (executor, step) = (table.insert("executor", 64), table.insert("work-step", 128));
         assert_eq!(table.address("work-step", step), Ok(128));
         assert!(
             table
-                .address("work-step", operator)
+                .address("work-step", executor)
                 .unwrap_err()
                 .0
-                .contains("of type operator")
+                .contains("of type executor")
         );
-        assert!(table.address("operator", 0).is_err() && table.address("operator", 9).is_err());
-        assert_eq!(table.remove("operator", operator), Ok(64));
-        assert!(table.address("operator", operator).is_err() && table.remove("operator", operator).is_err());
+        assert!(table.address("executor", 0).is_err() && table.address("executor", 9).is_err());
+        assert_eq!(table.remove("executor", executor), Ok(64));
+        assert!(table.address("executor", executor).is_err() && table.remove("executor", executor).is_err());
         assert_eq!(table.live(), 1);
     }
 }

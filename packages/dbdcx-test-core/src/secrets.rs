@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::canonical::{Lower, align_to, lift_string};
+use crate::canonical::{Lower, lift_string};
+use crate::interfaces::runtime::secrets::Value;
 use crate::{Heap, Result};
 
 struct Secret {
@@ -42,24 +43,15 @@ impl SecretTable {
             (_, address, length) => lift_string(heap, address, length)?,
         };
         let secret = self.0.get(&binding).filter(|secret| url.starts_with(&secret.scope));
-        let (case, length) = match secret.map(|secret| secret.fields.get(&field)) {
-            None => (Case::NoSecret, 0),
-            Some(None) => (Case::UnknownField, 0),
-            Some(Some(value)) if value.len() > into.1 as usize => (Case::TooSmall, value.len() as u32),
+        let value = match secret.map(|secret| secret.fields.get(&field)) {
+            None => Value::NoSecret,
+            Some(None) => Value::UnknownField,
+            Some(Some(value)) if value.len() > into.1 as usize => Value::TooSmall(value.len() as u32),
             Some(Some(value)) => {
                 heap.write(into.0, value.as_bytes())?;
-                (Case::Read, value.len() as u32)
+                Value::Read(value.len() as u32)
             }
         };
-        length.lower(heap, result + align_to(1, 4))?;
-        (case as u8).lower(heap, result)
+        value.lower(heap, result)
     }
-}
-
-/// The cases of `value` that the test hosts return; the first two have a length.
-enum Case {
-    Read = 0,
-    TooSmall = 1,
-    NoSecret = 2,
-    UnknownField = 4,
 }

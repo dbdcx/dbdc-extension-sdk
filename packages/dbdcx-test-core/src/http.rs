@@ -5,7 +5,8 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::canonical::{Layout, Lower, align_to, lift_list, lift_string};
+use crate::canonical::{Lower, lift_list, lift_string};
+use crate::interfaces::runtime::http::{BodyState, Response, ResponseState, StartError};
 use crate::{Heap, Result};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,69 +44,6 @@ impl RawRequest {
             },
             secret: (has_secret != 0).then_some(secret),
         })
-    }
-}
-
-/// `start-error`
-#[derive(Clone, Copy)]
-enum StartError {
-    Failed,
-}
-
-impl Layout for StartError {
-    const SIZE: u32 = 1;
-    const ALIGN: u32 = 1;
-}
-
-impl Lower for StartError {
-    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
-        (*self as u8).lower(heap, address)
-    }
-}
-
-/// `response-state`: pending, ready with the status and the length of the headers, or failed.
-enum ResponseState {
-    Pending,
-    Ready(u16, u32),
-    Failed,
-}
-
-impl ResponseState {
-    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
-        let case = match self {
-            Self::Pending => 0u8,
-            Self::Ready(status, headers_length) => {
-                let response = address + align_to(1, 4);
-                status.lower(heap, response)?;
-                headers_length.lower(heap, response + align_to(u16::SIZE, 4))?;
-                1
-            }
-            Self::Failed => 2,
-        };
-        case.lower(heap, address)
-    }
-}
-
-/// `body-state`
-enum BodyState {
-    Pending,
-    Read(u32),
-    End,
-    Failed,
-}
-
-impl BodyState {
-    fn lower(&self, heap: &dyn Heap, address: u32) -> Result<()> {
-        let case = match self {
-            Self::Pending => 0u8,
-            Self::Read(length) => {
-                length.lower(heap, address + align_to(1, 4))?;
-                1
-            }
-            Self::End => 2,
-            Self::Failed => 3,
-        };
-        case.lower(heap, address)
     }
 }
 
@@ -215,7 +153,10 @@ impl HttpTable {
                     ResponseState::Failed
                 } else {
                     heap.write(headers.0, &packed)?;
-                    ResponseState::Ready(response.status, packed.len() as u32)
+                    ResponseState::Ready(Response {
+                        status: response.status,
+                        headers_length: packed.len() as u32,
+                    })
                 }
             }
         };

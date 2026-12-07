@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dbdcx_test_core::Resource;
-use dbdcx_test_native::functions::{Kind, WorkStepLocal, metadata, work_step_local};
+use dbdcx_test_native::functions::metadata;
+use dbdcx_test_native::functions::table_function::{WorkStepLocal, work_step_local};
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status};
 use wasmtime::UpdateDeadline;
 
@@ -51,7 +52,7 @@ impl Drop for Ticker {
 
 /// Creates a call site and one local of its first step.
 fn local(instance: &mut Instance, name: &str) -> Resource<WorkStepLocal> {
-    instance.call_site(&metadata(name, Kind::Table, &[])).unwrap().local
+    instance.call_site(&metadata(name, &[])).unwrap().local
 }
 
 #[test]

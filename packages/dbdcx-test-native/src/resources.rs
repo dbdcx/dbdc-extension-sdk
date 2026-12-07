@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use dbdcx_test_core::ResourceTable;
+use dbdcx_test_core::{ResourceTable, resource_id};
 use wasmtime::error::Context;
 use wasmtime::{Caller, Extern, Linker, Module, Result, bail};
 
@@ -16,20 +16,20 @@ pub(crate) fn define(linker: &mut Linker<()>, module: &Module, table: &Arc<Mutex
         let table = table.clone();
         let import_name = import.name();
         if let Some(name) = import_name.strip_prefix("[resource-new]") {
-            let name = name.to_owned();
+            let id = resource_id(interface, name);
             linker.func_wrap(import.module(), import_name, move |address: u32| -> u32 {
-                table.lock().unwrap().insert(&name, address)
+                table.lock().unwrap().insert(&id, address)
             })?;
         } else if let Some(name) = import_name.strip_prefix("[resource-rep]") {
-            let name = name.to_owned();
+            let id = resource_id(interface, name);
             linker.func_wrap(import.module(), import_name, move |handle: u32| -> Result<u32> {
-                Ok(table.lock().unwrap().address(&name, handle)?)
+                Ok(table.lock().unwrap().address(&id, handle)?)
             })?;
         } else if let Some(name) = import_name.strip_prefix("[resource-drop]") {
             // The extension drops a resource that it did not return
-            let (name, destructor) = (name.to_owned(), format!("{interface}#[dtor]{name}"));
+            let (id, destructor) = (resource_id(interface, name), format!("{interface}#[dtor]{name}"));
             let drop = move |mut caller: Caller<'_, ()>, handle: u32| -> Result<()> {
-                let address = table.lock().unwrap().remove(&name, handle)?;
+                let address = table.lock().unwrap().remove(&id, handle)?;
                 let destructor = caller
                     .get_export(&destructor)
                     .and_then(Extern::into_func)

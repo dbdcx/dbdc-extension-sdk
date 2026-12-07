@@ -18,7 +18,7 @@ same module that all import the same shared memory, and calls each from its own 
                └────────────┬───────┴────────────────────┘
                             ▼
               one shared linear memory: the extension's heap
-       (operators, steps and locals, calls that wait, allocator)
+       (executors, steps and locals, calls that wait, allocator)
 ```
 
 Everything the extension keeps across calls lives in that memory, so any instance can work on any morsel. What must
@@ -97,7 +97,7 @@ Three numbers that are independent of each other:
 | | What it is | Bounded by |
 | --- | --- | --- |
 | Host threads | The threads that call into instances | The host's thread pool |
-| Instances | Executors with their own stack and TLS; each runs one call at a time | Calls that run at the same time |
+| Instances | Instances of the module with their own stack and TLS; each runs one call at a time | Calls that run at the same time |
 | Morsels in flight | Locals with a morsel that is running or waiting | The locals the host creates, one for a serial step; memory |
 
 A call is short and synchronous. A function that waits on HTTP, yields or offers output returns from it: the instance's
@@ -105,7 +105,7 @@ stack is empty again, and what the morsel keeps is in the heap, as a stackless c
 frame) or a state machine. So a waiting morsel holds no instance, no stack and no thread, and can resume on any
 instance. Many morsels can wait on HTTP while a few instances run.
 
-The functions around the morsels work the same way: describing a call, preparing an operator, step or local, beginning
+The functions around the morsels work the same way: describing a call, preparing an executor, step or local, beginning
 work and finishing a step may wait on HTTP or yield, but not offer output. A resource has one call at a time, and
 dropping the resource cancels it.
 

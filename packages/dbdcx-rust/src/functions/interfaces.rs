@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::model::{LocalStepSetup, Metadata, StepSetup};
 use super::scalar::AnyScalar;
-use super::step::{AnyOperator, BoxedInputStep, BoxedWorkStep, LocalOperation, RunningStep, StepObject};
-use super::{Context, Extension, Prepared, Registration, Reporter};
+use super::step::{AnyExecutor, BoxedInputStep, BoxedWorkStep, LocalOperation, RunningStep, StepObject};
+use super::{Context, Description, Extension, Registration, Reporter};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::types::Buffer;
-use crate::bindings::exports::dbdcx::functions::{execution, planning};
+use crate::bindings::exports::dbdcx::functions::{scalar_function, table_function};
 use crate::runtime::Error;
 use crate::runtime::memory::{self, Document};
 use crate::runtime::task::{self, InFlight, Operation, Progress, Task};
@@ -25,17 +25,66 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The metadata of a call and the function that it names. The metadata are copied: nothing keeps the buffer.
-fn metadata<E: Extension>(buffer: Buffer) -> Result<(&'static Registration, Metadata), Error> {
+/// What the interface of a kind calls. `P` is a prepared executor of the kind with its type erased.
+pub struct Entry<P: ?Sized + 'static> {
+    pub(super) describe_call: fn(Metadata) -> Operation<Description>,
+    pub(super) prepare_executor: fn(Metadata) -> Operation<Arc<P>>,
+}
+
+pub enum Registered {
+    Scalar(Entry<dyn AnyScalar>),
+    Table(Entry<dyn AnyExecutor>),
+}
+
+/// A kind of function. Each has an interface of its own.
+pub trait FunctionKind: 'static {
+    /// A prepared executor with its type erased
+    type Prepared: ?Sized + Send + Sync + 'static;
+    const NAME: &'static str;
+
+    fn entry(registration: &'static Registration) -> Option<&'static Entry<Self::Prepared>>;
+}
+
+pub struct ScalarKind;
+
+impl FunctionKind for ScalarKind {
+    type Prepared = dyn AnyScalar;
+    const NAME: &'static str = "scalar";
+
+    fn entry(registration: &'static Registration) -> Option<&'static Entry<dyn AnyScalar>> {
+        match &registration.function {
+            Registered::Scalar(entry) => Some(entry),
+            Registered::Table(_) => None,
+        }
+    }
+}
+
+pub struct TableKind;
+
+impl FunctionKind for TableKind {
+    type Prepared = dyn AnyExecutor;
+    const NAME: &'static str = "table";
+
+    fn entry(registration: &'static Registration) -> Option<&'static Entry<dyn AnyExecutor>> {
+        match &registration.function {
+            Registered::Table(entry) => Some(entry),
+            Registered::Scalar(_) => None,
+        }
+    }
+}
+
+/// The metadata of a call and the function of this kind that it names. The metadata are copied: nothing keeps the
+/// buffer.
+fn metadata<E: Extension, K: FunctionKind>(buffer: Buffer) -> Result<(&'static Entry<K::Prepared>, Metadata), Error> {
     let bytes = memory::read(buffer.offset, buffer.length as usize)
         .ok_or_else(|| Error::new("the metadata are not in an allocation of the heap"))?;
     let metadata = Metadata::parse(bytes)?;
-    let (name, kind) = (metadata.name(), metadata.kind()?);
-    let registration = E::functions()
-        .iter()
-        .find(|r| r.name == name && r.kind == kind)
-        .ok_or_else(|| Error::new(format!("no {kind:?} function named {name:?}")))?;
-    Ok((registration, metadata))
+    let name = metadata.name();
+    let mut functions = E::functions().iter().filter(|registration| registration.name == name);
+    let entry = functions
+        .find_map(K::entry)
+        .ok_or_else(|| Error::new(format!("no {} function named {name:?}", K::NAME)))?;
+    Ok((entry, metadata))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -52,7 +101,7 @@ impl From<Progress<()>> for wit::Completion {
     }
 }
 
-impl From<Progress<Option<BoxedWorkStep>>> for execution::NextStep {
+impl From<Progress<Option<BoxedWorkStep>>> for table_function::NextStep {
     fn from(progress: Progress<Option<BoxedWorkStep>>) -> Self {
         match progress {
             Progress::Done(step) => Self::Done(step.map(announce)),
@@ -63,8 +112,8 @@ impl From<Progress<Option<BoxedWorkStep>>> for execution::NextStep {
     }
 }
 
-impl From<Progress<execution::Column>> for execution::Evaluated {
-    fn from(progress: Progress<execution::Column>) -> Self {
+impl From<Progress<scalar_function::Column>> for scalar_function::Evaluated {
+    fn from(progress: Progress<scalar_function::Column>) -> Self {
         match progress {
             Progress::Done(column) => Self::Done(column),
             Progress::Waiting(wait) => Self::Waiting(wait),
@@ -74,7 +123,7 @@ impl From<Progress<execution::Column>> for execution::Evaluated {
     }
 }
 
-impl From<Progress<wit::Report>> for execution::Reported {
+impl From<Progress<wit::Report>> for scalar_function::Reported {
     fn from(progress: Progress<wit::Report>) -> Self {
         match progress {
             Progress::Done(report) => Self::Done(report),
@@ -85,7 +134,7 @@ impl From<Progress<wit::Report>> for execution::Reported {
     }
 }
 
-impl From<Progress<Done>> for execution::Emitted {
+impl From<Progress<Done>> for table_function::Emitted {
     fn from(progress: Progress<Done>) -> Self {
         match progress {
             Progress::Done(done) => Self::Done(done.report),
@@ -96,7 +145,7 @@ impl From<Progress<Done>> for execution::Emitted {
     }
 }
 
-impl From<Progress<Done>> for execution::Worked {
+impl From<Progress<Done>> for table_function::Worked {
     fn from(progress: Progress<Done>) -> Self {
         match progress {
             Progress::Done(done) if done.exhausted => Self::Done(done.report),
@@ -109,10 +158,10 @@ impl From<Progress<Done>> for execution::Worked {
 }
 
 /// A work step for the host, which owns it from now on.
-fn announce(step: BoxedWorkStep) -> execution::AnnouncedStep {
+fn announce(step: BoxedWorkStep) -> table_function::AnnouncedStep {
     let BoxedWorkStep { options, step } = step;
-    execution::AnnouncedStep {
-        step: execution::WorkStep::new(WorkStep(StepState::new(Source::Work(step)))),
+    table_function::AnnouncedStep {
+        step: table_function::WorkStep::new(WorkStep(StepState::new(Source::Work(step)))),
         label: options.label,
         emits: options.emits,
         serial: options.serial,
@@ -122,124 +171,88 @@ fn announce(step: BoxedWorkStep) -> execution::AnnouncedStep {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// planning
+// Both kinds: planners and executors
 
-impl<E: Extension> planning::Guest for E {
-    type Call = Call<E>;
-}
-
-pub struct Call<E> {
+pub struct Planner<E, K> {
     metadata: Buffer,
     in_flight: InFlight,
     describe: Task<Document>,
     description: Mutex<Option<Document>>,
-    extension: PhantomData<fn() -> E>,
+    types: PhantomData<fn() -> (E, K)>,
 }
 
-impl<E> Call<E> {
-    /// Keeps the description until the call is dropped.
-    fn described(&self, progress: Progress<Document>) -> planning::Described {
-        match progress {
-            Progress::Done(document) => {
-                let buffer = document.buffer();
-                *lock(&self.description) = Some(document);
-                planning::Described::Done(buffer)
-            }
-            Progress::Waiting(wait) => planning::Described::Waiting(wait),
-            Progress::Failed(message) => planning::Described::Failed(message),
-            Progress::Output(_) => planning::Described::Failed(NO_OUTPUT.into()),
-        }
-    }
-}
-
-impl<E: Extension> planning::GuestCall for Call<E> {
-    fn new(metadata: Buffer) -> Self {
+impl<E: Extension, K: FunctionKind> Planner<E, K> {
+    fn create(metadata: Buffer) -> Self {
         Self {
             metadata,
             in_flight: InFlight::default(),
             describe: Task::default(),
             description: Mutex::new(None),
-            extension: PhantomData,
+            types: PhantomData,
         }
     }
 
-    fn describe(&self) -> planning::Described {
+    fn start(&self) -> wit::Described {
         self.described(self.describe.start(&self.in_flight, || {
-            let (registration, metadata) = metadata::<E>(self.metadata)?;
+            let (function, metadata) = metadata::<E, K>(self.metadata)?;
             Ok(Box::pin(async move {
-                let description = (registration.describe_call)(metadata).await?;
+                let description = (function.describe_call)(metadata).await?;
                 Document::new(&description.encode()).ok_or_else(|| Error::new("no memory for the description"))
             }))
         }))
     }
 
-    fn describe_resume(&self) -> planning::Described {
+    fn resume(&self) -> wit::Described {
         self.described(self.describe.resume(&self.in_flight))
+    }
+
+    /// Keeps the description until the planner is dropped.
+    fn described(&self, progress: Progress<Document>) -> wit::Described {
+        match progress {
+            Progress::Done(document) => {
+                let buffer = document.buffer();
+                *lock(&self.description) = Some(document);
+                wit::Described::Done(buffer)
+            }
+            Progress::Waiting(wait) => wit::Described::Waiting(wait),
+            Progress::Failed(message) => wit::Described::Failed(message),
+            Progress::Output(_) => wit::Described::Failed(NO_OUTPUT.into()),
+        }
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// execution: the operator
-
-impl<E: Extension> execution::Guest for E {
-    type Operator = Operator<E>;
-    type ScalarStep = ScalarStep;
-    type ScalarStepLocal = ScalarStepLocal;
-    type InputStep = InputStep;
-    type InputStepLocal = InputStepLocal;
-    type WorkStep = WorkStep;
-    type WorkStepLocal = WorkStepLocal;
-}
-
-pub struct Operator<E> {
+pub struct Executor<E, K: FunctionKind> {
     metadata: Buffer,
     in_flight: InFlight,
     prepare: Task<()>,
+    /// Only for table functions
     begin_work: Task<Option<BoxedWorkStep>>,
     /// Set by `prepare`
-    prepared: Arc<Mutex<Option<Prepared>>>,
-    extension: PhantomData<fn() -> E>,
+    prepared: Arc<Mutex<Option<Arc<K::Prepared>>>>,
+    types: PhantomData<fn() -> (E, K)>,
 }
 
-impl<E: Extension> Operator<E> {
-    fn table(&self) -> Result<Arc<dyn AnyOperator>, Error> {
-        match lock(&self.prepared).as_ref() {
-            Some(Prepared::Table(operator)) => Ok(operator.clone()),
-            Some(Prepared::Scalar(_)) => Err(Error::new("a scalar function has only a scalar step")),
-            None => Err(Error::new("the operator is not prepared")),
-        }
-    }
-
-    fn scalar(&self) -> Result<Arc<dyn AnyScalar>, Error> {
-        match lock(&self.prepared).as_ref() {
-            Some(Prepared::Scalar(operator)) => Ok(operator.clone()),
-            Some(Prepared::Table(_)) => Err(Error::new("a table function has no scalar step")),
-            None => Err(Error::new("the operator is not prepared")),
-        }
-    }
-}
-
-impl<E: Extension> execution::GuestOperator for Operator<E> {
-    fn new(metadata: Buffer) -> Self {
+impl<E: Extension, K: FunctionKind> Executor<E, K> {
+    fn create(metadata: Buffer) -> Self {
         Self {
             metadata,
             in_flight: InFlight::default(),
             prepare: Task::default(),
             begin_work: Task::default(),
             prepared: Arc::default(),
-            extension: PhantomData,
+            types: PhantomData,
         }
     }
 
-    fn prepare(&self) -> wit::Completion {
+    fn start(&self) -> wit::Completion {
         let started = self.prepare.start(&self.in_flight, || {
             if lock(&self.prepared).is_some() {
-                return Err(Error::new("the operator is prepared already"));
+                return Err(Error::new("the executor is prepared already"));
             }
-            let (registration, metadata) = metadata::<E>(self.metadata)?;
+            let (function, metadata) = metadata::<E, K>(self.metadata)?;
             let slot = self.prepared.clone();
             Ok(Box::pin(async move {
-                let prepared = (registration.prepare_operator)(metadata).await?;
+                let prepared = (function.prepare_executor)(metadata).await?;
                 *lock(&slot) = Some(prepared);
                 Ok(())
             }))
@@ -247,45 +260,87 @@ impl<E: Extension> execution::GuestOperator for Operator<E> {
         started.into()
     }
 
-    fn prepare_resume(&self) -> wit::Completion {
+    fn resume(&self) -> wit::Completion {
         self.prepare.resume(&self.in_flight).into()
     }
 
-    fn create_scalar_step(&self, _locals: u32) -> execution::ScalarStep {
-        execution::ScalarStep::new(ScalarStep::new(self.scalar()))
+    fn prepared(&self) -> Result<Arc<K::Prepared>, Error> {
+        lock(&self.prepared)
+            .clone()
+            .ok_or_else(|| Error::new("the executor is not prepared"))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// table-function: planners and executors
+
+impl<E: Extension> table_function::Guest for E {
+    type Planner = Planner<E, TableKind>;
+    type Executor = Executor<E, TableKind>;
+    type InputStep = InputStep;
+    type InputStepLocal = InputStepLocal;
+    type WorkStep = WorkStep;
+    type WorkStepLocal = WorkStepLocal;
+}
+
+impl<E: Extension> table_function::GuestPlanner for Planner<E, TableKind> {
+    fn new(metadata: Buffer) -> Self {
+        Self::create(metadata)
     }
 
-    fn create_input_step(&self, input: u32, locals: u32, estimated_rows: Option<u64>) -> execution::InputStep {
+    fn describe(&self) -> wit::Described {
+        self.start()
+    }
+
+    fn describe_resume(&self) -> wit::Described {
+        self.resume()
+    }
+}
+
+impl<E: Extension> table_function::GuestExecutor for Executor<E, TableKind> {
+    fn new(metadata: Buffer) -> Self {
+        Self::create(metadata)
+    }
+
+    fn prepare(&self) -> wit::Completion {
+        self.start()
+    }
+
+    fn prepare_resume(&self) -> wit::Completion {
+        self.resume()
+    }
+
+    fn create_input_step(&self, input: u32, locals: u32, estimated_rows: Option<u64>) -> table_function::InputStep {
         let setup = StepSetup {
             parallelism: locals,
             estimated_rows,
         };
         let source = Source::Input {
-            operator: self.table(),
+            executor: self.prepared(),
             input,
             setup,
         };
-        execution::InputStep::new(InputStep(StepState::new(source)))
+        table_function::InputStep::new(InputStep(StepState::new(source)))
     }
 
-    fn begin_work(&self) -> execution::NextStep {
-        let started = self.begin_work.start(&self.in_flight, || self.table()?.begin_work());
+    fn begin_work(&self) -> table_function::NextStep {
+        let started = self.begin_work.start(&self.in_flight, || self.prepared()?.begin_work());
         started.into()
     }
 
-    fn begin_work_resume(&self) -> execution::NextStep {
+    fn begin_work_resume(&self) -> table_function::NextStep {
         self.begin_work.resume(&self.in_flight).into()
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// execution: input steps and work steps
+// table-function: input steps and work steps
 
 /// Where a step that is not prepared comes from.
 enum Source {
-    /// The operator of a table function makes the step of an input
+    /// The executor of a table function makes the step of an input
     Input {
-        operator: Result<Arc<dyn AnyOperator>, Error>,
+        executor: Result<Arc<dyn AnyExecutor>, Error>,
         input: u32,
         setup: StepSetup,
     },
@@ -321,8 +376,8 @@ impl StepState {
         self.prepare.start(&self.in_flight, || {
             let source = lock(&self.source).take();
             let preparing = match source {
-                Some(Source::Input { operator, input, setup }) => {
-                    let BoxedInputStep(step) = operator?.input_step(input)?;
+                Some(Source::Input { executor, input, setup }) => {
+                    let BoxedInputStep(step) = executor?.input_step(input)?;
                     step.prepare(setup)
                 }
                 Some(Source::Work(step)) => step.prepare(StepSetup {
@@ -373,7 +428,7 @@ fn take_unused<S: ?Sized>(slot: &Mutex<Option<Arc<S>>>) -> Result<Arc<S>, Error>
 
 pub struct InputStep(StepState);
 
-impl execution::GuestInputStep for InputStep {
+impl table_function::GuestInputStep for InputStep {
     fn prepare(&self) -> wit::Completion {
         self.0.prepare(0).into()
     }
@@ -382,22 +437,22 @@ impl execution::GuestInputStep for InputStep {
         self.0.prepare.resume(&self.0.in_flight).into()
     }
 
-    fn create_local(&self, index: u32) -> execution::InputStepLocal {
-        execution::InputStepLocal::new(InputStepLocal(self.0.create_local(index)))
+    fn create_local(&self, index: u32) -> table_function::InputStepLocal {
+        table_function::InputStepLocal::new(InputStepLocal(self.0.create_local(index)))
     }
 
-    fn finish(&self) -> execution::NextStep {
+    fn finish(&self) -> table_function::NextStep {
         self.0.finish().into()
     }
 
-    fn finish_resume(&self) -> execution::NextStep {
+    fn finish_resume(&self) -> table_function::NextStep {
         self.0.finish.resume(&self.0.in_flight).into()
     }
 }
 
 pub struct WorkStep(StepState);
 
-impl execution::GuestWorkStep for WorkStep {
+impl table_function::GuestWorkStep for WorkStep {
     fn prepare(&self, locals: u32) -> wit::Completion {
         self.0.prepare(locals).into()
     }
@@ -406,15 +461,15 @@ impl execution::GuestWorkStep for WorkStep {
         self.0.prepare.resume(&self.0.in_flight).into()
     }
 
-    fn create_local(&self, index: u32) -> execution::WorkStepLocal {
-        execution::WorkStepLocal::new(WorkStepLocal(self.0.create_local(index)))
+    fn create_local(&self, index: u32) -> table_function::WorkStepLocal {
+        table_function::WorkStepLocal::new(WorkStepLocal(self.0.create_local(index)))
     }
 
-    fn finish(&self) -> execution::NextStep {
+    fn finish(&self) -> table_function::NextStep {
         self.0.finish().into()
     }
 
-    fn finish_resume(&self) -> execution::NextStep {
+    fn finish_resume(&self) -> table_function::NextStep {
         self.0.finish.resume(&self.0.in_flight).into()
     }
 }
@@ -507,7 +562,7 @@ fn prepare_local(slot: &LocalSlot, state: Operation<Box<dyn Any + Send>>) -> Res
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// execution: the locals of input steps and work steps
+// table-function: the locals of input steps and work steps
 
 struct StepLocal {
     /// None if the step was not prepared, or was finished, when the host created the local
@@ -575,7 +630,7 @@ impl StepLocal {
 
 pub struct InputStepLocal(StepLocal);
 
-impl execution::GuestInputStepLocal for InputStepLocal {
+impl table_function::GuestInputStepLocal for InputStepLocal {
     fn prepare(&self) -> wit::Completion {
         self.0.prepare().into()
     }
@@ -588,26 +643,26 @@ impl execution::GuestInputStepLocal for InputStepLocal {
         reserve(&self.0.data, length)
     }
 
-    fn consume(&self, batch: Buffer) -> execution::Emitted {
+    fn consume(&self, batch: Buffer) -> table_function::Emitted {
         self.0.morsel(Some(batch)).into()
     }
 
-    fn consume_resume(&self) -> execution::Emitted {
+    fn consume_resume(&self) -> table_function::Emitted {
         self.0.morsel.resume(&self.0.in_flight).into()
     }
 
-    fn finish(&self) -> execution::Emitted {
+    fn finish(&self) -> table_function::Emitted {
         self.0.finish().into()
     }
 
-    fn finish_resume(&self) -> execution::Emitted {
+    fn finish_resume(&self) -> table_function::Emitted {
         self.0.finish.resume(&self.0.in_flight).into()
     }
 }
 
 pub struct WorkStepLocal(StepLocal);
 
-impl execution::GuestWorkStepLocal for WorkStepLocal {
+impl table_function::GuestWorkStepLocal for WorkStepLocal {
     fn prepare(&self) -> wit::Completion {
         self.0.prepare().into()
     }
@@ -616,32 +671,71 @@ impl execution::GuestWorkStepLocal for WorkStepLocal {
         self.0.prepare.resume(&self.0.in_flight).into()
     }
 
-    fn work(&self) -> execution::Worked {
+    fn work(&self) -> table_function::Worked {
         self.0.morsel(None).into()
     }
 
-    fn work_resume(&self) -> execution::Worked {
+    fn work_resume(&self) -> table_function::Worked {
         self.0.morsel.resume(&self.0.in_flight).into()
     }
 
-    fn finish(&self) -> execution::Emitted {
+    fn finish(&self) -> table_function::Emitted {
         self.0.finish().into()
     }
 
-    fn finish_resume(&self) -> execution::Emitted {
+    fn finish_resume(&self) -> table_function::Emitted {
         self.0.finish.resume(&self.0.in_flight).into()
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// execution: scalar steps and their locals
+// scalar-function
+
+impl<E: Extension> scalar_function::Guest for E {
+    type Planner = Planner<E, ScalarKind>;
+    type Executor = Executor<E, ScalarKind>;
+    type Step = ScalarStep;
+    type StepLocal = ScalarStepLocal;
+}
+
+impl<E: Extension> scalar_function::GuestPlanner for Planner<E, ScalarKind> {
+    fn new(metadata: Buffer) -> Self {
+        Self::create(metadata)
+    }
+
+    fn describe(&self) -> wit::Described {
+        self.start()
+    }
+
+    fn describe_resume(&self) -> wit::Described {
+        self.resume()
+    }
+}
+
+impl<E: Extension> scalar_function::GuestExecutor for Executor<E, ScalarKind> {
+    fn new(metadata: Buffer) -> Self {
+        Self::create(metadata)
+    }
+
+    fn prepare(&self) -> wit::Completion {
+        self.start()
+    }
+
+    fn prepare_resume(&self) -> wit::Completion {
+        self.resume()
+    }
+
+    fn create_step(&self, _locals: u32) -> scalar_function::Step {
+        scalar_function::Step::new(ScalarStep::new(self.prepared()))
+    }
+}
 
 /// A prepared scalar step, shared with its locals: the function has no state of its own for it.
 struct RunningScalar(Arc<dyn AnyScalar>);
 
 pub struct ScalarStep {
     /// None once `prepare` started
-    operator: Mutex<Option<Result<Arc<dyn AnyScalar>, Error>>>,
+    executor: Mutex<Option<Result<Arc<dyn AnyScalar>, Error>>>,
     in_flight: InFlight,
     prepare: Task<()>,
     finish: Task<()>,
@@ -649,9 +743,9 @@ pub struct ScalarStep {
 }
 
 impl ScalarStep {
-    fn new(operator: Result<Arc<dyn AnyScalar>, Error>) -> Self {
+    fn new(executor: Result<Arc<dyn AnyScalar>, Error>) -> Self {
         Self {
-            operator: Mutex::new(Some(operator)),
+            executor: Mutex::new(Some(executor)),
             in_flight: InFlight::default(),
             prepare: Task::default(),
             finish: Task::default(),
@@ -660,12 +754,12 @@ impl ScalarStep {
     }
 }
 
-impl execution::GuestScalarStep for ScalarStep {
+impl scalar_function::GuestStep for ScalarStep {
     fn prepare(&self) -> wit::Completion {
         let started = self.prepare.start(&self.in_flight, || {
-            let operator = lock(&self.operator).take();
-            let operator = operator.ok_or_else(|| Error::new("the step is prepared already"))??;
-            *lock(&self.running) = Some(Arc::new(RunningScalar(operator)));
+            let executor = lock(&self.executor).take();
+            let executor = executor.ok_or_else(|| Error::new("the step is prepared already"))??;
+            *lock(&self.running) = Some(Arc::new(RunningScalar(executor)));
             Ok(Box::pin(async { Ok(()) }))
         });
         started.into()
@@ -675,8 +769,8 @@ impl execution::GuestScalarStep for ScalarStep {
         self.prepare.resume(&self.in_flight).into()
     }
 
-    fn create_local(&self, index: u32) -> execution::ScalarStepLocal {
-        execution::ScalarStepLocal::new(ScalarStepLocal {
+    fn create_local(&self, index: u32) -> scalar_function::StepLocal {
+        scalar_function::StepLocal::new(ScalarStepLocal {
             step: lock(&self.running).clone(),
             index,
             in_flight: InFlight::default(),
@@ -706,7 +800,7 @@ pub struct ScalarStepLocal {
     index: u32,
     in_flight: InFlight,
     prepare: Task<()>,
-    evaluate: Task<execution::Column>,
+    evaluate: Task<scalar_function::Column>,
     finish: Task<wit::Report>,
     data: LocalSlot,
 }
@@ -720,7 +814,7 @@ impl ScalarStepLocal {
     }
 }
 
-impl execution::GuestScalarStepLocal for ScalarStepLocal {
+impl scalar_function::GuestStepLocal for ScalarStepLocal {
     fn prepare(&self) -> wit::Completion {
         let started = self.prepare.start(&self.in_flight, || {
             let setup = LocalStepSetup { index: self.index };
@@ -737,7 +831,7 @@ impl execution::GuestScalarStepLocal for ScalarStepLocal {
         reserve(&self.data, length)
     }
 
-    fn evaluate(&self, batch: Buffer) -> execution::Evaluated {
+    fn evaluate(&self, batch: Buffer) -> scalar_function::Evaluated {
         let started = self.evaluate.start(&self.in_flight, || {
             let (function, mut lease) = (self.function()?, Lease::with_input(&self.data, batch)?);
             Ok(Box::pin(async move {
@@ -745,7 +839,7 @@ impl execution::GuestScalarStepLocal for ScalarStepLocal {
                 let data = lease.data()?;
                 let input = data.input.get(..data.input_length).unwrap_or_default();
                 data.output = function.evaluate(data.state.as_mut(), input, &mut cx).await?;
-                Ok(execution::Column {
+                Ok(scalar_function::Column {
                     values: task::buffer(&data.output)?,
                     report: cx.report(),
                 })
@@ -754,11 +848,11 @@ impl execution::GuestScalarStepLocal for ScalarStepLocal {
         started.into()
     }
 
-    fn evaluate_resume(&self) -> execution::Evaluated {
+    fn evaluate_resume(&self) -> scalar_function::Evaluated {
         self.evaluate.resume(&self.in_flight).into()
     }
 
-    fn finish(&self) -> execution::Reported {
+    fn finish(&self) -> scalar_function::Reported {
         let started = self.finish.start(&self.in_flight, || {
             let (function, mut lease) = (self.function()?, Lease::take(&self.data)?);
             Ok(Box::pin(async move {
@@ -772,7 +866,7 @@ impl execution::GuestScalarStepLocal for ScalarStepLocal {
         started.into()
     }
 
-    fn finish_resume(&self) -> execution::Reported {
+    fn finish_resume(&self) -> scalar_function::Reported {
         self.finish.resume(&self.in_flight).into()
     }
 }

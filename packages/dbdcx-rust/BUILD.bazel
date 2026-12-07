@@ -9,7 +9,7 @@ genrule(
         "//spec:functions/functions.wit",
     ],
     outs = ["src/bindings.rs"],
-    cmd = "$(execpath //spec/bindgen) $@ $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
+    cmd = "$(execpath //spec/bindgen) guest $@ $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
     tools = ["//spec/bindgen"],
 )
 

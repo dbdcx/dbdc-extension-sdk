@@ -1,13 +1,13 @@
 # dbdcx
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar and table functions today, further capabilities
-later. An extension is a core Wasm module with a manifest, run on a shared heap; functions are operators made of steps that
+later. An extension is a core Wasm module with a manifest, run on a shared heap; functions are made of steps that
 are worked on in parallel morsels.
 
 ## How A Table Function Runs
 
 The host drives a function through typed resources, which are WIT interfaces
-([`spec/functions/functions.wit`](spec/functions/functions.wit)): an operator makes its steps, a step its locals.
+([`spec/functions/functions.wit`](spec/functions/functions.wit)): an executor makes its steps, a step its locals.
 Awaited calls may wait on HTTP or yield: the function returns, and the host continues it with its `-resume`, on any
 thread. `consume`, `work` and the `finish` of a local may also emit output. After an error or a cancellation the
 `finish` calls are skipped, and the resources are dropped. The [functions contract](docs/contract/functions/v0.1.0.md)
@@ -16,16 +16,16 @@ has the exact rules.
 A table function has any number of table inputs. After each step the extension decides which work step comes next:
 
 ```python
-operator = Operator(metadata)
-await operator.prepare()
+executor = Executor(metadata)
+await executor.prepare()
 parallel for input in breaking_inputs:            # e.g. the input of a sort, the build side of a join
     await execute_work_steps(await execute_input_step(input))
 for input in pipelined_inputs:                    # e.g. the probe side of a join
     await execute_work_steps(await execute_input_step(input))
-await execute_work_steps(await operator.begin_work())  # e.g. generate rows, or merge and emit
+await execute_work_steps(await executor.begin_work())  # e.g. generate rows, or merge and emit
 
 async def execute_input_step(input):
-    step = operator.create_input_step(input)
+    step = executor.create_input_step(input)
     await step.prepare()
     parallel for index in range(locals):          # the host chooses, one if the input is serial
         local = step.create_local(index)

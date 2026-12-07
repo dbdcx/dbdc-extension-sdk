@@ -17,8 +17,11 @@ use arrow_array::{Array as _, ArrayRef};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::coroutine::{self, Options, Run};
-use dbdcx_test_core::functions::{self, Kind, Operator, WorkStep, WorkStepLocal, operator, work_step_local};
+use dbdcx_test_core::functions::{self, Kind};
 use dbdcx_test_core::http::RawRequest;
+use dbdcx_test_core::interfaces::functions::table_function::{
+    Executor, WorkStep, WorkStepLocal, executor, work_step_local,
+};
 use dbdcx_test_core::{
     Call, Engine, EngineExt, Error, Heap, Host, HttpRequest, HttpResponse, HttpTable, Resource, ResourceTable,
     SecretTable, Status, Transport, Value, Wait,
@@ -268,8 +271,8 @@ fn summarize(run: &Run) -> Object {
         run.reports.iter().map(|r| r.progress).sum::<u64>() as f64,
     );
     let mut totals = BTreeMap::<u32, u64>::new();
-    for (id, value) in run.reports.iter().flat_map(|report| &report.metrics) {
-        *totals.entry(*id).or_default() += value;
+    for metric in run.reports.iter().flat_map(|report| &report.metrics) {
+        *totals.entry(metric.id).or_default() += metric.value;
     }
     let metrics = Object::new();
     for (id, total) in totals {
@@ -290,8 +293,8 @@ fn to_js(error: Error) -> JsValue {
     JsError::new(&error.0).into()
 }
 
-/// An operator, its first work step and one local of it.
-type CallSite = (Resource<Operator>, Resource<WorkStep>, Resource<WorkStepLocal>);
+/// An executor, its first work step and one local of it.
+type CallSite = (Resource<Executor>, Resource<WorkStep>, Resource<WorkStepLocal>);
 
 /// Prepares a call site.
 async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<CallSite> {
@@ -301,12 +304,12 @@ async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Resu
         http: &HTTP,
         transport: &transport,
     };
-    let operator = functions::prepare_operator(host, metadata).await?;
-    let first = host.complete(operator::BEGIN_WORK, operator, &[]).await?;
+    let executor = functions::prepare_executor(host, executor::PREPARE, metadata).await?;
+    let first = host.complete(executor::BEGIN_WORK, executor, &[]).await?;
     let step = first.ok_or_else(|| Error::new("no work step"))?.step;
     let locals = functions::prepare_work_step(host, step, 1).await?;
     let local = locals.first().copied().ok_or_else(|| Error::new("no local"))?;
-    Ok((operator, step, local))
+    Ok((executor, step, local))
 }
 
 /// The memory limits of an extension module: `[minimum, maximum]` pages of its shared `env.memory`.
@@ -355,10 +358,10 @@ pub fn run_call_site(
             values.push((key, value as i64));
         }
         let values: Vec<(&str, i64)> = values.iter().map(|(key, value)| (key.as_str(), *value)).collect();
-        let kind = if scalar { Kind::Scalar } else { Kind::Table };
-        let metadata = functions::metadata(&name, kind, &values).map_err(to_js)?;
+        let metadata = functions::metadata(&name, &values).map_err(to_js)?;
         let transport = FetchTransport(js);
         let options = Options {
+            kind: if scalar { Kind::Scalar } else { Kind::Table },
             locals: locals as usize,
             inputs: input_batches(&inputs).map_err(to_js)?,
         };
@@ -489,13 +492,13 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
-            let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)])?;
-            let (operator, step, local) = call_site(&engine, &metadata).await?;
+            let metadata = functions::metadata("fetch_pages", &[("pages", 1)])?;
+            let (executor, step, local) = call_site(&engine, &metadata).await?;
             start_http_wait(&engine, local).await?;
             let other = 1 % engine.instances();
             engine.drop(other, local).await?;
             engine.drop(0, step).await?;
-            engine.drop(0, operator).await?;
+            engine.drop(0, executor).await?;
             let summary = Object::new();
             requests(&summary);
             Ok(summary)
@@ -511,8 +514,8 @@ pub fn resume_on_another_instance(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
-            let metadata = functions::metadata("fetch_pages", Kind::Table, &[("pages", 1)])?;
-            let (operator, step, local) = call_site(&engine, &metadata).await?;
+            let metadata = functions::metadata("fetch_pages", &[("pages", 1)])?;
+            let (executor, step, local) = call_site(&engine, &metadata).await?;
             start_http_wait(&engine, local).await?;
             let started = http_table()?.take_started();
             let transport = FetchTransport(js.clone());
@@ -531,7 +534,7 @@ pub fn resume_on_another_instance(js: JsEngine) -> Promise {
             }
             engine.drop(0, local).await?;
             engine.drop(0, step).await?;
-            engine.drop(0, operator).await?;
+            engine.drop(0, executor).await?;
             let summary = Object::new();
             set(&summary, "output", String::from_utf8_lossy(&output).into_owned());
             Ok(summary)
@@ -608,29 +611,30 @@ pub fn secrets_read(
     })
 }
 
-// The resources of the extension, called by the host worker like the functions above; these return a number.
+// The resources of the extension, called by the host worker like the functions above; these return a number. The
+// id is the type of the resource, `resource_id` of the host core.
 
 #[wasm_bindgen]
-pub fn resource_new(name: &str, address: u32) -> Result<u32, JsError> {
+pub fn resource_new(id: &str, address: u32) -> Result<u32, JsError> {
     let mut resources = RESOURCES
         .lock()
         .map_err(|_| JsError::new("the resources are poisoned"))?;
-    Ok(resources.insert(name, address))
+    Ok(resources.insert(id, address))
 }
 
 #[wasm_bindgen]
-pub fn resource_rep(name: &str, handle: u32) -> Result<u32, JsError> {
+pub fn resource_rep(id: &str, handle: u32) -> Result<u32, JsError> {
     let resources = RESOURCES
         .lock()
         .map_err(|_| JsError::new("the resources are poisoned"))?;
-    resources.address(name, handle).map_err(|error| JsError::new(&error.0))
+    resources.address(id, handle).map_err(|error| JsError::new(&error.0))
 }
 
 /// Removes a resource; returns the address for its destructor.
 #[wasm_bindgen]
-pub fn resource_remove(name: &str, handle: u32) -> Result<u32, JsError> {
+pub fn resource_remove(id: &str, handle: u32) -> Result<u32, JsError> {
     let mut resources = RESOURCES
         .lock()
         .map_err(|_| JsError::new("the resources are poisoned"))?;
-    resources.remove(name, handle).map_err(|error| JsError::new(&error.0))
+    resources.remove(id, handle).map_err(|error| JsError::new(&error.0))
 }

@@ -5,9 +5,8 @@ mod common;
 
 use dbdcx_test_core::functions::Outcome;
 use dbdcx_test_core::{Function, HttpResponse, Resource, ResourceType, Value};
-use dbdcx_test_native::functions::{
-    Kind, Operator, WorkStep, metadata, operator, planned_call, work_step, work_step_local,
-};
+use dbdcx_test_native::functions::metadata;
+use dbdcx_test_native::functions::table_function::{Executor, WorkStep, executor, planner, work_step, work_step_local};
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status, Wait};
 
 use common::{YieldSetter, suspend_runtime};
@@ -32,7 +31,7 @@ fn a_morsel_is_canceled_wherever_it_waits() {
     let work = work_step_local::WORK;
 
     // For a request that never gets an answer
-    let pages = metadata("fetch_pages", Kind::Table, &[("pages", 1)]);
+    let pages = metadata("fetch_pages", &[("pages", 1)]);
     let site = owner.call_site(&pages).unwrap();
     let status = owner.start(work, site.local, &[]).unwrap();
     assert!(matches!(status, Status::Waiting(Wait::Http(_))), "{status:?}");
@@ -51,7 +50,7 @@ fn a_morsel_is_canceled_wherever_it_waits() {
     owner.drop_call_site(site).unwrap();
 
     // For its turn; the morsel spins until the setter asks for it
-    let wait = metadata("wait_for_yield_request", Kind::Table, &[]);
+    let wait = metadata("wait_for_yield_request", &[]);
     let site = owner.call_site(&wait).unwrap();
     let setter = YieldSetter::start(runtime.heap(), vec![owner.yield_flag()]);
     let status = owner.start(work, site.local, &[]).unwrap();
@@ -104,12 +103,12 @@ fn cancel<R: ResourceType, T: Outcome>(
     assert!(owner.resume(function, resource).is_err(), "{name} is gone");
 }
 
-/// A prepared operator of fetch_in_lifecycle and its first work step.
-fn begin(runtime: &Runtime, owner: &mut Instance, metadata: &[Value]) -> (Resource<Operator>, Resource<WorkStep>) {
-    let operator = owner.construct(metadata).unwrap();
-    complete(runtime, owner, operator::PREPARE, operator, &[]);
-    let first = complete(runtime, owner, operator::BEGIN_WORK, operator, &[]);
-    (operator, first.expect("a work step").step)
+/// A prepared executor of fetch_in_lifecycle and its first work step.
+fn begin(runtime: &Runtime, owner: &mut Instance, metadata: &[Value]) -> (Resource<Executor>, Resource<WorkStep>) {
+    let executor = owner.construct(metadata).unwrap();
+    complete(runtime, owner, executor::PREPARE, executor, &[]);
+    let first = complete(runtime, owner, executor::BEGIN_WORK, executor, &[]);
+    (executor, first.expect("a work step").step)
 }
 
 #[test]
@@ -117,24 +116,24 @@ fn calls_around_the_morsels_are_canceled_with_their_resource() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
 
-    let infer = metadata("infer_schema", Kind::Table, &[]);
+    let infer = metadata("infer_schema", &[]);
     let arguments = [owner.put(&infer).unwrap().into(), (infer.len() as u32).into()];
     let call = owner.construct(&arguments).unwrap();
-    cancel(&runtime, &mut owner, planned_call::DESCRIBE, call, &[]);
+    cancel(&runtime, &mut owner, planner::DESCRIBE, call, &[]);
 
-    let fetch = metadata("fetch_in_lifecycle", Kind::Table, &[]);
+    let fetch = metadata("fetch_in_lifecycle", &[]);
     let arguments = [owner.put(&fetch).unwrap().into(), (fetch.len() as u32).into()];
     let canceled = owner.construct(&arguments).unwrap();
-    cancel(&runtime, &mut owner, operator::PREPARE, canceled, &[]);
+    cancel(&runtime, &mut owner, executor::PREPARE, canceled, &[]);
     let canceled = owner.construct(&arguments).unwrap();
-    complete(&runtime, &mut owner, operator::PREPARE, canceled, &[]);
-    cancel(&runtime, &mut owner, operator::BEGIN_WORK, canceled, &[]);
+    complete(&runtime, &mut owner, executor::PREPARE, canceled, &[]);
+    cancel(&runtime, &mut owner, executor::BEGIN_WORK, canceled, &[]);
 
-    let (operator, canceled) = begin(&runtime, &mut owner, &arguments);
+    let (executor, canceled) = begin(&runtime, &mut owner, &arguments);
     cancel(&runtime, &mut owner, work_step::PREPARE, canceled, &[1.into()]);
-    owner.drop(operator).unwrap();
+    owner.drop(executor).unwrap();
 
-    let (operator, step) = begin(&runtime, &mut owner, &arguments);
+    let (executor, step) = begin(&runtime, &mut owner, &arguments);
     complete(&runtime, &mut owner, work_step::PREPARE, step, &[1.into()]);
     let canceled = owner.create(work_step::CREATE_LOCAL, step, &[0.into()]).unwrap();
     cancel(&runtime, &mut owner, work_step_local::PREPARE, canceled, &[]);
@@ -143,7 +142,7 @@ fn calls_around_the_morsels_are_canceled_with_their_resource() {
     complete(&runtime, &mut owner, work_step_local::PREPARE, local, &[]);
     owner.drop(local).unwrap();
     cancel(&runtime, &mut owner, work_step::FINISH, step, &[]);
-    owner.drop(operator).unwrap();
+    owner.drop(executor).unwrap();
     assert_eq!(runtime.resources().lock().unwrap().live(), 0);
 }
 
@@ -151,7 +150,7 @@ fn calls_around_the_morsels_are_canceled_with_their_resource() {
 fn dropping_a_local_tears_down_its_state() {
     let runtime = suspend_runtime(RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let call = metadata("live_states", Kind::Table, &[]);
+    let call = metadata("live_states", &[]);
     let (work, finish) = (work_step_local::WORK, work_step_local::FINISH);
     let live = |steps: u32, locals: u32| Status::Output(format!("{steps} steps, {locals} locals").into_bytes());
 
