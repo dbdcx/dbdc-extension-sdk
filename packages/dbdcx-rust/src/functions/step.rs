@@ -129,9 +129,18 @@ pub struct BoxedInputStep(pub(super) Box<dyn StepObject>);
 /// A function of a local that reports.
 #[derive(Clone, Copy)]
 pub(super) enum LocalOperation {
-    /// `consume` of an input step, `work` of a work step
+    /// `consume` of an input step, `work` of a work step, `evaluate` of a scalar function
     Morsel,
     Finish,
+}
+
+/// How a function of a local ended.
+pub(super) enum Operated {
+    More,
+    /// The local claims no further morsels
+    Done,
+    /// An Arrow stream with the results of a scalar function
+    Column(Vec<u8>),
 }
 
 /// The state if a function or a step leaves out the hook that prepares it: only `()`. Another type does not compile,
@@ -149,8 +158,8 @@ pub(super) fn no_state<T: 'static>() -> Result<T, Error> {
         .map_err(|_| Error::new("a state is not (), but the hook that prepares it is missing"))
 }
 
-/// What both kinds of steps have in common.
-trait Hooks: Sized + Send + Sync + 'static {
+/// What all steps have in common.
+pub(super) trait Hooks: Sized + Send + Sync + 'static {
     type LocalState: Send + 'static;
 
     fn prepare(&mut self, setup: &StepSetup, cx: &HostContext) -> impl Future<Output = Result<(), Error>> + Send;
@@ -159,14 +168,13 @@ trait Hooks: Sized + Send + Sync + 'static {
         setup: &LocalStepSetup,
         cx: &HostContext,
     ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send;
-    /// Returns whether the local claims no further morsels.
     fn operate(
         &self,
         operation: LocalOperation,
         local: &mut Self::LocalState,
         cx: &mut Context,
         input: &[u8],
-    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    ) -> impl Future<Output = Result<Operated, Error>> + Send;
     fn finish(self, cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep>, Error>> + Send;
 }
 
@@ -189,10 +197,13 @@ impl<S: WorkStep> Hooks for Work<S> {
         local: &mut S::LocalState,
         cx: &mut Context,
         _: &[u8],
-    ) -> Result<bool, Error> {
+    ) -> Result<Operated, Error> {
         match operation {
-            LocalOperation::Morsel => Ok(self.0.work(local, cx).await? == Morsel::Done),
-            LocalOperation::Finish => self.0.finish_local_state(local, cx).await.map(|()| false),
+            LocalOperation::Morsel => Ok(match self.0.work(local, cx).await? {
+                Morsel::More => Operated::More,
+                Morsel::Done => Operated::Done,
+            }),
+            LocalOperation::Finish => self.0.finish_local_state(local, cx).await.map(|()| Operated::More),
         }
     }
 
@@ -220,10 +231,10 @@ impl<S: InputStep> Hooks for Input<S> {
         local: &mut S::LocalState,
         cx: &mut Context,
         input: &[u8],
-    ) -> Result<bool, Error> {
+    ) -> Result<Operated, Error> {
         match operation {
-            LocalOperation::Morsel => self.0.consume(local, cx, input).await.map(|()| false),
-            LocalOperation::Finish => self.0.finish_local_state(local, cx).await.map(|()| false),
+            LocalOperation::Morsel => self.0.consume(local, cx, input).await.map(|()| Operated::More),
+            LocalOperation::Finish => self.0.finish_local_state(local, cx).await.map(|()| Operated::More),
         }
     }
 
@@ -250,14 +261,13 @@ impl<H: Hooks> StepObject for H {
 /// A prepared step with its type erased.
 pub(super) trait RunningStep: Send + Sync {
     fn prepare_local_state(self: Arc<Self>, setup: LocalStepSetup) -> Operation<Box<dyn Any + Send>>;
-    /// Returns whether the local claims no further morsels.
     fn operate<'a>(
         &'a self,
         operation: LocalOperation,
         local: &'a mut (dyn Any + Send),
         cx: &'a mut Context,
         input: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Operated, Error>> + Send + 'a>>;
     /// Consumes the step; returns the next step, or none. The caller holds the only reference.
     fn finish(self: Arc<Self>) -> Operation<Option<BoxedWorkStep>>;
 }
@@ -278,7 +288,7 @@ impl<H: Hooks> RunningStep for Running<H> {
         local: &'a mut (dyn Any + Send),
         cx: &'a mut Context,
         input: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Operated, Error>> + Send + 'a>> {
         Box::pin(async move {
             let local = local
                 .downcast_mut::<H::LocalState>()
@@ -295,7 +305,7 @@ impl<H: Hooks> RunningStep for Running<H> {
     }
 }
 
-/// The executor of a table function with its type erased.
+/// The executor of a function with its type erased.
 pub trait AnyExecutor: Send + Sync {
     fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error>;
     /// Consumes the function; returns the first work step, or none.

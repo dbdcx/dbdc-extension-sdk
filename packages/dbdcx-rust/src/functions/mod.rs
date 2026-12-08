@@ -79,14 +79,14 @@ pub use model::{
 pub use scalar::ScalarFunction;
 pub use step::{BoxedInputStep, BoxedWorkStep, InputStep, WorkStep};
 
-use interfaces::{Entry, Registered};
-use scalar::{AnyScalar, Scalar};
+use scalar::Scalar;
 use step::{AnyExecutor, Executor};
 
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
-use crate::runtime::{Error, secrets, task};
+use crate::runtime::task::{self, Operation};
+use crate::runtime::{Error, secrets};
 
 /// A table function with any number of inputs and steps. `Self` is the executor state of a call site: it creates the
 /// steps of the inputs and then becomes the first work step, or makes one. Scalar functions are a [`ScalarFunction`].
@@ -263,13 +263,27 @@ impl DerefMut for Context {
 /// A function registered with [`export!`](crate::export).
 pub struct Registration {
     name: &'static str,
-    function: Registered,
+    /// Which of the interfaces it has
+    scalar: bool,
+    describe_call: fn(Metadata) -> Operation<Description>,
+    prepare_executor: fn(Metadata) -> Operation<Arc<dyn AnyExecutor>>,
 }
 
 impl Registration {
     /// A table function.
     pub const fn table<F: Function>(name: &'static str) -> Self {
-        let function = Registered::Table(Entry {
+        Self::new::<F>(name, false)
+    }
+
+    /// A scalar function.
+    pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
+        Self::new::<Scalar<S>>(name, true)
+    }
+
+    const fn new<F: Function>(name: &'static str, scalar: bool) -> Self {
+        Self {
+            name,
+            scalar,
             describe_call: |metadata| {
                 Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
             },
@@ -279,24 +293,7 @@ impl Registration {
                     Ok(Arc::new(Executor::new(function)) as Arc<dyn AnyExecutor>)
                 })
             },
-        });
-        Self { name, function }
-    }
-
-    /// A scalar function.
-    pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
-        let function = Registered::Scalar(Entry {
-            describe_call: |metadata| {
-                Box::pin(async move { S::describe_call(&metadata, &HostContext::default()).await })
-            },
-            prepare_executor: |metadata| {
-                Box::pin(async move {
-                    let function = S::prepare_executor(&metadata, &HostContext::default()).await?;
-                    Ok(Arc::new(Scalar(function)) as Arc<dyn AnyScalar>)
-                })
-            },
-        });
-        Self { name, function }
+        }
     }
 }
 

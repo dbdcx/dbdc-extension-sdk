@@ -1,19 +1,15 @@
-//! Scalar functions: the trait that authors implement, and functions with their types erased for the interfaces. They
-//! have one step, without a state of its own.
+//! Scalar functions: the trait that authors implement, and how the SDK runs them, as functions with one input.
 
-use std::any::Any;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{Field, Schema};
 
-use super::model::{Description, LocalStepSetup, Metadata, RESULT, read_batch, write_stream};
-use super::step::no_state;
-use super::{HostContext, Reporter};
+use super::model::{Description, LocalStepSetup, Metadata, RESULT, StepSetup, read_batch, write_stream};
+use super::step::{BoxedInputStep, BoxedWorkStep, Hooks, LocalOperation, Operated, no_state};
+use super::{Context, Function, HostContext, Reporter};
 use crate::runtime::Error;
-use crate::runtime::task::Operation;
 
 /// A scalar function: one value per row. `Self` is the executor state, as in [`Function`](super::Function), e.g. with a
 /// model. Every local uses it at the same time. Registered with `scalar "name" => Type` in [`export!`](crate::export).
@@ -58,66 +54,61 @@ pub trait ScalarFunction: Sized + Send + Sync + 'static {
     }
 }
 
-/// The executor of a scalar function with its type erased.
-pub trait AnyScalar: Send + Sync {
-    fn prepare_local_state(self: Arc<Self>, setup: LocalStepSetup) -> Operation<Box<dyn Any + Send>>;
-    /// Returns an Arrow stream with the results.
-    fn evaluate<'a>(
-        &'a self,
-        local: &'a mut (dyn Any + Send),
-        input: &'a [u8],
-        cx: &'a mut Reporter,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Error>> + Send + 'a>>;
-    fn finish_local_state<'a>(
-        &'a self,
-        local: &'a mut (dyn Any + Send),
-        cx: &'a mut Reporter,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
-}
+/// A scalar function as a function with one input, whose step returns a column for every batch.
+pub(super) struct Scalar<S>(Arc<S>);
 
-pub(super) struct Scalar<S>(pub(super) S);
-
-fn local_state<S: ScalarFunction>(local: &mut (dyn Any + Send)) -> Result<&mut S::LocalState, Error> {
-    local
-        .downcast_mut::<S::LocalState>()
-        .ok_or_else(|| Error::new("the local belongs to another function"))
-}
-
-impl<S: ScalarFunction> AnyScalar for Scalar<S> {
-    fn prepare_local_state(self: Arc<Self>, setup: LocalStepSetup) -> Operation<Box<dyn Any + Send>> {
-        Box::pin(async move {
-            let local = self.0.prepare_local_state(&setup, &HostContext::default()).await?;
-            Ok(Box::new(local) as Box<dyn Any + Send>)
-        })
+impl<S: ScalarFunction> Function for Scalar<S> {
+    async fn describe_call(metadata: &Metadata, cx: &HostContext) -> Result<Description, Error> {
+        S::describe_call(metadata, cx).await
     }
 
-    fn evaluate<'a>(
-        &'a self,
-        local: &'a mut (dyn Any + Send),
-        input: &'a [u8],
-        cx: &'a mut Reporter,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let local = local_state::<S>(local)?;
-            let batch = read_batch(input)?;
-            let rows = batch.num_rows();
-            let result = self.0.evaluate(local, &batch, cx).await?;
-            if result.len() != rows {
-                return Err(Error::new(format!("{} results for {rows} rows", result.len())));
-            }
-            let schema = Schema::new(vec![Field::new(RESULT, result.data_type().clone(), true)]);
-            let options = RecordBatchOptions::new().with_row_count(Some(rows));
-            let output = RecordBatch::try_new_with_options(Arc::new(schema), vec![result], &options)
-                .map_err(|e| Error::new(format!("invalid results: {e}")))?;
-            write_stream(&output.schema(), Some(&output))
-        })
+    async fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+        Ok(Self(Arc::new(S::prepare_executor(metadata, cx).await?)))
     }
 
-    fn finish_local_state<'a>(
-        &'a self,
-        local: &'a mut (dyn Any + Send),
-        cx: &'a mut Reporter,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-        Box::pin(async move { self.0.finish_local_state(local_state::<S>(local)?, cx).await })
+    fn input_step(&self, _: u32) -> Result<BoxedInputStep, Error> {
+        Ok(BoxedInputStep(Box::new(Evaluate(self.0.clone()))))
+    }
+}
+
+/// The only step, without a state of its own.
+struct Evaluate<S>(Arc<S>);
+
+impl<S: ScalarFunction> Hooks for Evaluate<S> {
+    type LocalState = S::LocalState;
+
+    async fn prepare(&mut self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn prepare_local_state(&self, setup: &LocalStepSetup, cx: &HostContext) -> Result<S::LocalState, Error> {
+        self.0.prepare_local_state(setup, cx).await
+    }
+
+    async fn operate(
+        &self,
+        operation: LocalOperation,
+        local: &mut S::LocalState,
+        cx: &mut Context,
+        input: &[u8],
+    ) -> Result<Operated, Error> {
+        if let LocalOperation::Finish = operation {
+            return self.0.finish_local_state(local, cx).await.map(|()| Operated::More);
+        }
+        let batch = read_batch(input)?;
+        let rows = batch.num_rows();
+        let result = self.0.evaluate(local, &batch, cx).await?;
+        if result.len() != rows {
+            return Err(Error::new(format!("{} results for {rows} rows", result.len())));
+        }
+        let schema = Schema::new(vec![Field::new(RESULT, result.data_type().clone(), true)]);
+        let options = RecordBatchOptions::new().with_row_count(Some(rows));
+        let output = RecordBatch::try_new_with_options(Arc::new(schema), vec![result], &options)
+            .map_err(|e| Error::new(format!("invalid results: {e}")))?;
+        write_stream(&output.schema(), Some(&output)).map(Operated::Column)
+    }
+
+    async fn finish(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(None)
     }
 }
