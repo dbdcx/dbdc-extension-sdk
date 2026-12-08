@@ -13,9 +13,12 @@ const URL: &str = "https://example.com/login";
 /// The output of read_secret, for a secret with the fields `user` and `token`.
 fn read(arguments: &[&str], secrets: &[(&str, u32)], token: &str) -> Result<String, String> {
     let runtime = load("secrets", RuntimeOptions::default());
-    let table = runtime.secrets().clone();
     let fields = [("user", "jane"), ("token", token)];
-    table.lock().unwrap().bind(3, "https://example.com/", &fields);
+    runtime
+        .secrets()
+        .lock()
+        .unwrap()
+        .bind(3, "https://example.com/", &fields);
     let pool = Pool::new(&runtime, 1).unwrap();
     let call = table_metadata("read_secret", arguments, &[], secrets).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), &call, 1, &[]).map_err(|e| e.0)?;

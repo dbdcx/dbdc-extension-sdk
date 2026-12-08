@@ -78,9 +78,8 @@ impl<'w> Pool<'w> {
     fn host<'a>(&'a self, transport: &'a dyn Transport) -> Host<'a> {
         Host {
             engine: self,
-            http: self.runtime.http(),
+            imports: self.runtime.imports(),
             transport,
-            external_sources: self.runtime.external_sources(),
         }
     }
 

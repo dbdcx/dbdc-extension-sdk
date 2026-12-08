@@ -332,7 +332,6 @@ async fn run_locals<L: Local>(
     run: &mut Run,
 ) -> Result<()> {
     let (engine, transport) = (host.engine, host.transport);
-    let lock = || host.requests();
     let mut ready: VecDeque<Job<L>> = locals.into_iter().map(|local| morsels.next(local)).collect();
     let mut active = ready.len();
     let mut idle: VecDeque<usize> = (0..engine.instances()).collect();
@@ -375,7 +374,7 @@ async fn run_locals<L: Local>(
         };
         let (instance, job, status) = match event {
             Event::Response(request, response) => {
-                lock()?.complete(request, response);
+                host.imports.http()?.complete(request, response);
                 let woken = waiting.extract_if(.., |(waits, _)| waits.contains(&Wait::Http(request)));
                 ready.extend(woken.map(|(_, job)| job));
                 continue;
@@ -384,7 +383,7 @@ async fn run_locals<L: Local>(
         };
         idle.push_back(instance);
         // Send the requests that the call started; they run while other morsels do
-        for (id, request) in lock()?.take_started() {
+        for (id, request) in host.imports.http()?.take_started() {
             let response = transport.send(request);
             responses.push(Box::pin(async move { (id, response.await) }));
         }

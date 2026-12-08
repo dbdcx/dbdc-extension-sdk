@@ -8,11 +8,11 @@
 /// An Int32 signal, which is 0 while the host runs the function, then 1, or 2 if it failed; and an Int32 result.
 export const CHANNEL_BYTES = 8;
 
-/// An argument of a function of the host: a bigint for 64 bits; those for resources get the name of the resource.
-export type HostArgument = number | bigint | string;
-
-/// An argument of an export: a bigint for 64 bits.
+/// An argument of an import or an export of the extension: a bigint for 64 bits.
 export type CoreValue = number | bigint;
+
+/// An argument of a function of the host module: names, a number, or the arguments of an import.
+export type HostArgument = string | number | CoreValue[];
 
 export type ToInstance =
     | {

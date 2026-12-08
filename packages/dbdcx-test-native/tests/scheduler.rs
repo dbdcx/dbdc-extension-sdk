@@ -134,9 +134,8 @@ fn a_call_resumes_on_another_instance() {
     let pages = GatedPages::new(0);
     let host = Host {
         engine: &pool,
-        http: runtime.http(),
+        imports: runtime.imports(),
         transport: &pages,
-        external_sources: runtime.external_sources(),
     };
     tokio.block_on(async {
         let metadata = metadata("fetch_pages", &[("pages", 1)]);

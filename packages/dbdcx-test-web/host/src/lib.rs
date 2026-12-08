@@ -2,14 +2,15 @@
 //!
 //! It runs in the host worker of the page. The extension's instances run in instance workers on one shared
 //! `WebAssembly.Memory`; `src/engine.ts` passes them in as a [`JsEngine`] whose calls are promises, so calls on
-//! different instances run in parallel. The extension's HTTP imports reach the `http_*` exports of this module through
-//! the host worker, into one table per run.
+//! different instances run in parallel. The functions of the host that the extension imports reach [`call_import`]
+//! through the host worker, with one set of tables per run.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
@@ -18,13 +19,12 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::coroutine::{self, Options, Run};
 use dbdcx_test_core::functions::{self, Kind};
-use dbdcx_test_core::http::RawRequest;
 use dbdcx_test_core::interfaces::functions::table_function::{
     Executor, WorkStep, WorkStepLocal, executor, work_step_local,
 };
 use dbdcx_test_core::{
-    Call, Engine, EngineExt, Error, ExternalSourceFile, ExternalSourceTable, Heap, Host, HttpRequest, HttpResponse,
-    HttpTable, Resource, ResourceTable, SecretTable, Status, Transport, Value, Wait,
+    Call, Engine, EngineExt, Error, ExternalSourceFile, Heap, Host, HttpRequest, HttpResponse, Imports, Resource,
+    ResourceTable, Status, Transport, Value, Wait,
 };
 use js_sys::{Array, BigInt, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
@@ -104,12 +104,22 @@ impl Heap for JsHeap {
 /// The engine of the host core on top of the instance workers.
 struct WebEngine {
     js: JsEngine,
-    heap: JsHeap,
+    extension: Rc<Extension>,
+}
+
+impl WebEngine {
+    fn host<'a>(&'a self, transport: &'a dyn Transport) -> Host<'a> {
+        Host {
+            engine: self,
+            imports: &self.extension.imports,
+            transport,
+        }
+    }
 }
 
 impl Engine for WebEngine {
     fn heap(&self) -> &dyn Heap {
-        &self.heap
+        &self.extension.heap
     }
 
     fn instances(&self) -> usize {
@@ -117,7 +127,7 @@ impl Engine for WebEngine {
     }
 
     fn resources(&self) -> &Mutex<ResourceTable> {
-        &RESOURCES
+        &self.extension.resources
     }
 
     fn yield_flag(&self, instance: usize) -> u32 {
@@ -175,70 +185,38 @@ impl Transport for FetchTransport {
     }
 }
 
-/// The requests of the extension under test; reset by every run.
-static HTTP: LazyLock<Mutex<HttpTable>> = LazyLock::new(Mutex::default);
-
-/// The resources of the extension under test; reset by every run.
-static RESOURCES: LazyLock<Mutex<ResourceTable>> = LazyLock::new(Mutex::default);
-
-/// The secrets that the extension under test can read; reset by every run.
-static SECRETS: LazyLock<Mutex<SecretTable>> = LazyLock::new(Mutex::default);
-
-/// The external sources that the extension under test can read; reset by every run.
-static EXTERNAL_SOURCES: LazyLock<Mutex<ExternalSourceTable>> = LazyLock::new(Mutex::default);
+/// The extension of a run: its heap, what its imports work on, and its resources.
+struct Extension {
+    heap: JsHeap,
+    imports: Imports,
+    resources: Mutex<ResourceTable>,
+}
 
 thread_local! {
-    /// The heap that the functions of the host read and write.
-    static IMPORT_HEAP: RefCell<Option<JsHeap>> = const { RefCell::new(None) };
+    /// The extension of the last run, for the functions that it imports.
+    static EXTENSION: RefCell<Option<Rc<Extension>>> = const { RefCell::new(None) };
 }
 
-/// Runs a function of the host on the heap of the extension.
-fn with_heap(f: impl FnOnce(&dyn Heap) -> dbdcx_test_core::Result<()>) -> Result<(), JsError> {
-    IMPORT_HEAP
-        .with_borrow(|heap| match heap {
-            Some(heap) => f(heap),
-            None => Err(Error::new("no extension runs")),
-        })
+/// Runs a function that the extension imports.
+fn with_extension<T>(f: impl FnOnce(&Extension) -> dbdcx_test_core::Result<T>) -> Result<T, JsError> {
+    let extension = EXTENSION.with_borrow(|extension| extension.clone());
+    extension
+        .ok_or_else(|| Error::new("no extension runs"))
+        .and_then(|extension| f(&extension))
         .map_err(|error| JsError::new(&error.0))
 }
 
-fn http_table() -> dbdcx_test_core::Result<MutexGuard<'static, HttpTable>> {
-    HTTP.lock().map_err(|_| Error::new("the HTTP table is poisoned"))
-}
-
-fn external_sources() -> dbdcx_test_core::Result<MutexGuard<'static, ExternalSourceTable>> {
-    EXTERNAL_SOURCES
-        .lock()
-        .map_err(|_| Error::new("the external sources are poisoned"))
-}
-
-/// Runs a function of the host that does not need the heap on the external sources.
-fn with_external_sources<T>(
-    f: impl FnOnce(&mut ExternalSourceTable) -> dbdcx_test_core::Result<T>,
-) -> Result<T, JsError> {
-    external_sources()
-        .and_then(|mut table| f(&mut table))
-        .map_err(|error| JsError::new(&error.0))
-}
-
-/// Prepares a run: fresh tables and the heap of its engine.
+/// Prepares a run, with fresh tables.
 fn begin(js: &JsEngine) -> WebEngine {
-    if let Ok(mut table) = HTTP.lock() {
-        *table = HttpTable::default();
-    }
-    if let Ok(mut table) = SECRETS.lock() {
-        *table = SecretTable::default();
-    }
-    if let Ok(mut table) = EXTERNAL_SOURCES.lock() {
-        *table = ExternalSourceTable::default();
-    }
-    if let Ok(mut table) = RESOURCES.lock() {
-        *table = ResourceTable::default();
-    }
-    IMPORT_HEAP.set(Some(JsHeap(js.memory())));
+    let extension = Rc::new(Extension {
+        heap: JsHeap(js.memory()),
+        imports: Imports::default(),
+        resources: Mutex::default(),
+    });
+    EXTENSION.set(Some(extension.clone()));
     WebEngine {
         js: js.clone(),
-        heap: JsHeap(js.memory()),
+        extension,
     }
 }
 
@@ -246,18 +224,16 @@ fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
     let _ = Reflect::set(object, &key.into(), &value.into());
 }
 
-fn requests(summary: &Object) {
-    let (live, dropped) = HTTP.lock().map(|t| (t.live(), t.dropped())).unwrap_or_default();
+fn requests(engine: &WebEngine, summary: &Object) {
+    let Extension { imports, resources, .. } = &*engine.extension;
+    let (live, dropped) = imports.http().map(|t| (t.live(), t.dropped())).unwrap_or_default();
     set(summary, "liveRequests", live as u32);
     set(summary, "droppedRequests", dropped as u32);
-    set(
-        summary,
-        "liveResources",
-        RESOURCES.lock().map(|t| t.live()).unwrap_or_default() as u32,
-    );
+    let live = resources.lock().map(|t| t.live()).unwrap_or_default();
+    set(summary, "liveResources", live as u32);
 }
 
-fn summarize(run: &Run) -> Object {
+fn summarize(engine: &WebEngine, run: &Run) -> Object {
     let summary = Object::new();
     let columns: Array = run
         .description
@@ -310,9 +286,14 @@ fn summarize(run: &Run) -> Object {
     set(
         &summary,
         "liveExternalSources",
-        EXTERNAL_SOURCES.lock().map(|t| t.live()).unwrap_or_default() as u32,
+        engine
+            .extension
+            .imports
+            .external_sources()
+            .map(|t| t.live())
+            .unwrap_or_default() as u32,
     );
-    requests(&summary);
+    requests(engine, &summary);
     summary
 }
 
@@ -326,12 +307,7 @@ type CallSite = (Resource<Executor>, Resource<WorkStep>, Resource<WorkStepLocal>
 /// Prepares a call site.
 async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<CallSite> {
     let transport = FetchTransport(engine.js.clone());
-    let host = Host {
-        engine,
-        http: &HTTP,
-        transport: &transport,
-        external_sources: &EXTERNAL_SOURCES,
-    };
+    let host = engine.host(&transport);
     let executor = functions::prepare_executor(host, executor::PREPARE, metadata).await?;
     let first = host.complete(executor::BEGIN_WORK, executor, &[]).await?;
     let step = first.ok_or_else(|| Error::new("no work step"))?.step;
@@ -393,16 +369,10 @@ pub fn run_call_site(
             locals: locals as usize,
             inputs: input_batches(&inputs).map_err(to_js)?,
         };
-        let host = Host {
-            engine: &engine,
-            http: &HTTP,
-            transport: &transport,
-            external_sources: &EXTERNAL_SOURCES,
-        };
-        let run = coroutine::run_call_site(host, &metadata, &options)
+        let run = coroutine::run_call_site(engine.host(&transport), &metadata, &options)
             .await
             .map_err(to_js)?;
-        Ok(summarize(&run).into())
+        Ok(summarize(&engine, &run).into())
     })
 }
 
@@ -503,8 +473,8 @@ pub fn run_table_call(
                 let get = |key: &str| Reflect::get(&entry.get(1), &key.into()).map_err(js_error);
                 let scope = get("scope")?.as_string().unwrap_or_default();
                 let fields = string_entries(&Object::from(get("fields")?))?;
-                let mut table = SECRETS.lock().map_err(|_| Error::new("the secrets are poisoned"))?;
-                table.bind(binding, &scope, &borrowed(&fields));
+                let imports = &engine.extension.imports;
+                imports.secrets()?.bind(binding, &scope, &borrowed(&fields));
                 bindings.push((entry.get(0).as_string().unwrap_or_default(), binding));
             }
             let strings: Vec<String> = arguments.iter().filter_map(|argument| argument.as_string()).collect();
@@ -521,19 +491,14 @@ pub fn run_table_call(
                 let files = external_source_files(&Array::from(&argument))?;
                 let binding = position as u32 + 1;
                 metadata = functions::with_external_sources(&metadata, position, binding, Some(&files))?;
-                external_sources()?.bind(binding, Some(files));
+                engine.extension.imports.external_sources()?.bind(binding, Some(files));
             }
             let options = Options {
                 locals: locals as usize,
                 ..Options::default()
             };
-            let host = Host {
-                engine: &engine,
-                http: &HTTP,
-                transport: &FetchTransport(js),
-                external_sources: &EXTERNAL_SOURCES,
-            };
-            coroutine::run_call_site(host, &metadata, &options).await
+            let transport = FetchTransport(js);
+            coroutine::run_call_site(engine.host(&transport), &metadata, &options).await
         };
         let run = run.await.map_err(to_js)?;
         let rows = Array::new();
@@ -542,7 +507,7 @@ pub fn run_table_call(
                 rows.push(&row);
             }
         }
-        let summary = summarize(&run);
+        let summary = summarize(&engine, &run);
         set(&summary, "rows", rows);
         Ok(summary.into())
     })
@@ -572,7 +537,7 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
             engine.drop(0, step).await?;
             engine.drop(0, executor).await?;
             let summary = Object::new();
-            requests(&summary);
+            requests(&engine, &summary);
             Ok(summary)
         };
         Ok(run.await.map_err(to_js)?.into())
@@ -589,11 +554,11 @@ pub fn resume_on_another_instance(js: JsEngine) -> Promise {
             let metadata = functions::metadata("fetch_pages", &[("pages", 1)])?;
             let (executor, step, local) = call_site(&engine, &metadata).await?;
             start_http_wait(&engine, local).await?;
-            let started = http_table()?.take_started();
+            let started = engine.extension.imports.http()?.take_started();
             let transport = FetchTransport(js.clone());
             for (id, request) in started {
                 let response = transport.send(request).await;
-                http_table()?.complete(id, response);
+                engine.extension.imports.http()?.complete(id, response);
             }
             let other = 1 % engine.instances();
             let output = match engine.resume(other, work_step_local::WORK, local).await? {
@@ -615,153 +580,41 @@ pub fn resume_on_another_instance(js: JsEngine) -> Promise {
     })
 }
 
-// The interface `dbdcx:runtime/http`, called by the host worker on behalf of the instance workers. The arguments are
-// the core values of the function; its result goes to the address in the last one.
-
-#[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
-pub fn http_start(
-    method: u32,
-    method_length: u32,
-    url: u32,
-    url_length: u32,
-    headers: u32,
-    headers_length: u32,
-    has_body: u32,
-    body: u32,
-    body_length: u32,
-    has_secret: u32,
-    secret: u32,
-    result: u32,
-) -> Result<(), JsError> {
-    let request = RawRequest {
-        method: (method, method_length),
-        url: (url, url_length),
-        headers: (headers, headers_length),
-        body: (has_body, body, body_length),
-        secret: (has_secret, secret),
+/// Calls a function of `dbdcx:runtime` that the extension imports, on behalf of an instance worker. The arguments are
+/// its core values: numbers and, for 64 bits, bigints. Returns its result, or 0.
+#[wasm_bindgen(js_name = callImport)]
+pub fn call_import(interface: &str, name: &str, arguments: Array) -> Result<u32, JsError> {
+    let argument = |argument: JsValue| match argument.dyn_into::<BigInt>() {
+        Ok(value) => u64::try_from(BigInt::as_uint_n(64.0, &value)).map(Value::I64),
+        Err(value) => Ok(Value::I32(value.as_f64().unwrap_or_default() as i64 as u32)),
     };
-    with_heap(|heap| http_table()?.start(heap, request, result))
+    let arguments = arguments.iter().map(argument).collect::<Result<Vec<_>, _>>();
+    let arguments = arguments.map_err(|_| JsError::new("an argument has more than 64 bits"))?;
+    with_extension(|extension| extension.imports.call(&extension.heap, interface, name, &arguments))
 }
 
-#[wasm_bindgen]
-pub fn http_get_response(id: u32, headers: u32, length: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| http_table()?.get_response(heap, id, (headers, length), result))
-}
+// The resources of the extension, called by the host worker like the function above. The id is the type of the
+// resource, `resource_id` of the host core.
 
-#[wasm_bindgen]
-pub fn http_read_body(id: u32, into: u32, length: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| http_table()?.read_body(heap, id, (into, length), result))
-}
-
-#[wasm_bindgen]
-pub fn http_close(id: u32) -> Result<(), JsError> {
-    with_heap(|_| {
-        http_table()?.close(id);
-        Ok(())
+fn with_resources<T>(f: impl FnOnce(&mut ResourceTable) -> dbdcx_test_core::Result<T>) -> Result<T, JsError> {
+    with_extension(|extension| {
+        let resources = extension.resources.lock();
+        f(&mut *resources.map_err(|_| Error::new("the resources are poisoned"))?)
     })
 }
-
-/// The interface `dbdcx:runtime/secrets`.
-#[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
-pub fn secrets_read(
-    binding: u32,
-    field: u32,
-    field_length: u32,
-    has_url: u32,
-    url: u32,
-    url_length: u32,
-    into: u32,
-    length: u32,
-    result: u32,
-) -> Result<(), JsError> {
-    with_heap(|heap| {
-        let secrets = SECRETS.lock().map_err(|_| Error::new("the secrets are poisoned"))?;
-        let url = (has_url, url, url_length);
-        secrets.read(heap, binding, (field, field_length), url, (into, length), result)
-    })
-}
-
-// The interface `dbdcx:runtime/external-sources`. The functions that open or start something return its handle.
-
-#[wasm_bindgen]
-pub fn external_sources_open_random_reader(binding: u32, index: u32) -> Result<u32, JsError> {
-    with_external_sources(|table| Ok(table.open_random_reader(binding, index)))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_open_stream_reader(binding: u32, index: u32) -> Result<u32, JsError> {
-    with_external_sources(|table| Ok(table.open_stream_reader(binding, index)))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_opened(reader: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| external_sources()?.opened(heap, reader, result))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_size(reader: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| external_sources()?.size(heap, reader, result))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_start_read(reader: u32, offset: u64, length: u32) -> Result<u32, JsError> {
-    with_external_sources(|table| table.start_read(reader, offset, length))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_get_read(read: u32, into: u32, length: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| external_sources()?.get_read(heap, read, (into, length), result))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_next(stream: u32, into: u32, length: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| external_sources()?.next(heap, stream, (into, length), result))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_start_skip(stream: u32, length: u64) -> Result<u32, JsError> {
-    with_external_sources(|table| table.start_skip(stream, length))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_get_skip(skip: u32, result: u32) -> Result<(), JsError> {
-    with_heap(|heap| external_sources()?.get_skip(heap, skip, result))
-}
-
-#[wasm_bindgen]
-pub fn external_sources_release(handle: u32) -> Result<(), JsError> {
-    with_external_sources(|table| {
-        table.release(handle);
-        Ok(())
-    })
-}
-
-// The resources of the extension, called by the host worker like the functions above; these return a number. The
-// id is the type of the resource, `resource_id` of the host core.
 
 #[wasm_bindgen]
 pub fn resource_new(id: &str, address: u32) -> Result<u32, JsError> {
-    let mut resources = RESOURCES
-        .lock()
-        .map_err(|_| JsError::new("the resources are poisoned"))?;
-    Ok(resources.insert(id, address))
+    with_resources(|resources| Ok(resources.insert(id, address)))
 }
 
 #[wasm_bindgen]
 pub fn resource_rep(id: &str, handle: u32) -> Result<u32, JsError> {
-    let resources = RESOURCES
-        .lock()
-        .map_err(|_| JsError::new("the resources are poisoned"))?;
-    resources.address(id, handle).map_err(|error| JsError::new(&error.0))
+    with_resources(|resources| resources.address(id, handle))
 }
 
 /// Removes a resource; returns the address for its destructor.
 #[wasm_bindgen]
 pub fn resource_remove(id: &str, handle: u32) -> Result<u32, JsError> {
-    let mut resources = RESOURCES
-        .lock()
-        .map_err(|_| JsError::new("the resources are poisoned"))?;
-    resources.remove(id, handle).map_err(|error| JsError::new(&error.0))
+    with_resources(|resources| resources.remove(id, handle))
 }

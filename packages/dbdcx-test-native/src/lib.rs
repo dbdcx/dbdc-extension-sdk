@@ -14,17 +14,15 @@ use wasmtime::{Result, bail, ensure, format_err};
 
 mod call;
 pub mod client;
-mod external_sources;
 pub mod functions;
 mod heap;
-pub mod http;
+mod imports;
 pub mod pool;
 mod resources;
-mod secrets;
 pub mod trampoline;
 
 use dbdcx_test_core::interfaces::runtime::heap::YIELD_FLAG;
-use dbdcx_test_core::{ExternalSourceTable, ResourceTable, SecretTable};
+use dbdcx_test_core::{ExternalSourceTable, HttpTable, Imports, ResourceTable, SecretTable};
 pub use dbdcx_test_core::{Report, Status, Wait};
 pub use heap::Heap;
 
@@ -59,9 +57,7 @@ pub struct Runtime {
     heap: Heap,
     linker: Linker<()>,
     reservations: Arc<Mutex<Reservations>>,
-    http: Arc<Mutex<http::HttpTable>>,
-    secrets: Arc<Mutex<SecretTable>>,
-    external_sources: Arc<Mutex<ExternalSourceTable>>,
+    imports: Arc<Imports>,
     resources: Arc<Mutex<ResourceTable>>,
     options: RuntimeOptions,
 }
@@ -110,13 +106,9 @@ impl Runtime {
         let memory_type = shared_memory_import(&module)?;
         let heap = Heap::new(SharedMemory::new(&engine, memory_type)?);
         let reservations = Arc::new(Mutex::new(Reservations::default()));
-        let http = Arc::new(Mutex::new(http::HttpTable::default()));
         let mut linker = host_functions(&engine, &module, &heap, &reservations)?;
-        http::define(&mut linker, &heap, &http)?;
-        let secrets = Arc::new(Mutex::new(SecretTable::default()));
-        secrets::define(&mut linker, &heap, &secrets)?;
-        let external_sources = Arc::new(Mutex::new(ExternalSourceTable::default()));
-        external_sources::define(&mut linker, &heap, &external_sources)?;
+        let imports = Arc::new(Imports::default());
+        imports::define(&mut linker, &module, &heap, &imports)?;
         let resources = Arc::new(Mutex::new(ResourceTable::default()));
         if options.address_handles {
             resources::define_addresses(&mut linker, &module)?;
@@ -129,9 +121,7 @@ impl Runtime {
             heap,
             linker,
             reservations,
-            http,
-            secrets,
-            external_sources,
+            imports,
             resources,
             options,
         })
@@ -145,19 +135,24 @@ impl Runtime {
         &self.engine
     }
 
+    /// What the functions that the extension imports work on.
+    pub fn imports(&self) -> &Imports {
+        &self.imports
+    }
+
     /// The HTTP requests of the runtime (`dbdcx:runtime/http`).
-    pub fn http(&self) -> &Arc<Mutex<http::HttpTable>> {
-        &self.http
+    pub fn http(&self) -> &Mutex<HttpTable> {
+        &self.imports.http
     }
 
     /// The secrets that the extension can read (`dbdcx:runtime/secrets`).
-    pub fn secrets(&self) -> &Arc<Mutex<SecretTable>> {
-        &self.secrets
+    pub fn secrets(&self) -> &Mutex<SecretTable> {
+        &self.imports.secrets
     }
 
     /// The external sources that the extension can read (`dbdcx:runtime/external-sources`).
-    pub fn external_sources(&self) -> &Arc<Mutex<ExternalSourceTable>> {
-        &self.external_sources
+    pub fn external_sources(&self) -> &Mutex<ExternalSourceTable> {
+        &self.imports.external_sources
     }
 
     /// The resources of the extension, which the host has not dropped yet.
