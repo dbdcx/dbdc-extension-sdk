@@ -7,7 +7,7 @@ use dbdcx_test_core::functions::{Input, Kind, batch, parse_description, with_inp
 use dbdcx_test_native::functions::table_function::{executor, input_step, input_step_local, planner};
 use dbdcx_test_native::functions::{input_step_arguments, metadata};
 use dbdcx_test_native::pool::Pool;
-use dbdcx_test_native::{Instance, RuntimeOptions, Status, Wait};
+use dbdcx_test_native::{Instance, RuntimeOptions, Wait};
 
 use common::{GatedPages, load, try_run};
 
@@ -135,7 +135,7 @@ fn a_waiting_morsel_keeps_its_input_buffer() {
         assert!(format!("{error:?}").contains("not in the buffer"), "{error:?}");
         let arguments = [buffer.offset.into(), length.into()];
         let status = owner.start(input_step_local::CONSUME, local, &arguments).unwrap();
-        assert!(matches!(status, Status::Waiting(Wait::Http(_))), "{status:?}");
+        assert!(matches!(status.wait(), Some(Wait::Http(_))), "{status:?}");
         assert_eq!(
             reserve(&mut owner).length,
             0,

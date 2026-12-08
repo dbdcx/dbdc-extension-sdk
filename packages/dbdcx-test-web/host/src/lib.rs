@@ -550,9 +550,10 @@ pub fn run_table_call(
 
 /// Starts a morsel that waits on HTTP on instance 0.
 async fn start_http_wait(engine: &WebEngine, local: Resource<WorkStepLocal>) -> dbdcx_test_core::Result<()> {
-    match engine.start(0, work_step_local::WORK, local, &[]).await? {
-        Status::Waiting(Wait::Http(_)) => Ok(()),
-        other => Err(Error::new(format!("expected an HTTP wait, got {other:?}"))),
+    let status = engine.start(0, work_step_local::WORK, local, &[]).await?;
+    match status.wait() {
+        Some(Wait::Http(_)) => Ok(()),
+        _ => Err(Error::new(format!("expected an HTTP wait, got {status:?}"))),
     }
 }
 

@@ -166,13 +166,13 @@ fn a_resource_has_one_call_at_a_time() {
     let (work, finish) = (work_step_local::WORK, work_step_local::FINISH);
     assert!(owner.resume(work, site.local).is_err(), "nothing to resume");
     let status = owner.start(work, site.local, &[]).unwrap();
-    assert!(matches!(status, Status::Waiting(Wait::Http(_))), "{status:?}");
+    assert!(matches!(status.wait(), Some(Wait::Http(_))), "{status:?}");
     assert!(owner.start(work, site.local, &[]).is_err(), "`work` waits");
     assert!(owner.start(finish, site.local, &[]).is_err(), "`work` waits");
     assert!(owner.resume(finish, site.local).is_err(), "another function waits");
     let status = owner.resume(work, site.local).unwrap();
     assert!(
-        matches!(status, Status::Waiting(Wait::Http(_))),
+        matches!(status.wait(), Some(Wait::Http(_))),
         "resumed early, it waits again: {status:?}"
     );
     owner.drop_call_site(site).unwrap();

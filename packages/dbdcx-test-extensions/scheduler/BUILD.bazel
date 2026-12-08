@@ -7,7 +7,10 @@ dbdcx_rust(
     srcs = ["src/lib.rs"],
     crate_name = "dbdcx_scheduler",
     visibility = ["//visibility:public"],
-    deps = ["//packages/dbdcx-test-extensions/common"],
+    deps = [
+        "//packages/dbdcx-test-extensions/common",
+        "@crates//:futures",
+    ],
 )
 
 rustfmt_test()

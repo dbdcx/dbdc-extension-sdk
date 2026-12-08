@@ -59,6 +59,59 @@ fn every_instance_runs_and_waiting_morsels_hold_none() {
 }
 
 #[test]
+fn a_morsel_waits_for_several_requests() {
+    const PAGES: usize = 12;
+    const AHEAD: usize = 4;
+    let runtime = load("scheduler", RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
+    let pages = GatedPages::new(AHEAD);
+    let settings = [("pages", PAGES as i64), ("ahead", AHEAD as i64)];
+    let run = run(&pool, &pages, &metadata("prefetch_pages", &settings), 1);
+
+    let mut outputs = run.outputs.clone();
+    outputs.sort();
+    let mut expected: Vec<_> = (0..PAGES).map(|page| format!("page {page}").into_bytes()).collect();
+    expected.sort();
+    assert_eq!(outputs, expected, "every page is emitted once");
+    assert!(pages.opened(), "one local had {AHEAD} requests in flight: {run:?}");
+    assert_eq!(run.max_waiting, 1, "there is one morsel: {run:?}");
+    let http = runtime.http().lock().unwrap();
+    assert_eq!((http.max_pending(), http.live()), (AHEAD, 0));
+    drop(http);
+    pool.release().unwrap();
+}
+
+#[test]
+fn a_call_goes_on_with_the_first_response() {
+    let runtime = load("scheduler", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let work = work_step_local::WORK;
+    let settings = [("pages", 3), ("ahead", 2)];
+    let site = owner.call_site(&metadata("prefetch_pages", &settings)).unwrap();
+    let started = owner.start(work, site.local, &[]).unwrap();
+    assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
+
+    // The second response is the first to arrive: its page is emitted, and a third request takes its place
+    let response = HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: b"page 1".to_vec(),
+    };
+    runtime.http().lock().unwrap().complete(2, response);
+    let output = owner.resume(work, site.local).unwrap();
+    assert_eq!(output, Status::Output(b"page 1".to_vec()));
+    let status = owner.resume(work, site.local).unwrap();
+    let Status::Waiting(waits) = &status else {
+        panic!("expected a wait: {status:?}");
+    };
+    assert_eq!(waits.len(), 2, "{status:?}");
+    assert!([1, 3].iter().all(|id| waits.contains(&Wait::Http(*id))), "{status:?}");
+
+    owner.drop_call_site(site).unwrap();
+    assert_eq!(runtime.http().lock().unwrap().live(), 0, "canceling dropped both");
+}
+
+#[test]
 fn morsels_on_different_instances_run_at_the_same_time() {
     // Each morsel waits until the other arrived: they finish only if two instances run them in parallel
     let runtime = load("scheduler", RuntimeOptions::default());
@@ -96,7 +149,7 @@ fn a_call_resumes_on_another_instance() {
 
         // Waits on instance 0 ...
         let work = work_step_local::WORK;
-        let Status::Waiting(Wait::Http(request)) = pool.start(0, work, local, &[]).await.unwrap() else {
+        let Some(Wait::Http(request)) = pool.start(0, work, local, &[]).await.unwrap().wait() else {
             panic!("expected an HTTP wait");
         };
         let response = HttpResponse {

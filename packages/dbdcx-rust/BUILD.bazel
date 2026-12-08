@@ -34,12 +34,14 @@ rust_library(
 rust_test(
     name = "unit_test",
     crate = ":dbdcx",
+    deps = ["@crates//:futures"],
 )
 
 # Includes what must not compile
 rust_doc_test(
     name = "doc_test",
     crate = ":dbdcx",
+    deps = ["@crates//:futures"],
 )
 
 rustfmt_test()

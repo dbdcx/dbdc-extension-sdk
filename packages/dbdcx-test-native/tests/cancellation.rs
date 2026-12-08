@@ -34,14 +34,14 @@ fn a_morsel_is_canceled_wherever_it_waits() {
     let pages = metadata("fetch_pages", &[("pages", 1)]);
     let site = owner.call_site(&pages).unwrap();
     let status = owner.start(work, site.local, &[]).unwrap();
-    assert!(matches!(status, Status::Waiting(Wait::Http(_))), "{status:?}");
+    assert!(matches!(status.wait(), Some(Wait::Http(_))), "{status:?}");
     assert_eq!(live_requests(&runtime), 1);
     owner.drop_call_site(site).unwrap();
     assert_eq!(live_requests(&runtime), 0, "canceling dropped the request");
 
     // For the host to take its output
     let site = owner.call_site(&pages).unwrap();
-    let Status::Waiting(Wait::Http(request)) = owner.start(work, site.local, &[]).unwrap() else {
+    let Some(Wait::Http(request)) = owner.start(work, site.local, &[]).unwrap().wait() else {
         panic!("expected an HTTP wait");
     };
     answer(&runtime, request, b"page 0");
@@ -54,7 +54,7 @@ fn a_morsel_is_canceled_wherever_it_waits() {
     let site = owner.call_site(&wait).unwrap();
     let setter = YieldSetter::start(runtime.heap(), vec![owner.yield_flag()]);
     let status = owner.start(work, site.local, &[]).unwrap();
-    assert_eq!(status, Status::Waiting(Wait::Turn));
+    assert_eq!(status.wait(), Some(Wait::Turn));
     drop(setter);
     owner.drop_call_site(site).unwrap();
 }
@@ -66,8 +66,8 @@ fn start<R: ResourceType, T: Outcome>(
     resource: Resource<R>,
     arguments: &[Value],
 ) -> u32 {
-    match owner.start(function, resource, arguments).unwrap() {
-        Status::Waiting(Wait::Http(request)) => request,
+    match owner.start(function, resource, arguments).unwrap().wait() {
+        Some(Wait::Http(request)) => request,
         _ => panic!("expected {} to wait on HTTP", function.name),
     }
 }

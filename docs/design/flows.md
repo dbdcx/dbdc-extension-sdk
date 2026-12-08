@@ -151,7 +151,8 @@ The work steps that follow an input step, its tail, run like those of `begin-wor
 
 A function that waits returns: the instance is free, what the function keeps is in the heap, and its `-resume` continues
 it on any instance. The diagram shows a morsel. `describe`, `prepare`, `begin-work` and `finish` of a step have the same
-states without Output. The functions contract has the full sequence of a table function.
+states without Output. A call that waits for several things is resumed when the first is ready. The functions contract
+has the full sequence of a table function.
 
 ```mermaid
 stateDiagram-v2

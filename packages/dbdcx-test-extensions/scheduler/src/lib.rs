@@ -13,6 +13,7 @@ use dbdcx::functions::{
     WorkStep,
 };
 use dbdcx_test_extension_common::{fetch_page, no_columns, setting, spin_until_yield_requested};
+use futures::stream::{self, TryStreamExt};
 
 /// Metric of wait_for_yield_request: how often it yielded.
 const YIELDS: u32 = 1;
@@ -55,6 +56,56 @@ impl WorkStep for FetchPages {
         }
         cx.emit(fetch_page(cx, page).await?.into_bytes()).await?;
         cx.progress(1);
+        Ok(Morsel::More)
+    }
+}
+
+/// Like `fetch_pages`, but one morsel fetches every page, `ahead` at the same time, and emits each when it is there.
+/// Settings: `pages`, `ahead`.
+pub struct PrefetchPages {
+    pages: u32,
+    ahead: usize,
+    claimed: AtomicBool,
+}
+
+impl Function for PrefetchPages {
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        no_columns()
+    }
+
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self {
+            pages: u32::try_from(setting(metadata, "pages")?).map_err(|_| Error::new("too many pages"))?,
+            ahead: usize::try_from(setting(metadata, "ahead")?).map_err(|_| Error::new("too many requests"))?,
+            claimed: AtomicBool::new(false),
+        })
+    }
+
+    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
+        Ok(Some(self.boxed()))
+    }
+}
+
+impl WorkStep for PrefetchPages {
+    type LocalState = ();
+
+    fn options(&self) -> StepOptions {
+        StepOptions::new("prefetch")
+            .unit(Unit::Items)
+            .estimate(self.pages.into())
+    }
+
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        if self.claimed.swap(true, Ordering::Relaxed) {
+            return Ok(Morsel::Done);
+        }
+        let host = cx.host();
+        let requests = stream::iter((0..self.pages).map(|page| Ok(fetch_page(&host, page))));
+        let mut pages = requests.try_buffer_unordered(self.ahead);
+        while let Some(page) = pages.try_next().await? {
+            cx.emit(page.into_bytes()).await?;
+            cx.progress(1);
+        }
         Ok(Morsel::More)
     }
 }
@@ -152,6 +203,7 @@ impl WorkStep for WaitForYieldRequest {
 
 dbdcx::export! {
     table "fetch_pages" => FetchPages,
+    table "prefetch_pages" => PrefetchPages,
     table "rendezvous" => Rendezvous,
     table "wait_for_yield_request" => WaitForYieldRequest,
 }

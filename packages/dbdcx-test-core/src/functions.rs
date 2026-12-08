@@ -26,7 +26,18 @@ pub enum Status<T> {
     Done(T),
     /// Offered output, copied by the host; the call continues with its `-resume`.
     Output(Vec<u8>),
-    Waiting(Wait),
+    /// For one of these.
+    Waiting(Vec<Wait>),
+}
+
+impl<T> Status<T> {
+    /// What the call waits for, if it is only one thing.
+    pub fn wait(&self) -> Option<Wait> {
+        match self {
+            Self::Waiting(waits) => <[Wait; 1]>::try_from(&waits[..]).ok().map(|[wait]| wait),
+            _ => None,
+        }
+    }
 }
 
 /// What a function that may wait returns.
@@ -71,7 +82,7 @@ impl Outcome for Described {
     fn status(self, heap: &dyn Heap) -> Result<Status<Vec<u8>>> {
         match self {
             Self::Done(description) => copy(heap, description).map(Status::Done),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }
@@ -83,7 +94,7 @@ impl Outcome for Completion {
     fn status(self, _: &dyn Heap) -> Result<Status<()>> {
         match self {
             Self::Done => Ok(Status::Done(())),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }
@@ -95,7 +106,7 @@ impl Outcome for NextStep {
     fn status(self, _: &dyn Heap) -> Result<Status<Option<AnnouncedStep>>> {
         match self {
             Self::Done(step) => Ok(Status::Done(step)),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }
@@ -110,7 +121,7 @@ impl Outcome for Evaluated {
                 result: Some(copy(heap, column.values)?),
                 ..Morsel::new(column.report)
             })),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }
@@ -122,7 +133,7 @@ impl Outcome for Reported {
     fn status(self, _: &dyn Heap) -> Result<Status<Morsel>> {
         match self {
             Self::Done(report) => Ok(Status::Done(Morsel::new(report))),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }
@@ -135,7 +146,7 @@ impl Outcome for Emitted {
         match self {
             Self::Done(report) => Ok(Status::Done(Morsel::new(report))),
             Self::Output(output) => copy(heap, output).map(Status::Output),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }
@@ -152,7 +163,7 @@ impl Outcome for Worked {
                 ..Morsel::new(report)
             })),
             Self::Output(output) => copy(heap, output).map(Status::Output),
-            Self::Waiting(wait) => Ok(Status::Waiting(wait)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => failed(message),
         }
     }

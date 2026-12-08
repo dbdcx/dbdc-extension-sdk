@@ -179,11 +179,14 @@ fn run_locals(
                     let bytes = component.runtime().heap().read(output.offset, output.length).unwrap();
                     run.lock().unwrap().outputs.push(bytes);
                 }
-                Worked::Waiting(Wait::Http(request)) => answer(component, request),
-                Worked::Waiting(Wait::Turn) => {}
-                Worked::Waiting(Wait::ExternalSource(handle)) => {
-                    component.runtime().external_sources().lock().unwrap().complete(handle)
-                }
+                // One is enough
+                Worked::Waiting(waits) => match waits[waits.len() - 1] {
+                    Wait::Http(request) => answer(component, request),
+                    Wait::Turn => {}
+                    Wait::ExternalSource(handle) => {
+                        component.runtime().external_sources().lock().unwrap().complete(handle)
+                    }
+                },
                 Worked::More(_) => local.suspended_on = None,
                 Worked::Failed(message) => panic!("{message}"),
                 Worked::Done(_) => {
@@ -287,6 +290,19 @@ fn a_waiting_local_continues_on_another_thread() {
     assert_eq!(outputs, expected);
     assert!(run.migrations > 0, "no local changed its thread");
     assert_eq!(component.runtime().http().lock().unwrap().live(), 0);
+}
+
+#[test]
+fn a_local_waits_for_several_requests() {
+    let component = load("scheduler");
+    let call = metadata("prefetch_pages", &[("pages", 12), ("ahead", 4)]).unwrap();
+    let mut outputs = run_table(&component, &call, 2, 1).outputs;
+    outputs.sort();
+    let mut expected: Vec<_> = (0..12).map(|page| format!("page {page}").into_bytes()).collect();
+    expected.sort();
+    assert_eq!(outputs, expected);
+    let http = component.runtime().http().lock().unwrap();
+    assert_eq!((http.max_pending(), http.live()), (4, 0));
 }
 
 #[test]
@@ -428,7 +444,7 @@ fn dropping_a_local_cancels_it() {
         let locals = trampoline.dbdcx_functions_table_function().work_step_local();
         locals.call_work(&mut *store, local)
     });
-    assert!(matches!(worked.unwrap(), Worked::Waiting(Wait::Http(_))));
+    assert!(matches!(worked.unwrap(), Worked::Waiting(waits) if matches!(waits[..], [Wait::Http(_)])));
     assert_eq!(component.runtime().http().lock().unwrap().live(), 1);
     drop_resource(&mut own, &mut owner, local);
     assert_eq!(component.runtime().http().lock().unwrap().live(), 0);

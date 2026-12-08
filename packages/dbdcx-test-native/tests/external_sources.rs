@@ -7,7 +7,7 @@ use dbdcx_test_core::functions::{string_output, table_metadata, with_external_so
 use dbdcx_test_core::{Error, ExternalSourceFile};
 use dbdcx_test_native::functions::table_function::work_step_local;
 use dbdcx_test_native::pool::Pool;
-use dbdcx_test_native::{Runtime, RuntimeOptions, Status, Wait};
+use dbdcx_test_native::{Runtime, RuntimeOptions, Wait};
 
 use common::{GatedPages, load, try_run};
 
@@ -169,7 +169,7 @@ fn every_operation_waits_and_is_canceled_with_its_local() {
             let work = work_step_local::WORK;
             let mut status = owner.start(work, site.local, &[]).unwrap();
             for (wait, live) in expected.iter().enumerate().take(canceled + 1) {
-                let Status::Waiting(Wait::ExternalSource(handle)) = status else {
+                let Some(Wait::ExternalSource(handle)) = status.wait() else {
                     panic!("{access}, wait {wait}: {status:?}");
                 };
                 assert_eq!(table.lock().unwrap().live(), *live, "{access}, wait {wait}");

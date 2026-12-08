@@ -105,6 +105,10 @@ stack is empty again, and what the morsel keeps is in the heap, as a stackless c
 frame) or a state machine. So a waiting morsel holds no instance, no stack and no thread, and can resume on any
 instance. Many morsels can wait on HTTP while a few instances run.
 
+A morsel can also wait for several things at once and go on with the first that is ready. In Rust these are the usual
+combinators of futures, e.g. `buffer_unordered` for requests that are sent ahead. The futures of a morsel run one after
+the other, on the instance that resumed it: they overlap waits, while locals run computations in parallel.
+
 The functions around the morsels work the same way: describing a call, preparing an executor, step or local, beginning
 work and finishing a step may wait on HTTP or yield, but not offer output. A resource has one call at a time, and
 dropping the resource cancels it.

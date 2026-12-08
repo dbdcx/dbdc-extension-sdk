@@ -26,7 +26,7 @@ crate.spec(package = "arrow-cast", default_features = False, version = "=60.1.0"
 crate.spec(package = "arrow-ipc", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-schema", default_features = False, version = "=60.1.0")
 
-# The coroutine scheduler of the host core (FuturesUnordered)
+# The coroutine scheduler of the host core (FuturesUnordered), and functions that wait for several things at once
 crate.spec(package = "futures", default_features = False, features = ["alloc", "async-await"], version = "0.3")
 
 # The memory limits of an extension module, read by hosts that create its memory (the browser host module)

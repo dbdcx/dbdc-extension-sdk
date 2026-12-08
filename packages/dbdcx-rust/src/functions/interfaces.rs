@@ -94,7 +94,7 @@ impl From<Progress<()>> for wit::Completion {
     fn from(progress: Progress<()>) -> Self {
         match progress {
             Progress::Done(()) => Self::Done,
-            Progress::Waiting(wait) => Self::Waiting(wait),
+            Progress::Waiting(waits) => Self::Waiting(waits),
             Progress::Failed(message) => Self::Failed(message),
             Progress::Output(_) => Self::Failed(NO_OUTPUT.into()),
         }
@@ -105,7 +105,7 @@ impl From<Progress<Option<BoxedWorkStep>>> for table_function::NextStep {
     fn from(progress: Progress<Option<BoxedWorkStep>>) -> Self {
         match progress {
             Progress::Done(step) => Self::Done(step.map(announce)),
-            Progress::Waiting(wait) => Self::Waiting(wait),
+            Progress::Waiting(waits) => Self::Waiting(waits),
             Progress::Failed(message) => Self::Failed(message),
             Progress::Output(_) => Self::Failed(NO_OUTPUT.into()),
         }
@@ -116,7 +116,7 @@ impl From<Progress<scalar_function::Column>> for scalar_function::Evaluated {
     fn from(progress: Progress<scalar_function::Column>) -> Self {
         match progress {
             Progress::Done(column) => Self::Done(column),
-            Progress::Waiting(wait) => Self::Waiting(wait),
+            Progress::Waiting(waits) => Self::Waiting(waits),
             Progress::Failed(message) => Self::Failed(message),
             Progress::Output(_) => Self::Failed(NO_OUTPUT.into()),
         }
@@ -127,7 +127,7 @@ impl From<Progress<wit::Report>> for scalar_function::Reported {
     fn from(progress: Progress<wit::Report>) -> Self {
         match progress {
             Progress::Done(report) => Self::Done(report),
-            Progress::Waiting(wait) => Self::Waiting(wait),
+            Progress::Waiting(waits) => Self::Waiting(waits),
             Progress::Failed(message) => Self::Failed(message),
             Progress::Output(_) => Self::Failed(NO_OUTPUT.into()),
         }
@@ -139,7 +139,7 @@ impl From<Progress<Done>> for table_function::Emitted {
         match progress {
             Progress::Done(done) => Self::Done(done.report),
             Progress::Output(output) => Self::Output(output),
-            Progress::Waiting(wait) => Self::Waiting(wait),
+            Progress::Waiting(waits) => Self::Waiting(waits),
             Progress::Failed(message) => Self::Failed(message),
         }
     }
@@ -151,7 +151,7 @@ impl From<Progress<Done>> for table_function::Worked {
             Progress::Done(done) if done.exhausted => Self::Done(done.report),
             Progress::Done(done) => Self::More(done.report),
             Progress::Output(output) => Self::Output(output),
-            Progress::Waiting(wait) => Self::Waiting(wait),
+            Progress::Waiting(waits) => Self::Waiting(waits),
             Progress::Failed(message) => Self::Failed(message),
         }
     }
@@ -214,7 +214,7 @@ impl<E: Extension, K: FunctionKind> Planner<E, K> {
                 *lock(&self.description) = Some(document);
                 wit::Described::Done(buffer)
             }
-            Progress::Waiting(wait) => wit::Described::Waiting(wait),
+            Progress::Waiting(waits) => wit::Described::Waiting(waits),
             Progress::Failed(message) => wit::Described::Failed(message),
             Progress::Output(_) => wit::Described::Failed(NO_OUTPUT.into()),
         }

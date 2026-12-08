@@ -42,6 +42,25 @@
 //! #     }
 //! # }
 //! ```
+//!
+//! An operation can wait for several things at once, with the combinators of the crate `futures`. This morsel has 8
+//! requests in flight and emits each response when it is there. [`Reporter::host`] sends them, because `emit` needs the
+//! context for itself:
+//!
+//! ```
+//! # use dbdcx::{Error, functions::{Context, Morsel}, runtime::http::Request};
+//! use futures::stream::{self, StreamExt};
+//!
+//! # async fn work(urls: &[String], cx: &mut Context) -> Result<Morsel, Error> {
+//! let host = cx.host();
+//! let requests = stream::iter(urls).map(|url| host.http(Request::get(url)));
+//! let mut responses = requests.buffer_unordered(8);
+//! while let Some(response) = responses.next().await {
+//!     cx.emit(response?.body).await?;
+//! }
+//! # Ok(Morsel::Done)
+//! # }
+//! ```
 
 mod interfaces;
 mod model;
@@ -100,7 +119,7 @@ pub trait Function: Sized + Send + Sync + 'static {
 
 /// What every asynchronous operation can ask of the host: HTTP, external sources and yielding. `describe_call`, the
 /// prepare operations, `begin_work` and the `finish` of a step get only this: they neither emit nor report.
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct HostContext(());
 
 impl HostContext {
@@ -154,6 +173,12 @@ pub struct Reporter {
 }
 
 impl Reporter {
+    /// The same access to the host, which does not borrow the morsel's. For what goes on while the morsel emits or
+    /// reports, e.g. requests that are sent ahead.
+    pub fn host(&self) -> HostContext {
+        self.host
+    }
+
     /// Adds work done, in the step's unit.
     pub fn progress(&mut self, delta: u64) {
         self.progress += delta;

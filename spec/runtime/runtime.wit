@@ -6,7 +6,8 @@ interface types {
     /// A range of the shared heap that stays where it is: Arrow streams and FlatBuffers.
     record buffer { offset: u32, length: u32 }
 
-    /// Why a call returned before it was done. The host calls the function's `…-resume` when the reason is gone.
+    /// Why a call returned before it was done. A call returns a list of them, which is not empty: the host calls the
+    /// function's `…-resume` when one of the reasons is gone.
     variant wait {
         /// The HTTP request with this id.
         http(u32),
@@ -31,7 +32,7 @@ interface heap {
     yield-flag: func() -> u32;
 }
 
-/// Implemented by the host. Nothing waits: while something is `pending`, the extension returns `waiting(http(id))`.
+/// Implemented by the host. Nothing waits: while something is `pending`, the extension waits for `http(id)`.
 ///
 /// The host never allocates in the shared heap: what its functions return is numbers, or goes into a buffer of the
 /// extension.
@@ -99,7 +100,7 @@ interface secrets {
 ///
 /// Everything is asynchronous, and no function waits. Those that open or start something return its resource at once and
 /// never fail. The others return the outcome, also the errors of opening and starting. While it is `pending`, the
-/// extension returns `waiting(external-source(handle))`, and calls the function again when it is resumed.
+/// extension waits for `external-source(handle)`, and calls the function again when it is resumed.
 ///
 /// The resources belong to the host. Every instance can use them, and no two of them have the same handle. Dropping one
 /// releases it and cancels what is left of it.

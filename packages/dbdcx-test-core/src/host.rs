@@ -35,12 +35,31 @@ impl Host<'_> {
     }
 
     /// Does what a call waits for with this handle of `dbdcx:runtime/external-sources`.
-    pub(crate) fn complete_external_source(&self, handle: u32) -> Result<()> {
+    fn complete_external_source(&self, handle: u32) -> Result<()> {
         let sources = self.external_sources.lock();
         sources
             .map_err(|_| Error::new("the sources are poisoned"))?
             .complete(handle);
         Ok(())
+    }
+
+    /// Whether a call that waits for one of these can go on. What it waits for at external sources is done then.
+    pub(crate) fn is_ready(&self, waits: &[Wait]) -> Result<bool> {
+        if waits.is_empty() {
+            return Err(Error::new("a call waits for nothing"));
+        }
+        let mut ready = false;
+        for wait in waits {
+            ready |= match wait {
+                Wait::Turn => true,
+                Wait::ExternalSource(handle) => {
+                    self.complete_external_source(*handle)?;
+                    true
+                }
+                Wait::Http(request) => !self.requests()?.is_pending(*request),
+            };
+        }
+        Ok(ready)
     }
 
     /// Calls a function of a resource and runs it to its end, while nothing else runs on the runtime: waits for its
@@ -62,12 +81,10 @@ impl Host<'_> {
             }
             match status {
                 Status::Done(done) => return Ok(done),
-                Status::Waiting(Wait::Turn) => {}
-                Status::Waiting(Wait::ExternalSource(handle)) => self.complete_external_source(handle)?,
-                Status::Waiting(Wait::Http(request)) => {
-                    while self.requests()?.is_pending(request) {
+                Status::Waiting(waits) => {
+                    while !self.is_ready(&waits)? {
                         let Some((id, response)) = responses.next().await else {
-                            return Err(Error::new(format!("request {request} was never sent")));
+                            return Err(Error::new(format!("{waits:?}: the requests were never sent")));
                         };
                         self.requests()?.complete(id, response);
                     }

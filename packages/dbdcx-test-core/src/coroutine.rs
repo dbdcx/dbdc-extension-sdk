@@ -2,12 +2,12 @@
 //!
 //! The coroutine keeps every idle instance busy with a ready morsel: calls on different instances run at the same time,
 //! each instance runs one call at a time. A morsel that waits on HTTP is put aside; its request runs concurrently as a
-//! future of the transport. When a request completes, the morsels waiting on it are ready again and resume on whichever
-//! instance is idle. Outputs are taken and external sources are read at once, yields go to the back of the queue.
-//! Between events the coroutine hands the thread back: to tokio natively, to the event loop of a Web Worker in
-//! browsers.
+//! future of the transport. When a request completes, the morsels waiting on it are ready again, also if they wait on
+//! others too, and resume on whichever instance is idle. Outputs are taken and external sources are read at once,
+//! yields go to the back of the queue. Between events the coroutine hands the thread back: to tokio natively, to the
+//! event loop of a Web Worker in browsers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -336,7 +336,8 @@ async fn run_locals<L: Local>(
     let mut ready: VecDeque<Job<L>> = locals.into_iter().map(|local| morsels.next(local)).collect();
     let mut active = ready.len();
     let mut idle: VecDeque<usize> = (0..engine.instances()).collect();
-    let mut waiting: HashMap<u32, Vec<Job<L>>> = HashMap::new();
+    // Each with what it waits for, of which one is enough
+    let mut waiting: Vec<(Vec<Wait>, Job<L>)> = Vec::new();
     let mut running: FuturesUnordered<Running<L>> = FuturesUnordered::new();
     let mut responses: FuturesUnordered<Response> = FuturesUnordered::new();
 
@@ -375,7 +376,8 @@ async fn run_locals<L: Local>(
         let (instance, job, status) = match event {
             Event::Response(request, response) => {
                 lock()?.complete(request, response);
-                ready.extend(waiting.remove(&request).unwrap_or_default());
+                let woken = waiting.extract_if(.., |(waits, _)| waits.contains(&Wait::Http(request)));
+                ready.extend(woken.map(|(_, job)| job));
                 continue;
             }
             Event::Call(finished) => finished,
@@ -408,22 +410,19 @@ async fn run_locals<L: Local>(
                 run.outputs.push(output);
                 ready.push_back(suspended);
             }
-            Status::Waiting(Wait::Turn) => {
-                run.yields += 1;
-                ready.push_back(suspended);
-            }
-            Status::Waiting(Wait::ExternalSource(handle)) => {
-                run.external_source_waits += 1;
-                host.complete_external_source(handle)?;
-                ready.push_back(suspended);
-            }
-            Status::Waiting(Wait::Http(request)) => {
-                run.http_waits += 1;
-                if lock()?.is_pending(request) {
-                    waiting.entry(request).or_default().push(suspended);
-                    run.max_waiting = run.max_waiting.max(waiting.values().map(Vec::len).sum());
-                } else {
+            Status::Waiting(waits) => {
+                for wait in &waits {
+                    match wait {
+                        Wait::Turn => run.yields += 1,
+                        Wait::ExternalSource(_) => run.external_source_waits += 1,
+                        Wait::Http(_) => run.http_waits += 1,
+                    }
+                }
+                if host.is_ready(&waits)? {
                     ready.push_back(suspended);
+                } else {
+                    waiting.push((waits, suspended));
+                    run.max_waiting = run.max_waiting.max(waiting.len());
                 }
             }
         }

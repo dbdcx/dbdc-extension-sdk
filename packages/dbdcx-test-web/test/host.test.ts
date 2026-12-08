@@ -51,6 +51,25 @@ describe('the host module', () => {
         assertEqual(run.liveResources, 0, 'the host dropped every resource');
     });
 
+    it('resumes a morsel that waits for several requests', async () => {
+        const pages = 12;
+        const ahead = 4;
+        const run = await host.run<RunSummary>('runCallSite', {
+            extension: extension('scheduler'),
+            base,
+            instances: 2,
+            name: 'prefetch_pages',
+            settings: { pages, ahead },
+            locals: 1,
+            gateRequests: ahead,
+        });
+        const expected = Array.from({ length: pages }, (_, page) => `page ${page}`).sort();
+        assertEqual([...run.outputs].sort(), expected, 'every page is emitted once');
+        assert(run.gateOpened, `one local had ${ahead} requests in flight`);
+        assertEqual(run.maxWaiting, 1, 'there is one morsel');
+        assertEqual(run.liveRequests, 0, 'the extension dropped every request');
+    });
+
     it('runs morsels at the same time in different instance workers', async () => {
         // Each morsel waits until the other arrived: they finish only if two workers run them in parallel
         const run = await host.run<RunSummary>('runCallSite', {

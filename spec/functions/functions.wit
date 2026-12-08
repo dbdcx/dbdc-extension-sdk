@@ -11,11 +11,11 @@ package dbdcx:functions@0.1.0;
 interface types {
     use dbdcx:runtime/types@0.1.0.{buffer, wait};
 
-    variant completion { done, waiting(wait), failed(string) }
+    variant completion { done, waiting(list<wait>), failed(string) }
     variant described {
         /// A `Description` FlatBuffer, valid until the planner is dropped.
         done(buffer),
-        waiting(wait),
+        waiting(list<wait>),
         failed(string),
     }
 
@@ -105,9 +105,9 @@ interface scalar-function {
         report: report,
     }
 
-    variant evaluated { done(column), waiting(wait), failed(string) }
+    variant evaluated { done(column), waiting(list<wait>), failed(string) }
 
-    variant reported { done(report), waiting(wait), failed(string) }
+    variant reported { done(report), waiting(list<wait>), failed(string) }
 }
 
 /// Table functions: any number of table inputs, and work steps.
@@ -234,13 +234,13 @@ interface table-function {
         estimated-total: option<u64>,
     }
 
-    variant next-step { done(option<announced-step>), waiting(wait), failed(string) }
+    variant next-step { done(option<announced-step>), waiting(list<wait>), failed(string) }
 
     variant emitted {
         done(report),
         /// An Arrow stream, unchanged until the host resumes the call.
         output(buffer),
-        waiting(wait),
+        waiting(list<wait>),
         failed(string),
     }
 
@@ -250,7 +250,7 @@ interface table-function {
         /// This local has nothing left to do.
         done(report),
         output(buffer),
-        waiting(wait),
+        waiting(list<wait>),
         failed(string),
     }
 }

@@ -310,7 +310,7 @@ publish the crates, the CLI binaries and the C++ package.
 
 - Breaking inputs in parallel in the test hosts: they consume one input after the other, which the contract allows.
 - Preparing locals in parallel in the test hosts: they prepare one after the other, so HTTP waits add up.
-- Wait-any for HTTP fan-out, and consuming several inputs at once with backpressure.
+- Consuming several inputs at once with backpressure.
 - Component Model native async for the trampoline, if a host needs it.
 - Spilling materialized state beyond the guest heap.
 - Go: the TinyGo GC scans only its own instance, which breaks a heap shared by several instances.
