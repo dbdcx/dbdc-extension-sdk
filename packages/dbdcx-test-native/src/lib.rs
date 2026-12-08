@@ -256,11 +256,6 @@ impl Instance {
         Ok(())
     }
 
-    /// Asks the instance to yield (runtime contract, Yield Flag).
-    pub fn request_yield(&self) -> Result<()> {
-        self.heap.write_u32(self.yield_flag, 1)
-    }
-
     /// The address of the yield flag, for a host thread that sets it.
     pub fn yield_flag(&self) -> u32 {
         self.yield_flag

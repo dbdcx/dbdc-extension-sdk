@@ -86,11 +86,6 @@ impl HttpTable {
         }
     }
 
-    /// Whether a request is still live (not dropped by the guest).
-    pub fn is_live(&self, id: u32) -> bool {
-        self.requests.contains_key(&id)
-    }
-
     /// The most requests that waited for their responses at the same time.
     pub fn max_pending(&self) -> usize {
         self.max_pending

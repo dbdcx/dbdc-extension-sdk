@@ -49,14 +49,6 @@ impl Heap {
         self.write(offset, &value.to_le_bytes())
     }
 
-    pub fn read_u64(&self, offset: u32) -> Result<u64> {
-        Ok(u64::from_le_bytes(self.read(offset, 8)?.try_into().unwrap()))
-    }
-
-    pub fn write_u16(&self, offset: u32, value: u16) -> Result<()> {
-        self.write(offset, &value.to_le_bytes())
-    }
-
     pub fn write_u64(&self, offset: u32, value: u64) -> Result<()> {
         self.write(offset, &value.to_le_bytes())
     }
