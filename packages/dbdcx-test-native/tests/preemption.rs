@@ -11,9 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dbdcx_test_core::Resource;
-use dbdcx_test_core::execution::Phase;
+use dbdcx_test_core::interfaces::runtime::task_execution::{Worker, worker};
 use dbdcx_test_native::functions::metadata;
-use dbdcx_test_native::functions::table_function::{Executor, executor};
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Wait};
 use wasmtime::UpdateDeadline;
 
@@ -50,14 +49,11 @@ impl Drop for Ticker {
     }
 }
 
-/// A call that spins until its yield flag is set, before it starts.
-fn spinning(runtime: &Runtime, owner: &mut Instance) -> Resource<Executor> {
-    runtime.imports().execution().unwrap().begin(Phase::Running {
-        scalar: false,
-        parallelism: 1,
-        inputs: vec![],
-    });
-    owner.with_metadata(&metadata("spin_until_flag", &[])).unwrap()
+/// A worker that spins until its yield flag is set, before it starts.
+fn spinning(runtime: &Runtime, owner: &mut Instance) -> Resource<Worker> {
+    let call = metadata("spin_until_flag", &[]);
+    let (_, status) = runtime.begin(owner, &call, vec![]).unwrap();
+    runtime.create_worker(owner, status).unwrap()
 }
 
 #[test]
@@ -78,7 +74,7 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
                 tokio::task::yield_now().await;
             }
         });
-        let status = owner.start_async(executor::RUN, call).await.unwrap();
+        let status = owner.start_async(worker::RUN, call).await.unwrap();
         task.abort();
         (status, turns.load(Ordering::Relaxed))
     });
@@ -107,7 +103,7 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
                 tokio::task::yield_now().await;
             }
         });
-        let status = owner.start_async(executor::RUN, call).await.unwrap();
+        let status = owner.start_async(worker::RUN, call).await.unwrap();
         release.abort();
         status
     });
@@ -133,7 +129,7 @@ fn a_deadline_traps_the_call() {
     });
     owner.store_mut().set_epoch_deadline(1);
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    let error = tokio.block_on(owner.start_async(executor::RUN, call)).unwrap_err();
+    let error = tokio.block_on(owner.start_async(worker::RUN, call)).unwrap_err();
     // The shared heap may now be inconsistent: a host discards the whole runtime
     assert!(format!("{error:?}").contains("interrupt"), "{error:?}");
 }

@@ -10,10 +10,7 @@ EXTENSIONS = {
     ],
     "external_sources": ["external_sources"],
     "inputs": ["inputs"],
-    "lifecycle": [
-        "lifecycle",
-        "scheduler",
-    ],
+    "lifecycle": ["lifecycle"],
     "preemption": ["preemption"],
     "scheduler": ["scheduler"],
     "secrets": ["secrets"],

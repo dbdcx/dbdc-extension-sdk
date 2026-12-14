@@ -11,7 +11,7 @@ in custom sections, which engines ignore:
 
 ```
 xlsx.wasm                         a core module: the extension
-├── imports                       the shared memory `env.memory`, tasks, inputs and output, HTTP, …, WASI threads
+├── imports                       the shared memory `env.memory`, morsels, inputs and output, HTTP, …, WASI threads
 ├── exports                       the functions of the WIT interfaces, the thread attach
 ├── code, data, …
 ├── section "dbdcx-manifest"      a FlatBuffer: name, version, capabilities, settings, secret types
@@ -115,13 +115,13 @@ A native host can call the exports directly, too. With the trampoline it has typ
    trampoline are compiled independently, each once.
 6. **Implement its imports.** For hosts in Rust, `spec/bindgen trampoline-host` generates this from the WIT: every
    function calls the export of the module with the same name and reads the result from the heap.
-7. **Instantiate the trampoline** once for every executor and every task.
+7. **Instantiate the trampoline** once for every executor and every worker.
 
 The module and the trampoline are never linked to each other. They meet in the host:
 
 ```
 host ── run() ──► trampoline ── run() ──► generated code ── run() ──► instance of the module
-                  a component              of the host                 that the task stays on
+                  a component              of the host                 that the worker stays on
 ```
 
 Arrow batches and documents do not take this path. The functions pass their addresses, and the host reads and writes
@@ -129,8 +129,8 @@ them in the heap.
 
 ### One trampoline per coroutine
 
-An instance of a component runs one call at a time, like an executor or a task does. So each of them has a trampoline of
-its own, in a `Store` of its own, and several run in parallel. The trampoline is bound to no thread, but its resource
+An instance of a component runs one call at a time, like an executor or a worker does. So each of them has a trampoline
+of its own, in a `Store` of its own, and several run in parallel. The trampoline is bound to no thread, but its resource
 stays on its instance of the module. `tests/trampoline.rs` of `dbdcx-test-native` has a scheduler with a thread per
 instance as an example.
 

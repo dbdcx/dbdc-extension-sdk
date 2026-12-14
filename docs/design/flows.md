@@ -24,13 +24,14 @@ sequenceDiagram
     P->>R: drop the planner
     P->>P: plan the query with the schema and the input modes
     P->>E: plan, with plan_data
-    E->>R: executor(Metadata + plan_data): run
+    E->>R: executor(Metadata + plan_data): next
 ```
 
 ## A Call Runs
 
 The metadata travel once more, to the `executor`, now with the plan data; the guest copies what it keeps, the host frees
-them with the executor. `run` is one coroutine: whatever it waits for, it returns, and the host resumes it.
+them with the executor. The executor returns one task after the other. It is one coroutine: whatever it waits for, it
+returns, and the host resumes it.
 
 ```mermaid
 sequenceDiagram
@@ -42,67 +43,68 @@ sequenceDiagram
     H->>R: executor: constructor(metadata)
     R->>H: [resource-new]executor(address) → handle
     R-->>H: handle
-    H->>R: executor: run
+    H->>R: executor: next
     opt the function loads something, e.g. a model
         R-->>H: waiting(http request)
         Note over H: sends the request
-        H->>R: executor: run-resume
+        H->>R: executor: next-resume
     end
-    R->>H: tasks.share(bytes) → 1
-    R->>H: tasks.spawn(body, argument) → pending-task, several times
-    R-->>H: waiting(task) or done
-    Note over H: the call ends when run and all tasks are done
+    loop until there are no more tasks
+        R-->>H: task(body, state, work, max-workers)
+        Note over H: workers do the work, see A Task
+        H->>R: heap: alloc(n), write the results of the workers
+        H->>R: executor: next
+        R->>H: tasks.take-result → buffer, for each of them
+    end
+    R-->>H: done
     H->>R: drop the executor, heap: free(metadata)
 ```
 
 ## A Task
 
-The host creates a task on the instance that it chooses. Its result goes back to the one who spawned it.
+The host creates workers on the instances that it chooses, as long as there is work that nobody took.
 
 ```mermaid
 sequenceDiagram
-    participant R as Main instance
     participant H as Host
     participant A as Instance A
-    R->>H: tasks.spawn(body, argument) → pending-task 1
-    Note over H: copies the argument, queues the task
-    R-->>H: waiting(task 1)
-    H->>A: heap: alloc(n), write the argument
-    H->>A: task: constructor(body, argument), run
-    opt the argument names shared state that the instance does not have yet
-        A->>H: tasks.get-shared(1) → pending
-        A-->>H: waiting(shared 1)
-        H->>A: heap: alloc(n), write the state
-        H->>A: task: run-resume
-        A->>H: tasks.get-shared(1) → ready(buffer)
-        Note over A: keeps it for other tasks on this instance
-    end
+    participant B as Instance B
+    Note over H: the task has morsels 1, 2 and 3
+    H->>A: heap: alloc(n), write the state
+    H->>A: worker: constructor(body, state), run
+    A->>H: tasks.next-morsel → pending
+    A-->>H: waiting(morsel)
+    H->>A: heap: alloc(n), write morsel 1
+    H->>A: worker: run-resume
+    A->>H: tasks.next-morsel → ready(morsel 1)
+    Note over H: a thread is free: another worker joins
+    H->>B: the same with morsel 2
+    A->>H: tasks.next-morsel, like above → ready(morsel 3)
+    B->>H: tasks.next-morsel, like above → end
+    B-->>H: done(result)
+    Note over H: copies the result, drops the worker
+    A->>H: tasks.next-morsel, like above → end
     A-->>H: done(result)
-    Note over H: copies the result
-    H->>A: drop the task, heap: free(argument)
-    H->>R: heap: alloc(n), write the result
-    H->>R: executor: run-resume
-    R->>H: pending-task 1.get → finished(result)
-    Note over R: the result belongs to the extension
+    Note over H: no work and no workers are left: the task is finished
 ```
 
 ## A Batch And Its Output
 
-`run` or a task asks for a batch. The host writes it into the memory of that instance before it resumes the coroutine,
-and the guest decodes it in place. The output is offered in the memory of the guest: the host can pass it on without a
-copy, because it does not change until the host says that it is taken.
+A worker asks for a batch of the input that its task reads. The host writes it into the memory of the instance before it
+resumes the worker, and the guest decodes it in place. The output is offered in the memory of the guest: the host can
+pass it on without a copy, because it does not change until the host says that it is taken.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
     participant M as Memory of the instance
-    participant R as run or a task
-    R->>H: execution.produce-batch(0) → pending
-    R-->>H: waiting(input 0)
+    participant R as Worker
+    R->>H: execution.produce-batch → pending
+    R-->>H: waiting(input)
     Note over H: takes a batch of the input's pipeline
     H->>M: heap: alloc(n), write the batch (Arrow IPC stream)
     H->>R: run-resume
-    R->>H: produce-batch-resume(0) → ready(buffer)
+    R->>H: produce-batch-resume → ready(buffer)
     R->>M: decode the batch in place, build an output stream
     R->>H: consume-batch(output) → false
     R-->>H: waiting(output)
@@ -110,7 +112,7 @@ sequenceDiagram
     H->>R: run-resume
     R->>H: consume-batch-resume → true
     R->>M: free the output
-    R->>H: produce-batch(0) → pending
+    R->>H: produce-batch → pending
 ```
 
 ## Instances
@@ -136,28 +138,27 @@ sequenceDiagram
     H->>O: dbdcx_thread_join(thread handle)
 ```
 
-## A Table Function: Phases
+## A Table Function: One Task After The Other
 
-What a function does is its own code. This is a join: each phase spawns tasks, and the code of `run` between them runs
-alone. Any part may wait.
+What a function does is its own code. This is a join: workers do the tasks, and the code of the executor between them
+runs alone. Any part may wait.
 
 ```mermaid
 flowchart TD
-    run[run] --> build
+    next[executor: first task] --> build
     subgraph build [read the breaking input 1]
-        b1[task: collect] & b2[task: collect] & b3[task: collect]
+        b1[worker: collect] & b2[worker: collect] & b3[worker: collect]
     end
-    build -- results --> merge[run: build the hash table]
-    merge --> share[run: share it, every instance loads it once]
-    share --> probe
+    build -- results --> merge[executor: build the hash table, the state of the next task]
+    merge --> probe
     subgraph probe [read the pipelined input 0]
-        p1[task: probe, emit] & p2[task: probe, emit] & p3[task: probe, emit]
+        p1[worker: probe, emit] & p2[worker: probe, emit] & p3[worker: probe, emit]
     end
-    probe --> done[the call is done]
+    probe --> done[executor: done]
 ```
 
-The host decides how many of the tasks run at the same time. On one thread they run one after the other, and in turns
-where they wait.
+The host decides how many workers each task has, and can change that while they work. On one thread, one worker reads
+the whole input.
 
 ## A Call That Waits
 
@@ -166,9 +167,9 @@ A function that waits returns: its instance is free for others, what the functio
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Running: run
+    [*] --> Running: run or next
     Running --> Waiting: waiting(reasons)
-    Waiting --> Running: one reason is gone → run-resume
+    Waiting --> Running: one reason is gone → -resume
     Waiting --> Canceled: dropped
     Running --> [*]: done or failed
     Canceled --> [*]
@@ -225,7 +226,7 @@ sequenceDiagram
     participant R as Runtime
     participant H as Host
     participant S as s3://bucket/report.xlsx
-    H->>R: executor(Metadata: argument 0 is {binding 7, sources: [report.xlsx]}): run
+    H->>R: executor(Metadata: argument 0 is {binding 7, sources: [report.xlsx]})
     R->>H: open-random-reader(7, 0) → random-reader
     R->>H: random-reader.opened() → pending
     R-->>H: the call returns waiting(external-source random-reader)

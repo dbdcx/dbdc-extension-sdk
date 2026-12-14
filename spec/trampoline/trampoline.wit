@@ -2,8 +2,8 @@
 /// the extension, which is a core module.
 ///
 /// The host creates the instances of the module, and instantiates the trampoline as often as it needs. The resources of a
-/// trampoline belong to it, and a trampoline runs one call at a time. So a host gives every executor and every task a
-/// trampoline of its own, which calls the instance of the module that the executor or the task stays on.
+/// trampoline belong to it, and a trampoline runs one call at a time. So a host gives every executor and every worker a
+/// trampoline of its own, which calls the instance of the module that the executor or the worker stays on.
 package dbdcx:trampoline@0.1.0;
 
 /// The trampoline exports what it imports, and passes every call on. The host implements the imports with the functions

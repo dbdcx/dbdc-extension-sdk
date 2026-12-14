@@ -1,13 +1,15 @@
 //! The interfaces `scalar-function` and `table-function` of `spec/functions/functions.wit`, for every [`Extension`].
-//! Both have the same shape: a planner and an executor, each with one function that may wait. Dropping a resource cancels
+//! Both have the same shape: a planner, and an executor that returns one task after the other. Dropping a resource cancels
 //! its call.
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use super::model::Metadata;
+use super::tasks::{Scheduler, Slot};
 use super::{Extension, Registration};
-use crate::bindings::dbdcx::functions::types::{Completion, Described};
+use crate::bindings::dbdcx::functions::types::{Described, NextResult};
 use crate::bindings::dbdcx::runtime::types::Buffer;
 use crate::bindings::exports::dbdcx::functions::{scalar_function, table_function};
 use crate::runtime::Error;
@@ -77,6 +79,7 @@ impl<E: Extension, const SCALAR: bool> Planner<E, SCALAR> {
 pub struct Executor<E, const SCALAR: bool> {
     metadata: Buffer,
     call: Call<()>,
+    slot: Rc<Slot>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -85,27 +88,40 @@ impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
         Self {
             metadata,
             call: Call::default(),
+            slot: Rc::default(),
             extension: PhantomData,
         }
     }
 
-    fn start(&self) -> Completion {
-        completion(self.call.start(|| {
-            let (function, metadata) = metadata::<E, SCALAR>(self.metadata)?;
-            Ok((function.run)(metadata))
-        }))
+    /// `run` begins, or goes on because its task is finished.
+    fn start(&self) -> NextResult {
+        self.result(match self.slot.finish_task() {
+            Ok(true) => self.call.resume(),
+            Ok(false) => self.call.start(|| {
+                let (function, metadata) = metadata::<E, SCALAR>(self.metadata)?;
+                Ok((function.run)(metadata, Scheduler::new(self.slot.clone())))
+            }),
+            Err(Error(message)) => Progress::Failed(message),
+        })
     }
 
-    fn resume(&self) -> Completion {
-        completion(self.call.resume())
+    fn resume(&self) -> NextResult {
+        match self.slot.is_running() {
+            true => NextResult::Failed("a task runs, so there is no call to resume".into()),
+            false => self.result(self.call.resume()),
+        }
     }
-}
 
-fn completion(progress: Progress<()>) -> Completion {
-    match progress {
-        Progress::Done(()) => Completion::Done,
-        Progress::Waiting(waits) => Completion::Waiting(waits),
-        Progress::Failed(message) => Completion::Failed(message),
+    fn result(&self, progress: Progress<()>) -> NextResult {
+        match progress {
+            Progress::Done(()) => NextResult::Done,
+            // Also if `run` waits for something else at the same time: it looks for that when the task is finished
+            Progress::Waiting(waits) => match self.slot.take_task() {
+                Some(task) => NextResult::Task(task),
+                None => NextResult::Waiting(waits),
+            },
+            Progress::Failed(message) => NextResult::Failed(message),
+        }
     }
 }
 
@@ -135,11 +151,11 @@ macro_rules! export_kind {
                 Self::create(metadata)
             }
 
-            fn run(&self) -> Completion {
+            fn next(&self) -> NextResult {
                 self.start()
             }
 
-            fn run_resume(&self) -> Completion {
+            fn next_resume(&self) -> NextResult {
                 self.resume()
             }
         }

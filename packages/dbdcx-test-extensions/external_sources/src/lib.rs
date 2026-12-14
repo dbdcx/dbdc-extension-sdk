@@ -5,7 +5,8 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, HostContext, Metadata, Unit};
+use dbdcx::arrow_buffer::Buffer;
+use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Unit, Worker};
 use dbdcx::runtime::external_sources::ExternalSource;
 use dbdcx_test_extension_common::{from_bytes, to_bytes};
 
@@ -42,7 +43,7 @@ async fn read_pieces(cx: &HostContext, source: &ExternalSource) -> Result<Vec<u8
     }
 }
 
-/// One row `<path>: <content>` per source, which is a task. Reads sources with random access in both ways. The name
+/// One row `<path>: <content>` per source, which is a morsel. Reads sources with random access in both ways. The name
 /// of the column is the first line of the first source, which planning reads.
 pub struct ReadExternalSources;
 
@@ -68,38 +69,40 @@ impl Function for ReadExternalSources {
         })
     }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let sources = metadata.external_sources(0)?.len() as u32;
-        cx.estimate(sources.into());
-        let metadata = cx.share(metadata.bytes())?;
-        for source in 0..sources {
-            cx.spawn(read_source, &to_bytes([metadata, source].map(u64::from)))?;
-        }
-        Ok(())
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        let sources = metadata.external_sources(0)?.len() as u64;
+        scheduler.estimate(sources);
+        let mut task = Task::new(read_sources)
+            .state(metadata.bytes())
+            .morsels((0..sources).map(|source| to_bytes([source])));
+        scheduler.schedule_task(&mut task).await
     }
 }
 
-/// Gets the metadata of the call, which are shared, and the number of the source.
-async fn read_source(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
-    let [metadata, source] = from_bytes(argument)?;
-    let metadata = Metadata::parse(cx.load(metadata as u32).await?.to_vec())?;
+/// Gets the metadata of the call; a morsel is the number of a source.
+async fn read_sources(metadata: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let metadata = Metadata::parse(metadata.to_vec())?;
     let column = metadata.plan_data().ok_or("the plan data is missing")?;
+    let column = String::from_utf8_lossy(column);
     let sources = metadata.external_sources(0)?;
-    let source = sources.get(source as usize).ok_or("there is no such source")?;
-    let content = read_stream(cx, source).await?;
-    if source.random_access && read_pieces(cx, source).await? != content {
-        return Err(Error::new("the reader and the stream return different bytes"));
+    while let Some(source) = worker.next_morsel().await? {
+        let [source] = from_bytes(&source)?;
+        let source = sources.get(source as usize).ok_or("there is no such source")?;
+        let content = read_stream(worker, source).await?;
+        if source.random_access && read_pieces(worker, source).await? != content {
+            return Err(Error::new("the reader and the stream return different bytes"));
+        }
+        let row = format!("{}: {}", source.path, String::from_utf8_lossy(&content));
+        emit_row(worker, &column, &row).await?;
+        worker.progress(1);
     }
-    let row = format!("{}: {}", source.path, String::from_utf8_lossy(&content));
-    emit_row(cx, &String::from_utf8_lossy(column), &row).await?;
-    cx.progress(1);
     Ok(Vec::new())
 }
 
-async fn emit_row(cx: &mut Context, column: &str, value: &str) -> Result<(), Error> {
+async fn emit_row(worker: &mut Worker, column: &str, value: &str) -> Result<(), Error> {
     let values = Arc::new(StringArray::from(vec![value])) as ArrayRef;
     let batch = RecordBatch::try_from_iter([(column, values)]).map_err(|e| Error::new(e.to_string()))?;
-    cx.emit_batch(&batch).await
+    worker.emit_batch(&batch).await
 }
 
 /// One row with a range of the first source in its first argument. The others are strings: `random` or `stream`, the
@@ -112,23 +115,31 @@ impl Function for ReadExternalRange {
         Description::from_schema(&Schema::new(vec![Field::new("range", DataType::Utf8, false)]))
     }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let sources = metadata.external_sources(0)?;
-        let source = sources.first().ok_or("there are no sources")?;
-        let invalid = |_| Error::new("an argument is no number");
-        let offset = metadata.string_argument(2)?.parse().map_err(invalid)?;
-        let length = metadata.string_argument(3)?.parse().map_err(invalid)?;
-        let bytes = if metadata.string_argument(1)? == "random" {
-            let reader = cx.open_external_source(source).await?;
-            reader.read(offset, length).await?
-        } else {
-            let mut stream = cx.stream_external_source(source).await?;
-            let skipped = stream.skip(offset).await?;
-            let rest = stream.next().await?.unwrap_or_default();
-            [format!("{skipped}:").as_bytes(), &rest].concat()
-        };
-        emit_row(cx, "range", &String::from_utf8_lossy(&bytes)).await
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        scheduler
+            .schedule_task(&mut Task::new(read_range).state(metadata.bytes()))
+            .await
     }
+}
+
+async fn read_range(metadata: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let metadata = Metadata::parse(metadata.to_vec())?;
+    let sources = metadata.external_sources(0)?;
+    let source = sources.first().ok_or("there are no sources")?;
+    let invalid = |_| Error::new("an argument is no number");
+    let offset = metadata.string_argument(2)?.parse().map_err(invalid)?;
+    let length = metadata.string_argument(3)?.parse().map_err(invalid)?;
+    let bytes = if metadata.string_argument(1)? == "random" {
+        let reader = worker.open_external_source(source).await?;
+        reader.read(offset, length).await?
+    } else {
+        let mut stream = worker.stream_external_source(source).await?;
+        let skipped = stream.skip(offset).await?;
+        let rest = stream.next().await?.unwrap_or_default();
+        [format!("{skipped}:").as_bytes(), &rest].concat()
+    };
+    emit_row(worker, "range", &String::from_utf8_lossy(&bytes)).await?;
+    Ok(Vec::new())
 }
 
 dbdcx::export! {

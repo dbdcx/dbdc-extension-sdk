@@ -1,17 +1,19 @@
-//! Planning and the life of a call (functions contract): inferred schemas, plan data, phases of tasks, and waits around
-//! them.
+//! Planning and the life of a call (functions contract): inferred schemas, plan data, one task after the other, and waits
+//! around them.
 
 mod common;
 
+use dbdcx_test_core::HttpResponse;
+use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_native::functions::table_function::{Executor, executor};
-use dbdcx_test_native::functions::{metadata, with_plan_data};
+use dbdcx_test_native::functions::{WORKER, metadata, with_plan_data};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
 use common::{GatedPages, load, run};
 
 #[test]
-fn a_phase_begins_when_the_tasks_before_are_finished() {
+fn a_task_begins_when_the_one_before_is_finished() {
     let runtime = load("lifecycle", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let run = run(&pool, &GatedPages::new(0), &metadata("phases", &[("phases", 3)]), 2);
@@ -58,45 +60,48 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
     let other = load("lifecycle", RuntimeOptions::default());
     let mut owner = other.owner().unwrap();
     let planned = with_plan_data(&infer, run.description.plan_data.as_deref()).unwrap();
-    let (call, started) = other.begin(&mut owner, &planned).unwrap();
+    let (call, worker, started) = other.begin_worker(&mut owner, &planned, vec![]).unwrap();
     assert_eq!(started.wait(), Some(Wait::Output));
-    let offered = other.imports().execution().unwrap().offered(0).unwrap();
+    let offered = other.imports().execution().unwrap().offered(WORKER).unwrap();
     assert_eq!(
         other.heap().read(offered.offset, offered.length).unwrap(),
         b"planned page 0"
     );
-    other.imports().execution().unwrap().take_output(0);
-    assert_eq!(owner.resume(executor::RUN, call).unwrap(), Status::Done(None));
+    other.imports().execution().unwrap().take_output(WORKER);
+    assert_eq!(owner.resume(worker::RUN, worker).unwrap(), Status::Done(None));
+    owner.drop(worker).unwrap();
     owner.drop(call).unwrap();
 }
 
 #[test]
-fn the_host_says_how_many_tasks_are_worth_spawning() {
+fn an_executor_is_called_in_order() {
     let runtime = load("lifecycle", RuntimeOptions::default());
-    let pool = Pool::new(&runtime, 0).unwrap();
-    for (wanted, answer) in [(0, "1"), (1, "1"), (4, "4")] {
-        let run = run(&pool, &GatedPages::new(0), &metadata("parallelism", &[]), wanted);
-        assert_eq!(run.outputs, [answer.as_bytes()]);
-    }
-    pool.release().unwrap();
-}
-
-#[test]
-fn a_function_is_called_once() {
-    let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let pages = metadata("prefetch_pages", &[("pages", 1), ("ahead", 1)]);
+    let pages = metadata("fetch_around_task", &[]);
     let unused = owner.with_metadata::<Executor>(&pages).unwrap();
-    assert!(owner.resume(executor::RUN, unused).is_err(), "nothing to resume");
+    assert!(owner.resume(executor::NEXT, unused).is_err(), "nothing to resume");
     owner.drop(unused).unwrap();
 
-    let (call, started) = runtime.begin(&mut owner, &pages).unwrap();
-    assert!(matches!(started.wait(), Some(Wait::Http(_))), "{started:?}");
-    assert!(owner.start(executor::RUN, call).is_err(), "it waits");
-    let early = owner.resume(executor::RUN, call).unwrap();
+    let (call, started) = runtime.begin(&mut owner, &pages, vec![]).unwrap();
+    let Some(Wait::Http(request)) = started.wait() else {
+        panic!("expected a wait: {started:?}");
+    };
+    assert!(owner.start(executor::NEXT, call).is_err(), "it waits");
+    let early = owner.resume(executor::NEXT, call).unwrap();
     assert_eq!(early, started, "resumed early, it waits again");
+
+    let response = HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: b"page 0".to_vec(),
+    };
+    runtime.http().lock().unwrap().complete(request, response);
+    let status = owner.resume(executor::NEXT, call).unwrap();
+    assert!(matches!(status, Status::Scheduled(_)), "{status:?}");
+    let error = owner.resume(executor::NEXT, call).unwrap_err().to_string();
+    assert!(error.contains("a task runs"), "{error}");
     owner.drop(call).unwrap();
-    let error = owner.start(executor::RUN, call).unwrap_err().to_string();
+    let error = owner.start(executor::NEXT, call).unwrap_err().to_string();
     assert!(
         error.contains("there is no dbdcx:functions/table-function@0.1.0#executor"),
         "{error}"

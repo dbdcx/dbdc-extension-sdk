@@ -1,7 +1,8 @@
 //! A function that does not cooperate.
 
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, HostContext, Metadata};
+use dbdcx::arrow_buffer::Buffer;
+use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
 use dbdcx_test_extension_common::{no_columns, spin_until_yield_requested};
 
 /// Ignores cooperation: it spins until the host wants its thread back, without ever suspending, then emits `released`.
@@ -13,10 +14,15 @@ impl Function for SpinUntilFlag {
         no_columns()
     }
 
-    async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        spin_until_yield_requested(cx);
-        cx.emit(b"released".to_vec()).await
+    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        scheduler.schedule_task(&mut Task::new(spin)).await
     }
+}
+
+async fn spin(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    spin_until_yield_requested(worker);
+    worker.emit(b"released".to_vec()).await?;
+    Ok(Vec::new())
 }
 
 dbdcx::export! {

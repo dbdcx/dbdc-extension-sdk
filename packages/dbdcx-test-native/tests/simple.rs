@@ -80,7 +80,7 @@ fn a_serial_scalar_function_counts_its_batches() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("batch_number", &[("first", 5)]);
-    // The function is serial: `run` evaluates every batch itself
+    // The function is serial, so it has one evaluator, whatever the host could have
     let inputs = [vec![vec![1, 2], vec![3, 4], vec![5, 6]]];
     let run = try_run_scalar(&pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
     let serial = Input {
@@ -93,7 +93,7 @@ fn a_serial_scalar_function_counts_its_batches() {
         [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],
         "it starts where the setting says and counts its batches"
     );
-    assert_eq!(run.tasks, 0);
+    assert_eq!(run.workers, 1);
     pool.release().unwrap();
 }
 
@@ -145,8 +145,8 @@ fn a_scalar_function_runs_on_any_number_of_instances() {
             "{parallelism} on {} instances",
             attached + 1
         );
-        let tasks = if parallelism == 1 { 0 } else { parallelism };
-        assert_eq!(run.tasks, tasks, "with one evaluator, `run` evaluates itself");
+        assert_eq!(run.tasks, 1);
+        assert!((1..=parallelism).contains(&run.workers), "{run:?}");
         pool.release().unwrap();
     }
 }

@@ -52,7 +52,7 @@ pub enum InputMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDescriptor {
     pub mode: InputMode,
-    /// Whether only `run` or one task reads the input; otherwise several do at the same time.
+    /// Whether only one worker reads the input; otherwise several do at the same time.
     pub serial: bool,
 }
 
@@ -178,7 +178,7 @@ pub struct Metadata {
 }
 
 impl Metadata {
-    /// The metadata with these [bytes](Self::bytes), e.g. in a task that needs the settings or the external sources.
+    /// The metadata with these [bytes](Self::bytes), e.g. for workers that need the settings or the external sources.
     pub fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
         fb::root_as_metadata(&bytes).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
         Ok(Self { bytes })
@@ -189,7 +189,7 @@ impl Metadata {
         fb::root_as_metadata(&self.bytes).expect("parse verified the metadata")
     }
 
-    /// For tasks, see [`parse`](Self::parse).
+    /// E.g. for the state of a task, see [`parse`](Self::parse).
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }

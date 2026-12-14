@@ -1,9 +1,9 @@
 # Concurrency
 
-How an extension runs on any number of threads: coroutines and instances, what tasks share, why each instance needs its
-own stack and TLS (the thread attach), how calls, waiting and preemption fit together, and what that means for hosts,
-browsers and isolation. The normative rules are in the [runtime contract](../contract/runtime/v0.1.0.md) (Execution
-Model, Threads And Stacks, Tasks, Scheduling); this document explains them.
+How an extension runs on any number of threads: coroutines and instances, what workers share, why each instance needs
+its own stack and TLS (the thread attach), how calls, waiting and preemption fit together, and what that means for
+hosts, browsers and isolation. The normative rules are in the [runtime contract](../contract/runtime/v0.1.0.md)
+(Execution Model, Threads And Stacks, Tasks, Scheduling); this document explains them.
 
 ## Coroutines, Instances And Threads
 
@@ -11,41 +11,50 @@ Three numbers that are independent of each other:
 
 | | What it is | Bounded by |
 | --- | --- | --- |
-| Coroutines | `run` of a call and its tasks, running or waiting | The host, which starts as many tasks as it wants; memory |
+| Coroutines | The executor of a call and the workers of its task, running or waiting | The host, which creates as many workers as it wants; memory |
 | Instances | Instances of the module with their own stack; each runs one call at a time | The calls that run at the same time |
 | Host threads | The threads that call into instances | The host's thread pool |
 
-A call is short and synchronous. A function that waits on HTTP, for a batch or for a task, or that yields, returns from
-it: the instance's stack is empty again, and what the function keeps is in the heap, as a stackless coroutine (a Rust
-future, a C++ coroutine frame) or a state machine. So a waiting coroutine holds no thread and no stack, and its instance
-runs others meanwhile.
+A call is short and synchronous. A function that waits on HTTP or for a batch, or that yields, returns from it: the
+instance's stack is empty again, and what the function keeps is in the heap, as a stackless coroutine (a Rust future, a
+C++ coroutine frame) or a state machine. So a waiting coroutine holds no thread and no stack, and its instance runs
+others meanwhile.
 
 That makes the number of threads a decision of the host, which it can change at any time:
 
-- **One thread.** One instance runs `run` and all tasks. They take turns whenever one waits.
-- **Several threads.** Tasks begin on whichever instance is idle, and stay there. Only tasks that did not begin yet can
-  go anywhere, so the host starts few more than it has threads for, and the rest balance the load.
-- **More during a call.** Another instance takes the next tasks.
-- **Fewer during a call.** An instance gets no further tasks, or a thread serves several instances in turn.
+- **One thread.** One instance runs everything: the executor returns a task, one worker does all of its work, and the
+  executor goes on. If the worker waits for HTTP, another one can join and use the time.
+- **Several threads.** Each has an instance with a worker. They share the work of the task through the host, morsel by
+  morsel or batch by batch, so a slow one gets less of it.
+- **More during a call.** Another instance gets a worker, also in the middle of a task.
+- **Fewer during a call.** The host answers `end` to a worker, which returns its result. Or a thread serves several
+  instances in turn.
+
+The executor is a generator: it returns a task, and goes on when the task is finished. So there is one task at a time
+that the host has to divide its threads for, like a pipeline of the query. If an extension could start any number of
+tasks at any time instead, it would have to guess how many are worth it before it knows the threads, and the host would
+see many small things instead of one that more threads can join. The price is a barrier after every task: the next one
+begins when the slowest worker is done. Small morsels help.
 
 A coroutine can also wait for several things at once and go on with the first that is ready. In Rust these are the usual
 combinators of futures, e.g. `buffer_unordered` for requests that are sent ahead. Its futures run one after the other,
-on its instance: they overlap waits, while tasks run computations in parallel.
+on its instance: they overlap waits, while workers run computations in parallel.
 
 A coroutine stays on its instance. It could move between instances of a shared memory, but not between instances with
 memories of their own.
 
-## What Tasks Share
+## What Workers Share
 
-The argument and the result of a task are bytes, which go through the host. State that many tasks read does too: `share`
-gives the host its bytes, and every instance gets them once. So nothing depends on where a task runs, and every instance
-can have a memory of its own.
+The state of a task, its morsels and the results of its workers are bytes, which go through the host. So nothing depends
+on where a worker runs, and every instance can have a memory of its own. A result is copied to the host, then to the
+executor, and again to every instance if it is part of the state of the next task. So large data should be emitted, not
+returned, and a morsel should have what only one worker needs.
 
-The alternative was to share the whole memory of `run` with its tasks, as a copy or a copy-on-write mapping for every
-instance. Pointers stay valid then, and nothing is serialized. But the host needs snapshots, what tasks write into the
-state is lost silently, and browsers copy the whole heap for every worker. What explicit state costs: every instance has
-a copy of it, and deserializes it. Flat layouts avoid the latter, e.g. sorted arrays instead of trees: tasks read them
-in place.
+The alternative was to share the whole memory of the executor with the workers, as a copy or a copy-on-write mapping for
+every instance. Pointers stay valid then, and nothing is serialized. But the host needs snapshots, what workers write
+into the state is lost silently, and browsers copy the whole heap for every worker. What explicit state costs: every
+instance has a copy of it, and deserializes it. Flat layouts avoid the latter, e.g. sorted arrays instead of trees:
+workers read them in place.
 
 Today every instance of a runtime still uses the same memory. The contract does not rely on it, because shared memories
 are the weakest part of Wasmtime: they have [known gaps](https://github.com/bytecodealliance/wasmtime/issues/4245),
@@ -69,7 +78,7 @@ same module, today all on one shared memory, and calls each from its own thread.
                └────────────┬───────┴────────────────────┘
                             ▼
               one shared linear memory: the extension's heap
-           (executors and tasks, calls that wait, allocator)
+           (executors and workers, calls that wait, allocator)
 ```
 
 Everything the extension keeps across calls lives in that memory. What must not be shared is the per-thread state of the
@@ -198,12 +207,13 @@ must not give an extension that power runs it with the owner instance alone; the
 
 - `dbdcx-test-native/tests/threads.rs`: distinct stacks and TLS per instance, independent thread-locals, shared state
   kept across attaching, `thread-spawn` refused outside a reservation, concurrent allocation, exit and join.
-- `dbdcx-test-native/tests/scheduler.rs` and the browser tests: the same calls on one and on several instances, tasks
-  that run at the same time (they spin until enough of them do), the limit of tasks at a time, tasks of tasks, shared
-  state and results, waiting coroutines that hold no instance.
+- `dbdcx-test-native/tests/scheduler.rs` and the browser tests: the same calls on one and on several instances, workers
+  that run at the same time (they spin until enough of them do), limits of the host and of the task, workers that leave
+  and join while a task runs, state and results, waiting workers that hold no instance.
 - `dbdcx-test-native/tests/trampoline.rs`: a scheduler with a thread per instance, on one and on several threads.
-- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: phases of tasks, and waits before, in and after a task.
+- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: one task after the other, and waits before, in and after
+  a task.
 - `dbdcx-test-native/tests/inputs.rs` and the browser tests: breaking inputs before pipelined ones, parallel and serial
   readers, and readers that wait on HTTP while they have a batch.
-- `dbdcx-test-native/tests/cancellation.rs`: dropping `run`, a task and a planner while they wait, for every reason.
+- `dbdcx-test-native/tests/cancellation.rs`: dropping an executor, a worker and a planner while they wait.
 - `dbdcx-test-native/tests/preemption.rs`: parking a call that never yields, and the deadline.

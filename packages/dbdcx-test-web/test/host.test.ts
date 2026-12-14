@@ -38,12 +38,12 @@ describe('the host module', () => {
                 base,
                 instances,
                 name: 'fetch_pages',
-                settings: { pages },
+                settings: { pages, max_workers: 0 },
                 parallelism,
                 gateRequests: parallelism,
             });
             assertEqual([...run.outputs].sort(), expected, `every page is emitted once, on ${instances} instances`);
-            assertEqual([run.progress, run.tasks], [pages, pages], 'the reports count every page, each a task');
+            assertEqual([run.progress, run.tasks, run.workers], [pages, 1, parallelism], 'the reports count every page');
             assert(run.gateOpened, `all ${parallelism} requests were in flight at once`);
             assert(run.maxRunning <= instances, `one call per instance: ${run.maxRunning}`);
             assertEqual(run.liveRequests, 0, 'the extension dropped every request');
@@ -66,22 +66,22 @@ describe('the host module', () => {
         const expected = Array.from({ length: pages }, (_, page) => `page ${page}`).sort();
         assertEqual([...run.outputs].sort(), expected, 'every page is emitted once');
         assert(run.gateOpened, `${ahead} requests were in flight`);
-        assertEqual([run.maxWaiting, run.tasks], [1, 0], 'there is only `run`');
+        assertEqual([run.maxWaiting, run.workers], [1, 1], 'there is only one worker');
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
-    it('runs tasks at the same time in different instance workers', async () => {
+    it('runs the workers of a task at the same time in different instance workers', async () => {
         // They spin until the host wants its threads back, and it does only when both run at once
         const run = await host.run<RunSummary>('runCallSite', {
             extension: extension('scheduler'),
             base,
-            instances: 3,
+            instances: 2,
             name: 'wait_for_yield_request',
-            settings: { tasks: 2 },
+            settings: { morsels: 2 },
             parallelism: 2,
             yieldWhenRunning: 2,
         });
-        assertEqual(run.outputs, ['yielded', 'yielded'], 'both tasks finished');
+        assertEqual(run.outputs, ['yielded', 'yielded'], 'both workers finished');
         assertEqual([run.yields, run.metrics['1']], [2, 2], 'each yielded once');
     });
 
@@ -91,7 +91,7 @@ describe('the host module', () => {
             base,
             instances: 1,
             name: 'wait_for_yield_request',
-            settings: { tasks: 0 },
+            settings: { morsels: 0 },
             parallelism: 1,
             yieldWhenRunning: 1,
         });
@@ -99,7 +99,7 @@ describe('the host module', () => {
         assertEqual([run.yields, run.metrics['1']], [1, 1], 'it yielded once');
     });
 
-    it('runs tasks that tasks spawned', async () => {
+    it('runs a task for what the one before found', async () => {
         for (const instances of [1, 3]) {
             const run = await host.run<RunSummary>('runCallSite', {
                 extension: extension('scheduler'),
@@ -109,22 +109,22 @@ describe('the host module', () => {
                 settings: { depth: 3 },
                 parallelism: 4,
             });
-            assertEqual([run.tasks, run.outputs.length], [15, 16], 'every node of the tree, and the end');
-            assertEqual(run.outputs.at(-1), 'done', '`run` waited for all of them');
+            assertEqual([run.tasks, run.outputs.length], [5, 16], 'a task for every level of the tree, and one for the end');
+            assertEqual(run.outputs.at(-1), 'done', 'the last task began after all others');
         }
     });
 
-    it('shares the state of a call with its tasks', async () => {
+    it('gives the state of a task to its workers, and their results to the executor', async () => {
         for (const instances of [1, 3]) {
             const run = await host.run<RunSummary>('runCallSite', {
                 extension: extension('scheduler'),
                 base,
                 instances,
-                name: 'sum_shared',
+                name: 'sum_state',
                 settings: { numbers: 1000, parts: 5 },
                 parallelism: 2,
             });
-            assertEqual(run.outputs, ['499500'], 'the sum of the results of the tasks');
+            assertEqual(run.outputs, ['499500'], 'the sum of the results of the workers');
         }
     });
 
@@ -177,7 +177,7 @@ describe('the host module', () => {
         assertEqual(run.columns, ['header'], 'planning read the first source');
         const expected = ['s3://bucket/a.csv: header\n1', `s3://bucket/b.csv: ${long}`, `s3://bucket/c.csv.gz: ${long}`];
         assertEqual(run.rows.map(([row]) => row).sort(), expected, 'every source is read');
-        assert(run.externalSourceWaits > 0, 'the tasks waited for the sources');
+        assert(run.externalSourceWaits > 0, 'the workers waited for the sources');
         assertEqual(run.liveExternalSources, 0, 'the extension dropped every reader, stream and read');
 
         const skipped = await call('read_external_range', [files, 'stream', '7', '0']);
@@ -188,7 +188,7 @@ describe('the host module', () => {
         assert(String(missing).includes('gone does not exist'), `a missing source: ${missing}`);
     });
 
-    it('begins a phase when the tasks before are finished', async () => {
+    it('begins a task when the one before is finished', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension: extension('lifecycle'),
             base,
@@ -280,10 +280,10 @@ describe('the host module', () => {
             parallelism: 2,
             inputs: [[[1, 2], [3], [4, 5, 6], [7]]],
         });
-        assertEqual(run.outputs, ['sum 28, 7 rows, 4 batches, 2 readers'], 'two tasks read the whole input');
+        assertEqual(run.outputs, ['sum 28, 7 rows, 4 batches'], 'the workers read the whole input');
     });
 
-    it('shares the build side with the tasks that read the probe side', async () => {
+    it('gives the build side to the workers that read the probe side', async () => {
         const probe = [[1, 2, 3], [4, 5], [6, 7, 8]];
         const build = [[2, 4], [6, 9]];
         const run = await host.run<RunSummary>('runCallSite', {
@@ -317,7 +317,7 @@ describe('the host module', () => {
     });
 
     it('cancels a call that waits on HTTP', async () => {
-        const result = await host.run('cancelHttpWait', { extension: extension('scheduler'), base, instances: 1 });
+        const result = await host.run('cancelHttpWait', { extension: extension('lifecycle'), base, instances: 1 });
         assertEqual(result, { liveRequests: 0, droppedRequests: 1, liveResources: 0 }, 'canceling dropped the request');
     });
 });

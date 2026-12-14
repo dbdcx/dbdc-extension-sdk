@@ -8,22 +8,22 @@ use arrow_schema::{Field, Schema};
 use std::sync::Arc;
 
 use super::model::{Description, Metadata, RESULT};
-use super::{Context, HostContext, Reporter};
+use super::{HostContext, Reporter, Scheduler, Task, Worker};
 use crate::runtime::Error;
 
 /// A scalar function: one value per row. `Self` is an evaluator, which evaluates one batch at a time and can keep what it
 /// needs between them, e.g. a parser or a scratch buffer. Registered with `scalar "name" => Type` in
 /// [`export!`](crate::export).
 ///
-/// The host chooses how many evaluators there are and their batches, so results must not depend on them. A serial function
-/// has one.
+/// The host chooses how many evaluators there are and their batches, also while the query runs, so results must not depend
+/// on them. A serial function has one.
 pub trait ScalarFunction: Sized + 'static {
     /// Planning one call, like `Function::describe_call`: [`Description::scalar`] with the type of the result. Its
     /// `inputs` can have one descriptor, `InputDescriptor::pipelined().serial()`, to evaluate one batch at a time.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
     /// What is expensive and the same for every evaluator, e.g. a model that is downloaded. Called once per call; the
-    /// evaluators get the bytes, which are [shared](Context::share).
+    /// evaluators get the bytes.
     fn prepare_call(_metadata: &Metadata, _cx: &HostContext) -> impl Future<Output = Result<Vec<u8>, Error>> {
         async { Ok(Vec::new()) }
     }
@@ -45,42 +45,33 @@ pub trait ScalarFunction: Sized + 'static {
     }
 }
 
-/// Runs a scalar function: as many evaluators as the host wants.
-pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-    let prepared = S::prepare_call(metadata, cx).await?;
-    // Also if the function is serial
-    if cx.parallelism() <= 1 {
-        return evaluate_input::<S>(metadata, &Buffer::from(prepared.as_slice()), cx).await;
-    }
-    let shared = [cx.share(metadata.bytes())?, cx.share(&prepared)?];
-    let argument = shared.map(u32::to_le_bytes).concat();
-    for _ in 0..cx.parallelism() {
-        cx.spawn(evaluate_shared::<S>, &argument)?;
-    }
-    Ok(())
+/// Runs a scalar function: one task, whose workers are the evaluators.
+pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    // What was prepared stays aligned, then the metadata, then where they begin
+    let mut state = S::prepare_call(metadata, scheduler).await?;
+    let prepared = u32::try_from(state.len()).map_err(|_| "what was prepared exceeds 4 GiB")?;
+    state.extend(metadata.bytes());
+    state.extend(prepared.to_le_bytes());
+    let mut task = Task::new(evaluate::<S>).state(state).input(0);
+    scheduler.schedule_task(&mut task).await
 }
 
-async fn evaluate_shared<S: ScalarFunction>(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
-    let ([metadata, prepared], []) = argument.as_chunks() else {
-        return Err(Error::new("the argument of an evaluator is not two numbers"));
-    };
-    let metadata = cx.load(u32::from_le_bytes(*metadata)).await?;
-    let prepared = cx.load(u32::from_le_bytes(*prepared)).await?;
-    evaluate_input::<S>(&Metadata::parse(metadata.to_vec())?, &prepared, cx).await?;
+async fn evaluate<S: ScalarFunction>(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let (metadata, prepared) = split(state).ok_or("the state of an evaluator is invalid")?;
+    let mut evaluator = S::prepare_evaluator(&Metadata::parse(metadata)?, &prepared, worker).await?;
+    while let Some(batch) = worker.next_batch().await? {
+        let column = evaluator.evaluate(&batch, worker).await?;
+        worker.emit_batch(&one_column(column, batch.num_rows())?).await?;
+    }
+    evaluator.finish_evaluator(worker).await?;
     Ok(Vec::new())
 }
 
-async fn evaluate_input<S: ScalarFunction>(
-    metadata: &Metadata,
-    prepared: &Buffer,
-    cx: &mut Context,
-) -> Result<(), Error> {
-    let mut evaluator = S::prepare_evaluator(metadata, prepared, cx).await?;
-    while let Some(batch) = cx.next_batch(0).await? {
-        let column = evaluator.evaluate(&batch, cx).await?;
-        cx.emit_batch(&one_column(column, batch.num_rows())?).await?;
-    }
-    evaluator.finish_evaluator(cx).await
+/// The metadata and what was prepared, from the state that [`run`] wrote.
+fn split(state: &Buffer) -> Option<(Vec<u8>, Buffer)> {
+    let (rest, prepared) = state.split_last_chunk()?;
+    let prepared = u32::from_le_bytes(*prepared) as usize;
+    Some((rest.get(prepared..)?.to_vec(), state.slice_with_length(0, prepared)))
 }
 
 /// The results for a batch of this many rows.

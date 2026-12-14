@@ -1,13 +1,15 @@
 //! Runs a call as one coroutine, for any engine and any HTTP transport.
 //!
-//! `run` runs on instance 0. Tasks run on the others, or on instance 0 if it is the only one, at most `parallelism` at a
-//! time. Whichever instance is idle starts the next task; from then on the task stays there. Calls on different instances
-//! run at the same time, each instance runs one call at a time.
+//! The executor is on instance 0. It returns one task after the other. While a task has work that nobody took, every
+//! instance that is idle starts another worker, also instance 0, because the executor does nothing meanwhile. There are at
+//! most `parallelism` workers at a time. When the task is finished, the executor gets their results. Calls on different
+//! instances run at the same time, each instance runs one call at a time.
 //!
-//! What waits holds no instance: other tasks run meanwhile. Its HTTP requests run concurrently as futures of the
-//! transport. It is ready again when one of its reasons is gone. The scheduler then does everything that it waits for and
-//! that can be done, e.g. copies the next batch of an input into its memory, and resumes it. Between events the coroutine
-//! hands the thread back: to tokio natively, to the event loop of a Web Worker in browsers.
+//! What waits holds no instance: other workers run meanwhile, or begin. So more workers than instances are useful if they
+//! wait for HTTP. Their requests run concurrently as futures of the transport. A call is ready again when one of its
+//! reasons is gone. The scheduler then does everything that it waits for and that can be done, e.g. copies the next batch
+//! into its memory, and resumes it. Between events the coroutine hands the thread back: to tokio natively, to the event
+//! loop of a Web Worker in browsers.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -17,7 +19,7 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::execution::{Caller, MAIN, Phase, Spawned};
+use crate::execution::{Caller, MAIN, NewWorker, Phase, Task};
 use crate::functions::{self, Description, Input, Kind, Status};
 use crate::interfaces::functions::types::Report;
 use crate::interfaces::functions::{scalar_function, table_function};
@@ -43,8 +45,10 @@ pub struct Host<'a> {
 pub struct Options {
     /// The kind of the function; a table function by default
     pub kind: Kind,
-    /// The most tasks at a time, and what the host answers to `parallelism`; at least 1
+    /// The most workers at a time; at least 1
     pub parallelism: usize,
+    /// How many morsels or batches a worker gets before it has to leave, so that another one joins; all by default
+    pub work_per_worker: Option<usize>,
     /// The batches of every table input, each an Arrow IPC stream
     pub inputs: Vec<Vec<Vec<u8>>>,
 }
@@ -57,6 +61,8 @@ pub struct Run {
     pub outputs: Vec<Vec<u8>>,
     pub reports: Vec<Report>,
     pub tasks: usize,
+    /// The workers of all tasks
+    pub workers: usize,
     pub http_waits: usize,
     /// Waits for external sources
     pub external_source_waits: usize,
@@ -74,7 +80,7 @@ enum Called {
     ScalarExecutor(Resource<scalar_function::Executor>),
     TablePlanner(Resource<table_function::Planner>),
     TableExecutor(Resource<table_function::Executor>),
-    Task(Resource<task_execution::Task>),
+    Worker(Resource<task_execution::Worker>),
 }
 
 /// Evaluates an expression with the resource and the function of a [`Called`].
@@ -86,7 +92,7 @@ macro_rules! with_called {
                 $value
             }
             Called::ScalarExecutor($resource) => {
-                let $function = scalar_function::executor::RUN;
+                let $function = scalar_function::executor::NEXT;
                 $value
             }
             Called::TablePlanner($resource) => {
@@ -94,11 +100,11 @@ macro_rules! with_called {
                 $value
             }
             Called::TableExecutor($resource) => {
-                let $function = table_function::executor::RUN;
+                let $function = table_function::executor::NEXT;
                 $value
             }
-            Called::Task($resource) => {
-                let $function = task_execution::task::RUN;
+            Called::Worker($resource) => {
+                let $function = task_execution::worker::RUN;
                 $value
             }
         }
@@ -110,7 +116,7 @@ struct Routine {
     caller: Caller,
     instance: usize,
     called: Called,
-    /// The metadata or the argument in the memory of the instance, freed at the end
+    /// The metadata or the state in the memory of the instance, freed at the end
     argument: u32,
     waits: Vec<Wait>,
 }
@@ -119,18 +125,26 @@ struct Routine {
 enum Next {
     Describe(Vec<u8>),
     Run(Vec<u8>),
-    Task(Spawned),
+    Worker(NewWorker),
     Resume(Routine),
+    /// The task of the executor is finished, with these results
+    Advance(Routine, Vec<Vec<u8>>),
+}
+
+/// How a call returned.
+enum Outcome {
+    Waiting(Routine),
+    /// The executor, until the task is finished
+    Scheduled(Routine, Task),
+    /// The resource was dropped; with its result if it has one
+    Ended(Option<Vec<u8>>),
 }
 
 /// What an instance did.
 struct Returned {
     instance: usize,
-    /// None: the call ended, and its resource was dropped
-    routine: Option<Routine>,
     caller: Caller,
-    /// Its result if it ended
-    result: Option<Vec<u8>>,
+    outcome: Outcome,
     outputs: Vec<Vec<u8>>,
 }
 
@@ -153,15 +167,23 @@ impl Host<'_> {
     }
 
     /// Runs the next call of an idle instance.
-    async fn run_next(&self, kind: Kind, instance: usize, next: Next) -> Result<Returned> {
-        let mut outputs = Vec::new();
+    async fn run_next(&self, options: &Options, instance: usize, next: Next) -> Result<Returned> {
+        let (kind, mut outputs) = (options.kind, Vec::new());
         let (mut routine, resume) = match next {
             Next::Describe(metadata) => (self.begin(kind, true, instance, &metadata).await?, false),
             Next::Run(metadata) => (self.begin(kind, false, instance, &metadata).await?, false),
-            Next::Task(spawned) => (self.begin_task(instance, &spawned).await?, false),
+            Next::Worker(worker) => (self.begin_worker(instance, &worker).await?, false),
             Next::Resume(routine) => {
-                self.fulfill(&routine, &mut outputs).await?;
+                self.fulfill(&routine, options, &mut outputs).await?;
                 (routine, true)
+            }
+            Next::Advance(routine, results) => {
+                let mut buffers = Vec::with_capacity(results.len());
+                for result in results {
+                    buffers.push(self.give(instance, &result).await?);
+                }
+                self.imports.execution()?.deliver_results(buffers);
+                (routine, false)
             }
         };
         let (caller, called) = (routine.caller, routine.called);
@@ -170,26 +192,22 @@ impl Host<'_> {
             true => self.engine.resume(instance, function, resource).await,
             false => self.engine.start(instance, function, resource).await,
         });
-        let result = match status? {
+        let outcome = match status? {
             Status::Waiting(waits) => {
                 routine.waits = waits;
-                return Ok(Returned {
-                    instance,
-                    routine: Some(routine),
-                    caller,
-                    result: None,
-                    outputs,
-                });
+                Outcome::Waiting(routine)
             }
-            Status::Done(result) => result,
+            Status::Scheduled(task) => Outcome::Scheduled(routine, task),
+            Status::Done(result) => {
+                with_called!(called, |resource, _function| self.engine.drop(instance, resource).await)?;
+                self.engine.free(instance, routine.argument).await?;
+                Outcome::Ended(result)
+            }
         };
-        with_called!(called, |resource, _function| self.engine.drop(instance, resource).await)?;
-        self.engine.free(instance, routine.argument).await?;
         Ok(Returned {
             instance,
-            routine: None,
             caller,
-            result,
+            outcome,
             outputs,
         })
     }
@@ -213,13 +231,13 @@ impl Host<'_> {
         })
     }
 
-    async fn begin_task(&self, instance: usize, spawned: &Spawned) -> Result<Routine> {
-        let Buffer { offset, length } = self.give(instance, &spawned.argument).await?;
-        let arguments: [Value; 3] = [spawned.body.into(), offset.into(), length.into()];
+    async fn begin_worker(&self, instance: usize, worker: &NewWorker) -> Result<Routine> {
+        let Buffer { offset, length } = self.give(instance, &worker.state).await?;
+        let arguments: [Value; 3] = [worker.body.into(), offset.into(), length.into()];
         Ok(Routine {
-            caller: spawned.task,
+            caller: worker.worker,
             instance,
-            called: Called::Task(self.engine.construct(instance, &arguments).await?),
+            called: Called::Worker(self.engine.construct(instance, &arguments).await?),
             argument: offset,
             waits: vec![],
         })
@@ -227,50 +245,29 @@ impl Host<'_> {
 
     /// Whether one of the reasons of a call is gone, or goes when the host does something.
     fn is_ready(&self, routine: &Routine) -> Result<bool> {
-        let (http, execution) = (self.imports.http()?, self.imports.execution()?);
+        let http = self.imports.http()?;
         Ok(routine.waits.iter().any(|wait| match wait {
             Wait::Http(request) => !http.is_pending(*request),
-            Wait::Task(task) => execution.is_finished(*task),
-            Wait::AllTasks => execution.is_idle(routine.caller),
-            Wait::Turn | Wait::ExternalSource(_) | Wait::Shared(_) | Wait::Input(_) | Wait::Output | Wait::Metrics => {
-                true
-            }
+            Wait::Turn | Wait::ExternalSource(_) | Wait::Morsel | Wait::Input | Wait::Output | Wait::Metrics => true,
         }))
     }
 
     /// Does what a call waits for, as far as it can be done. The instance runs no call.
-    async fn fulfill(&self, routine: &Routine, outputs: &mut Vec<Vec<u8>>) -> Result<()> {
+    async fn fulfill(&self, routine: &Routine, options: &Options, outputs: &mut Vec<Vec<u8>>) -> Result<()> {
         let &Routine { caller, instance, .. } = routine;
         for wait in &routine.waits {
             match *wait {
-                Wait::Turn | Wait::Http(_) | Wait::AllTasks => {}
+                Wait::Turn | Wait::Http(_) => {}
                 Wait::ExternalSource(handle) => self.imports.external_sources()?.complete(handle),
-                Wait::Shared(state) => {
-                    let bytes = self.imports.execution()?.shared(instance, state);
-                    if let Some(bytes) = bytes {
-                        let bytes = self.give(instance, &bytes).await?;
-                        self.imports.execution()?.deliver_shared(instance, state, bytes);
-                    }
-                }
                 Wait::Metrics => self.imports.execution()?.take_report(caller),
-                Wait::Input(input) => {
-                    let batch = self.imports.execution()?.next_batch(caller, input);
-                    if let Some(batch) = batch {
-                        let buffer = match batch {
-                            Some(batch) => Some(self.give(instance, &batch).await?),
+                Wait::Morsel | Wait::Input => {
+                    let work = self.imports.execution()?.next_work(caller, options.work_per_worker);
+                    if let Some(work) = work {
+                        let buffer = match work {
+                            Some(work) => Some(self.give(instance, &work).await?),
                             None => None,
                         };
-                        self.imports.execution()?.deliver_batch(caller, input, buffer);
-                    }
-                }
-                Wait::Task(task) => {
-                    let result = self.imports.execution()?.result(task);
-                    if let Some(result) = result {
-                        let buffer = match result {
-                            Some(result) => Some(self.give(instance, &result).await?),
-                            None => None,
-                        };
-                        self.imports.execution()?.deliver_result(task, buffer);
+                        self.imports.execution()?.deliver_work(caller, buffer);
                     }
                 }
                 Wait::Output => {
@@ -322,14 +319,9 @@ pub async fn run_planned(host: Host<'_>, description: Description, metadata: &[u
     let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
     let metadata = functions::with_plan_data(&metadata, description.plan_data.as_deref())?;
     let scalar = options.kind == Kind::Scalar;
-    let parallelism = match scalar && description.inputs.iter().any(|input| input.serial) {
-        true => 1,
-        false => u32::try_from(options.parallelism).unwrap_or(u32::MAX).max(1),
-    };
     let inputs = description.inputs.iter().copied().zip(options.inputs.iter().cloned());
     host.imports.execution()?.begin(Phase::Running {
         scalar,
-        parallelism,
         inputs: inputs.collect(),
     });
     let mut run = Run {
@@ -362,26 +354,23 @@ fn check_rows(outputs: &[Vec<u8>], inputs: &[Vec<Vec<u8>>]) -> Result<()> {
     }
 }
 
-/// Runs the first call on instance 0, and all tasks that it spawns; returns its result.
+/// Runs the first call on instance 0, and all tasks that it returns; returns its result.
 async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) -> Result<Option<Vec<u8>>> {
     let instances = host.engine.instances();
-    // `run` has the owner for itself if there are others for the tasks
-    let runs_tasks = |instance: usize| instance > 0 || instances == 1;
-    let most_tasks = options.parallelism.max(1);
+    let most_workers = options.parallelism.max(1);
     let mut first = Some(first);
-    let mut result = None;
-    let mut spawned: VecDeque<Spawned> = VecDeque::new();
+    // The executor while its task runs
+    let mut paused: Option<Routine> = None;
     // The calls that can go on, by instance
     let mut ready: Vec<VecDeque<Routine>> = (0..instances).map(|_| VecDeque::new()).collect();
     let mut waiting: Vec<Routine> = Vec::new();
     let mut idle = vec![true; instances];
-    // `run` and the tasks that began
-    let (mut active, mut active_tasks) = (1, 0);
+    let mut workers = 0;
     let mut running: FuturesUnordered<Running> = FuturesUnordered::new();
     let mut responses: FuturesUnordered<Response> = FuturesUnordered::new();
 
-    while active > 0 || !spawned.is_empty() {
-        // Keep every idle instance busy; what began goes on before new tasks begin
+    loop {
+        // Keep every idle instance busy; what began goes on before another worker joins
         for instance in 0..instances {
             if !idle[instance] {
                 continue;
@@ -390,10 +379,10 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                 Some(first)
             } else if let Some(routine) = ready[instance].pop_front() {
                 Some(Next::Resume(routine))
-            } else if runs_tasks(instance) && active_tasks < most_tasks {
-                spawned.pop_front().map(|task| {
-                    (active, active_tasks, run.tasks) = (active + 1, active_tasks + 1, run.tasks + 1);
-                    Next::Task(task)
+            } else if workers < most_workers {
+                host.imports.execution()?.join().map(|worker| {
+                    (workers, run.workers) = (workers + 1, run.workers + 1);
+                    Next::Worker(worker)
                 })
             } else {
                 None
@@ -401,9 +390,7 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
             if let Some(next) = next {
                 idle[instance] = false;
                 let host = &host;
-                running.push(Box::pin(
-                    async move { host.run_next(options.kind, instance, next).await },
-                ));
+                running.push(Box::pin(async move { host.run_next(options, instance, next).await }));
             }
         }
         run.max_running = run.max_running.max(running.len());
@@ -437,10 +424,9 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                     responses.push(Box::pin(async move { (id, response.await) }));
                 }
                 let mut execution = host.imports.execution()?;
-                spawned.extend(execution.take_spawned());
                 run.reports.extend(execution.take_reports());
-                match returned.routine {
-                    Some(routine) => {
+                match returned.outcome {
+                    Outcome::Waiting(routine) => {
                         for wait in &routine.waits {
                             match wait {
                                 Wait::Turn => run.yields += 1,
@@ -451,13 +437,18 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                         }
                         waiting.push(routine);
                     }
-                    None => {
-                        active -= 1;
-                        if returned.caller == MAIN {
-                            result = returned.result;
-                        } else {
-                            active_tasks -= 1;
-                            execution.finish(returned.caller, returned.result);
+                    Outcome::Scheduled(routine, task) => {
+                        run.tasks += 1;
+                        execution.schedule(task)?;
+                        paused = Some(routine);
+                    }
+                    // Its tasks are finished, so nobody else is there
+                    Outcome::Ended(result) if returned.caller == MAIN => return Ok(result),
+                    Outcome::Ended(result) => {
+                        workers -= 1;
+                        execution.leave(returned.caller, result)?;
+                        if let Some(results) = execution.finish_task() {
+                            first = paused.take().map(|executor| Next::Advance(executor, results));
                         }
                     }
                 }
@@ -474,5 +465,4 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
             .filter(|routine| routine.waits.iter().any(|wait| matches!(wait, Wait::Http(_))));
         run.max_waiting = run.max_waiting.max(on_http.count());
     }
-    Ok(result)
 }

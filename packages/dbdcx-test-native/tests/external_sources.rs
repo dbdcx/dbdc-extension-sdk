@@ -3,9 +3,9 @@
 mod common;
 
 use dbdcx_test_core::functions::{string_output, table_metadata, with_external_sources};
+use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{Error, ExternalSourceFile};
-use dbdcx_test_native::functions::table_function::executor;
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Runtime, RuntimeOptions, Wait};
 
@@ -165,19 +165,20 @@ fn every_operation_waits_and_is_canceled_with_its_call() {
             let metadata = call(&runtime, "read_external_range", Some(&sources), &[access, "2", "4"]);
             let table = runtime.external_sources();
             let mut owner = runtime.owner().unwrap();
-            let (call, mut status) = runtime.begin(&mut owner, &metadata).unwrap();
+            let (call, worker, mut status) = runtime.begin_worker(&mut owner, &metadata, vec![]).unwrap();
             for (wait, live) in expected.iter().enumerate().take(canceled + 1) {
                 let Some(Wait::ExternalSource(handle)) = status.wait() else {
                     panic!("{access}, wait {wait}: {status:?}");
                 };
                 assert_eq!(table.lock().unwrap().live(), *live, "{access}, wait {wait}");
                 // Resumed early, it waits again
-                assert_eq!(owner.resume(executor::RUN, call).unwrap(), status);
+                assert_eq!(owner.resume(worker::RUN, worker).unwrap(), status);
                 if wait < canceled {
                     table.lock().unwrap().complete(handle);
-                    status = owner.resume(executor::RUN, call).unwrap();
+                    status = owner.resume(worker::RUN, worker).unwrap();
                 }
             }
+            owner.drop(worker).unwrap();
             owner.drop(call).unwrap();
             assert_eq!(table.lock().unwrap().live(), 0, "{access}, canceled in wait {canceled}");
         }

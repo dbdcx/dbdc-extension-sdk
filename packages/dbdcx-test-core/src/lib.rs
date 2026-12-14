@@ -4,16 +4,16 @@
 //! - [`Engine`]: the instances of a runtime, each running one call at a time, all of them in parallel; calls are
 //!   asynchronous. [`EngineExt`] calls the functions of the interfaces and reads their results.
 //! - [`interfaces`]: the interfaces of `spec/*/*.wit`, generated, and [`canonical`]: how their types lie in the heap.
-//! - [`ResourceTable`]: the planners, executors and tasks of a runtime, by typed handles.
-//! - [`ExecutionTable`]: the host side of `dbdcx:runtime/tasks` and `dbdcx:functions/execution`: what `run` and its tasks
-//!   asked for.
+//! - [`ResourceTable`]: the planners, executors and workers of a runtime, by typed handles.
+//! - [`ExecutionTable`]: the host side of `dbdcx:runtime/tasks` and `dbdcx:functions/execution`: the task that runs, its
+//!   work, and what the executor and the workers asked for.
 //! - [`HttpTable`]: the host side of `dbdcx:runtime/http`, independent of how requests are sent.
 //! - [`SecretTable`]: the host side of `dbdcx:runtime/secrets`.
 //! - [`ExternalSourceTable`]: the host side of `dbdcx:runtime/external-sources`, on files in memory.
 //! - [`Imports`]: the functions of these interfaces by their names, on their tables. `dbdcx:runtime/scheduler` is up to
 //!   the engine, which knows its instances.
-//! - [`scheduler`]: runs a call as one coroutine: `run` on the owner, and tasks on the other instances. It keeps every
-//!   instance busy, runs HTTP requests concurrently as futures, and resumes what waited on its instance.
+//! - [`scheduler`]: runs a call as one coroutine: one task of the executor after the other, with workers on every
+//!   instance. It runs HTTP requests concurrently as futures, and resumes what waited on its instance.
 //!
 //! Native hosts run it on wasmtime and tokio; the browser host module compiles it to wasm32-unknown-unknown and runs
 //! it on the JavaScript event loop.

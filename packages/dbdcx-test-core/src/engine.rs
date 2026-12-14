@@ -29,7 +29,7 @@ impl From<u32> for Value {
     }
 }
 
-/// The instances of a runtime. Instance 0 is the owner, on which `run` runs; the others run tasks.
+/// The instances of a runtime. The executor is on instance 0, the owner; workers are on all of them.
 pub trait Engine {
     fn heap(&self) -> &dyn Heap;
     fn instances(&self) -> usize;

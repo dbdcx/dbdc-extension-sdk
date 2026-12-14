@@ -12,6 +12,7 @@ export interface RunSummary {
     progress: number;
     metrics: Record<string, number>;
     tasks: number;
+    workers: number;
     httpWaits: number;
     externalSourceWaits: number;
     yields: number;

@@ -12,7 +12,7 @@
 ///
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
-/// What only asks for a state, e.g. `pending-task.get`, has no `...-resume`: it is called again.
+/// What only asks for a state, e.g. `next-morsel`, has no `...-resume`: it is called again.
 ///
 /// The host calls `heap.alloc` only while the instance runs no call. So a function of the host that returns a buffer is
 /// `pending` unless the host allocated it before it called the extension.
@@ -30,14 +30,10 @@ interface types {
         http(u32),
         /// The resource of the interface `external-sources` with this handle.
         external-source(u32),
-        /// The `pending-task` with this handle.
-        task(u32),
-        /// Everything that the caller spawned: `tasks.finished`.
-        all-tasks,
-        /// `tasks.get-shared` of the state with this number.
-        shared(u32),
-        /// `execution.produce-batch` of this table input.
-        input(u32),
+        /// `tasks.next-morsel`.
+        morsel,
+        /// `execution.produce-batch`.
+        input,
         /// `execution.consume-batch`.
         output,
         /// `execution.report-metrics`.
@@ -55,26 +51,30 @@ interface heap {
     free: func(address: u32);
 }
 
-/// Exported by the extension: runs what it passed to `tasks.spawn`.
+/// Exported by the extension: works on its tasks.
 interface task-execution {
     use types.{buffer, wait};
 
-    variant task-result {
-        /// The result, unchanged until the task is dropped.
+    variant worker-result {
+        /// There is nothing left to do for the worker. Its result, unchanged until the worker is dropped, is for the one
+        /// who scheduled the task.
         done(option<buffer>),
         waiting(list<wait>),
         failed(string),
     }
 
-    /// Stays on the instance that created it. Dropping it cancels a call that waits.
-    resource task {
-        /// The argument is in memory of `alloc`, which the host frees after it dropped the task.
-        constructor(body: u32, argument: buffer);
+    /// One of those who work on a task. The host creates as many as it wants, when it wants, on any instance: at least
+    /// one, and at most as many as the task allows. A worker stays on its instance. Dropping it cancels a call that waits.
+    resource worker {
+        /// Gets the body and the state of the task. The state is in memory of `alloc`, which the host frees after it
+        /// dropped the worker. Workers on the same instance can get the same memory, so nobody changes it.
+        constructor(body: u32, state: buffer);
 
-        /// Runs the task. Called once. If it fails, the call of the function fails.
-        run: func() -> task-result;
+        /// Works until the host has nothing left for this worker: until `end`, unless it is the only worker of a task
+        /// without work to share. Called once. If it fails, the call of the function fails.
+        run: func() -> worker-result;
         /// Continues `run` after it waited.
-        run-resume: func() -> task-result;
+        run-resume: func() -> worker-result;
     }
 }
 
@@ -82,43 +82,20 @@ interface task-execution {
 interface tasks {
     use types.{buffer};
 
-    variant task-state {
+    variant morsel-state {
         pending,
-        /// The task is finished. Its result, if it has one, is in memory of `alloc` and belongs to the extension, which
-        /// frees it. Returned once.
-        finished(option<buffer>),
-    }
-    variant shared-state {
-        pending,
-        /// The bytes, in memory of `alloc`. They belong to the extension, which frees them. Returned once per instance.
+        /// The bytes, in memory of `alloc`. They belong to the extension, which frees them.
         ready(buffer),
-        /// The instance got them already.
-        taken,
+        /// There are no more morsels for this worker: all are taken, or the host wants fewer workers.
+        end,
     }
 
-    /// A task that was spawned. Dropping it does not cancel the task.
-    resource pending-task {
-        /// Returns the result of the task.
-        get: func() -> task-state;
-    }
+    /// For workers: returns the next morsel of the task. Every morsel goes to one worker.
+    next-morsel: func() -> morsel-state;
 
-    /// Starts a task: the host runs `body` with a copy of `argument`, on an instance and at a time that it chooses.
-    /// `body` means nothing to the host.
-    spawn: func(body: u32, argument: buffer) -> pending-task;
-
-    /// Keeps a copy of these bytes until the call ends, for every instance that asks for them: state that is too large
-    /// for arguments. Returns its number, which is not 0 and never used again in this runtime. Tasks get it in their
-    /// argument.
-    share: func(state: buffer) -> u32;
-
-    /// Returns shared state. Whoever gets it keeps it for the others on the instance.
-    get-shared: func(state: u32) -> shared-state;
-
-    /// Returns whether everything is finished that the caller spawned, also indirectly.
-    finished: func() -> bool;
-
-    /// Returns how many tasks are worth spawning to use all threads. The host may run fewer at the same time.
-    parallelism: func() -> u32;
+    /// For the one who scheduled the last task: returns the result of one of its workers, in memory of `alloc`. It belongs
+    /// to the extension, which frees it. Every result is returned once, in any order, then none.
+    take-result: func() -> option<buffer>;
 }
 
 /// Implemented by the host.

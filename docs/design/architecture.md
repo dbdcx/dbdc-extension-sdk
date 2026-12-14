@@ -2,7 +2,7 @@
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine. The contracts are normative:
 [runtime](../contract/runtime/v0.1.0.md) (packaging, module, memory, threads, calls that wait, HTTP, external sources)
-and [functions](../contract/functions/v0.1.0.md) (scalar and table functions as coroutines that spawn tasks). This
+and [functions](../contract/functions/v0.1.0.md) (scalar and table functions as generators of tasks). This
 document is the map of the SDK that implements them for Rust, C++ and later Go.
 
 ## Layers
@@ -14,7 +14,7 @@ document is the map of the SDK that implements them for Rust, C++ and later Go.
 | Thread attach on wasi-libc: stack pointer and TLS of a reserved thread | C++, Rust | `dbdcx-wasi-threads` |
 | Guest side of the runtime contract: allocator, calls that wait, HTTP client | one language | inside each SDK (`dbdcx::runtime` in Rust) |
 | The interfaces of the capabilities for the author's functions | one language | inside each SDK (`dbdcx::functions` in Rust) |
-| Authoring API: functions as coroutines, tasks, shared state, Arrow views and builders, metadata | one language | inside each SDK |
+| Authoring API: functions as coroutines, tasks and workers, Arrow views and builders, metadata | one language | inside each SDK |
 
 Most of the contract is language independent, so most of the tooling is written once. The test hosts are the
 executable form of the contracts: every SDK builds the same reference extensions and runs the same cases against them.
@@ -87,7 +87,7 @@ The production host is the SQL engine (C++); the hosts in this repository exist 
 side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: it reads the results of calls
 from the heap (`canonical`), with the types and functions that `spec/bindgen` generates from the WIT for hosts
 (`interfaces`), keeps what the extension asked for (`ExecutionTable`, `HttpTable`) and runs a call as one coroutine, on
-any `Engine` and HTTP `Transport`: `run` on the first instance, tasks on the others or, if there are none, on the same.
+any `Engine` and HTTP `Transport`: the executor on the first instance, workers on all of them.
 Calls of the engine are asynchronous: the scheduler keeps every idle instance busy, so calls on different instances run
 in parallel. It runs natively on wasmtime, each instance called on a blocking
 thread, and, compiled to wasm32, in browsers, each instance in a Web Worker. Both test hosts run the same files
@@ -124,19 +124,20 @@ Each SDK implements the guest side of the contracts:
   The call returns the reasons, and the future stays in its resource until `-resume` polls it again or the host drops
   the resource. It stays on its instance, so it can keep anything across an await, but no lock. This is inside the SDK:
   other languages can use a state machine.
-- **Tasks.** A task is the address of a function and the bytes of its argument; every instance has the same functions.
-  In Rust, `spawn` takes a function that captures nothing. Arguments, results, shared state and plan data are bytes, for
-  the SDK as well as for the host: the format is up to the extension. The SDK keeps the shared state that an instance
-  loaded until the instance ends.
-- **Yielding.** The context exposes `should_yield()`, which asks the host, and `yield_now()`. Extensions check it in
+- **Tasks.** `next` polls the future of `run` like any other call. `Scheduler::schedule_task` leaves the task where the
+  executor finds it and suspends the future, so `next` returns the task instead of reasons to wait. The next `next`
+  takes the results and polls the future again. With stable generators in Rust, this could be a `yield`. The body of a
+  task is the address of a function that captures nothing, as every instance has the same functions. State, morsels,
+  results and plan data are bytes, for the SDK as well as for the host: the format is up to the extension.
+- **Yielding.** The `HostContext` has `should_yield()`, which asks the host, and `yield_now()`. Extensions check it in
   their long loops; the SDK has none.
 - **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/*/*.fbs`, generated with a pinned
   `flatc` per language: they grow with new versions, and tables can gain fields. The records of the WIT cannot, so a new
   version of an interface adds functions, or is another interface. The FlatBuffers runtime is needed for Arrow IPC
   anyway.
 - **Errors.** Expected failures are `failed` with a message. Panics in Rust abort (trap); C++ builds without exceptions.
-- **Reports.** The context collects progress, metrics and status and sends them with the next batch, read or emitted,
-  and at the end of a coroutine.
+- **Reports.** The `Reporter` collects progress, metrics and status. They are sent with the next morsel, batch or task,
+  and at the end of a worker.
 
 ## Authoring APIs
 
@@ -145,7 +146,7 @@ Rust functions are registered with `dbdcx::export!`:
 | Form | Trait | For |
 | --- | --- | --- |
 | `scalar "name" => T` | `ScalarFunction` | Scalar functions: `evaluate` turns a batch of arguments into a column |
-| `table "name" => T` | `Function` | Table functions: `run` is the whole function |
+| `table "name" => T` | `Function` | Table functions: `run` schedules one task after the other |
 
 A scalar function and a table function without inputs (`Result<T>` stands for `Result<T, dbdcx::Error>`):
 
@@ -170,56 +171,68 @@ struct Integers;
 impl Function for Integers {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<()> {
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {
         let batches = /* read `batches` */;
-        for number in 0..batches {
-            cx.spawn(emit_integers, &number.to_le_bytes())?;
-        }
-        Ok(())
+        let numbers = (0..batches).map(i64::to_le_bytes);
+        scheduler.schedule_task(&mut Task::new(emit_integers).morsels(numbers)).await
     }
 }
 
-async fn emit_integers(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>> {
-    let number = i64::from_le_bytes(argument.try_into().map_err(|_| "the argument is no number")?);
-    cx.emit_batch(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
-    cx.progress(1024);
+async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>> {
+    while let Some(number) = worker.next_morsel().await? {
+        let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
+        worker.emit_batch(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
+        worker.progress(1024);
+    }
     Ok(Vec::new())
 }
 
 dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 ```
 
-A function that does not need tasks has none: it emits from `run`. What it can need later is in the context:
+`run` is the generator of the tasks. What it needs is in the `Scheduler` and the `Task`:
 
-| Need | `Context` |
+| Need | |
 | --- | --- |
-| Read an input | `next_batch(input)`, in `run` or in any number of tasks |
-| Run something at the same time | `spawn(function, argument)`; `.await` on the `Task` returns its result |
-| Find work while working | `spawn` in a task |
-| State that many tasks read | `share(bytes)` returns a number for their arguments, `load` the bytes, which the tasks of an instance have in common |
-| The settings or external sources in a task | `share(metadata.bytes())`, and `Metadata::parse` in the task |
-| As many readers or parts as the host has threads | `parallelism()` |
-| Wait for all tasks, e.g. before the next phase | `join_tasks()` |
-| At most n at once | The combinators of `futures` on the tasks, e.g. `try_for_each_concurrent` |
+| Work for any number of workers | `Task::new(function)` with `.morsels(…)` or `.input(number)`; without either, it has one worker |
+| What every worker reads | `.state(bytes)`, its first argument |
+| The settings or external sources in a worker | `.state(metadata.bytes())`, and `Metadata::parse` in the worker |
+| At most n workers | `.max_workers(n)` |
+| What the workers returned | `task.results()`, after `scheduler.schedule_task(&mut task).await?` |
+| Work that was found while working | The results of the workers, as morsels of the next task |
+
+A worker has `next_morsel` or `next_batch`, and `emit` and `emit_batch`. `run` has none of them, so reading or emitting
+there does not compile. Here the workers of one task read footers, and those of the next one the row groups:
+
+```rust
+async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {
+    let mut footers = Task::new(read_footers).state(metadata.bytes()).morsels(files(metadata)?);
+    scheduler.schedule_task(&mut footers).await?;
+
+    let row_groups = plan(footers.results())?;               // alone, e.g. skips some by their statistics
+    let mut read = Task::new(read_row_groups).state(metadata.bytes()).morsels(row_groups);
+    scheduler.schedule_task(&mut read).await
+}
+```
 
 Scalar functions have a trait of their own because their shape is fixed: every batch becomes one column. The SDK runs
-them like a table function: it spawns as many evaluators as the host wants, or is the only one itself if the host wants
-one or the function is serial. `Self` is an evaluator: `prepare_evaluator` creates it, and it evaluates one batch at a
-time, so it can keep a parser or a scratch buffer. The host decides how many evaluators there are and which batches they
-get, so results must not depend on them. What is expensive and the same for all, e.g. a model that is downloaded, is
-prepared once by `prepare_call`. The evaluators get its bytes, which are shared.
+them like a table function with one task, whose workers are the evaluators. `Self` is an evaluator: `prepare_evaluator`
+creates it, and it evaluates one batch at a time, so it can keep a parser or a scratch buffer. The host decides how many
+evaluators there are and which batches they get, so results must not depend on them. What is expensive and the same for
+all, e.g. a model that is downloaded, is prepared once by `prepare_call`. The evaluators get its bytes.
 
-A task is a function or a closure that captures nothing, which the compiler checks. What it needs is in its argument.
+What a worker runs is a function or a closure that captures nothing, which the compiler checks. What it needs is in the
+state of the task.
 
 The SDK has no serialization, only bytes in and out, so it does not choose a format for extensions or bring crates for
 it. A few numbers need none, e.g. `to_le_bytes`. JSON or another format of serde fits structures. Large state is best
-flat, e.g. a sorted array or Arrow IPC: `load` returns an aligned `Buffer`, which can be read in place, while everything
-else is deserialized by every task.
+flat, e.g. a sorted array or Arrow IPC: it arrives as an aligned `Buffer`, which can be read in place, while everything
+else is deserialized by every worker.
 
 Batches are Arrow record batches: `next_batch` decodes them without a copy, `emit_batch` encodes an output. `evaluate`
 gets a `Reporter`, so it can wait on HTTP and report, but not emit; the SDK emits the column and checks that it has one
 value per row. `describe_call` gets a `HostContext` (HTTP, external sources and yielding), so reading, emitting or
-spawning while planning does not compile. It may infer the schema over HTTP and leave what it found as `plan_data` in
+scheduling while planning does not compile. It may infer the schema over HTTP and leave what it found as `plan_data` in
 the description, which `run` reads with `Metadata::plan_data`.
 
 External sources are arguments that the host reads. `Metadata::external_sources` returns those of an argument, and the
@@ -235,11 +248,10 @@ let mut stream = cx.stream_external_source(&sources[0]).await?; // also without 
 while let Some(piece) = stream.next().await? { /* … */ }
 ```
 
-A task gets the metadata and the number of the source, e.g. with the number of a row group. Each task opens the source
-for itself.
+Workers get the metadata as the state of their task, and the number of a source in a morsel, e.g. with that of a row
+group. Each opens the source for itself.
 
-C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
-`DBDCX_TABLE("integers", Integers)`.
+C++ follows the same shapes with coroutines and `DBDCX_TABLE("integers", Integers)`. Its `run` can `co_yield` the tasks.
 
 ## Testing
 
@@ -247,7 +259,7 @@ C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines 
   reports).
 - **Cases are readable.** Conformance cases write metadata as JSON or YAML; the runner converts them with the schema.
 - **Conformance.** `dbdcx-test-native` instantiates the packed extension like a host: an owner and attached instances,
-  tasks scheduled over instances, cancellation wherever a call waits, mock HTTP. Cases in `tests/conformance/` are
+  workers on several instances, cancellation wherever a call waits, mock HTTP. Cases in `tests/conformance/` are
   language neutral; each language builds the reference extensions in `examples/` and the runner checks them all.
 - **No timing.** Tests wait for conditions, not durations (see `AGENTS.md`): the test extensions in
   `dbdcx-test-extensions` spin until the host wants its thread back, which it does when enough of them run at once, and
@@ -255,8 +267,8 @@ C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines 
 - **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
   `dbdcx-test-core` with instances in parallel and HTTP on tokio, `should-yield`, preemption with epoch interruption,
-  deadlines, scalar functions, table inputs, waits of `run` and of tasks, and cancellation. Most tests run the same call
-  on one and on several instances.
+  deadlines, scalar functions, table inputs, waits of executors and workers, and cancellation. Most tests run the same
+  call on one and on several instances.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
   instance worker per instance of the extension on a shared `WebAssembly.Memory`, with the real thread handshake.
@@ -279,8 +291,8 @@ package.
 
 1. Spikes, written up in `docs/reports/`: a raw Rust module with the exact imports and exports and the thread
    attach on wasi-libc (done); TinyGo feasibility.
-2. The interfaces on the guest side of the Rust SDK (resources, calls that wait, tasks, `should-yield`) and the async
-   host tests (native I/O on tokio, tasks on any number of instances, `should-yield`, preemption, deadlines,
+2. The interfaces on the guest side of the Rust SDK (resources, calls that wait, tasks and workers, `should-yield`) and
+   the async host tests (native I/O on tokio, workers on any number of instances, `should-yield`, preemption, deadlines,
    cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
    Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Table inputs in both: done.
    Scalar functions (`double`) with Arrow batches: done. Next: `dbdcx-cli` (pack, validate).
@@ -292,8 +304,7 @@ package.
 
 ## Open Questions
 
-- Tasks that mostly wait: `parallelism` counts threads, but e.g. a scalar function with a request per row wants more
-  evaluators.
+- State that does not change, in a loop of tasks: every task sends it again to every instance.
 - Consuming several pipelined inputs at once, driven by the data.
 - Component Model native async for the trampoline, if a host needs it.
 - Spilling materialized state beyond the guest heap.

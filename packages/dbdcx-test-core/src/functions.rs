@@ -12,16 +12,19 @@ use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
 
 use crate::canonical::Lift;
-use crate::interfaces::functions::types::{Completion, Described};
-use crate::interfaces::runtime::task_execution::TaskResult;
+use crate::execution::{Task, Work};
+use crate::interfaces::functions::types::{self, Described, NextResult};
+use crate::interfaces::runtime::task_execution::WorkerResult;
 use crate::interfaces::runtime::types::{Buffer, Wait};
 use crate::{Error, ExternalSourceFile, Heap, Result};
 
 /// Where a call is. A call that failed is an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// With a copy of the description, or of the result of a task if it has one.
+    /// With a copy of the description, or of the result of a worker if it has one.
     Done(Option<Vec<u8>>),
+    /// The executor returned a task, copied.
+    Scheduled(Task),
     /// For one of these.
     Waiting(Vec<Wait>),
 }
@@ -31,7 +34,7 @@ impl Status {
     pub fn wait(&self) -> Option<Wait> {
         match self {
             Self::Waiting(waits) => <[Wait; 1]>::try_from(&waits[..]).ok().map(|[wait]| wait),
-            Self::Done(_) => None,
+            Self::Done(_) | Self::Scheduled(_) => None,
         }
     }
 }
@@ -55,9 +58,22 @@ impl Outcome for Described {
     }
 }
 
-impl Outcome for Completion {
-    fn status(self, _: &dyn Heap) -> Result<Status> {
+impl Outcome for NextResult {
+    fn status(self, heap: &dyn Heap) -> Result<Status> {
         match self {
+            Self::Task(task) => Ok(Status::Scheduled(Task {
+                body: task.body,
+                state: copy(heap, task.state)?,
+                work: match task.work {
+                    types::Work::Once => Work::Once,
+                    types::Work::Morsels(morsels) => {
+                        let morsels = morsels.into_iter().map(|morsel| copy(heap, morsel));
+                        Work::Morsels(morsels.collect::<Result<_>>()?)
+                    }
+                    types::Work::Input(input) => Work::Input(input),
+                },
+                max_workers: task.max_workers,
+            })),
             Self::Done => Ok(Status::Done(None)),
             Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => Err(Error(message)),
@@ -65,7 +81,7 @@ impl Outcome for Completion {
     }
 }
 
-impl Outcome for TaskResult {
+impl Outcome for WorkerResult {
     fn status(self, heap: &dyn Heap) -> Result<Status> {
         match self {
             Self::Done(result) => Ok(Status::Done(result.map(|result| copy(heap, result)).transpose()?)),

@@ -7,8 +7,8 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{
-    Context, Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter,
-    ScalarFunction, Unit,
+    Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter,
+    ScalarFunction, Scheduler, Task, Unit, Worker,
 };
 use dbdcx_test_extension_common::{fetch_page, from_bytes, setting, to_bytes};
 
@@ -142,7 +142,7 @@ impl ScalarFunction for NumberJson {
     }
 }
 
-/// The integers from 0 in batches of 4, each in a task of its own. Setting: `count`.
+/// The integers from 0 in batches of 4, each a morsel. Setting: `count`.
 pub struct Integers;
 
 impl Integers {
@@ -161,23 +161,26 @@ impl Function for Integers {
         })
     }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let count = setting(metadata, "count")?;
-        cx.estimate(count);
-        for first in (0..count).step_by(Self::BATCH) {
-            cx.spawn(emit_integers, &to_bytes([first, count.min(first + Self::BATCH as u64)]))?;
-        }
-        Ok(())
+        scheduler.estimate(count);
+        let ranges = (0..count).step_by(Self::BATCH);
+        let ranges = ranges.map(|first| to_bytes([first, count.min(first + Self::BATCH as u64)]));
+        scheduler
+            .schedule_task(&mut Task::new(emit_integers).morsels(ranges))
+            .await
     }
 }
 
-async fn emit_integers(range: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
-    let [first, end] = from_bytes(range)?;
-    let values = Int64Array::from_iter_values(first as i64..end as i64);
-    cx.progress(values.len() as u64);
-    let batch = RecordBatch::try_new(Arc::new(Integers::schema()), vec![Arc::new(values)])
-        .map_err(|e| Error::new(format!("invalid batch: {e}")))?;
-    cx.emit_batch(&batch).await?;
+async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    while let Some(range) = worker.next_morsel().await? {
+        let [first, end] = from_bytes(&range)?;
+        let values = Int64Array::from_iter_values(first as i64..end as i64);
+        worker.progress(values.len() as u64);
+        let batch = RecordBatch::try_new(Arc::new(Integers::schema()), vec![Arc::new(values)])
+            .map_err(|e| Error::new(format!("invalid batch: {e}")))?;
+        worker.emit_batch(&batch).await?;
+    }
     Ok(Vec::new())
 }
 

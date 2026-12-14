@@ -4,7 +4,35 @@ package dbdcx:functions@0.1.0;
 interface types {
     use dbdcx:runtime/types@0.1.0.{buffer, wait};
 
-    variant completion { done, waiting(list<wait>), failed(string) }
+    /// What the workers of a task share among them.
+    variant work {
+        /// Nothing: the task has one worker.
+        once,
+        /// `tasks.next-morsel` gives each of these to one worker.
+        morsels(list<buffer>),
+        /// `execution.produce-batch` gives each batch of this table input to one worker. If the description says that the
+        /// input is serial, the task has one worker. A task reads an input to its end, so no other task reads it.
+        input(u32),
+    }
+    /// Work for any number of workers (`task-execution`), which the host chooses and can change at any time. The task is
+    /// finished when its work is used up and every worker is done.
+    record task {
+        /// What tells the extension which function it is. It means nothing to the host.
+        body: u32,
+        /// For every worker, on whatever instance.
+        state: buffer,
+        work: work,
+        /// 0 for any number.
+        max-workers: u32,
+    }
+    variant next-result {
+        /// The next task. Its buffers are unchanged until `next` is called again or the executor is dropped.
+        task(task),
+        /// There are no more tasks: the call is done.
+        done,
+        waiting(list<wait>),
+        failed(string),
+    }
     variant described {
         /// A `Description` FlatBuffer, valid until the planner is dropped.
         done(buffer),
@@ -23,11 +51,11 @@ interface types {
 
 /// Scalar functions: one value per row. Input 0 are the batches of the arguments.
 ///
-/// Whoever asks for a batch, `run` or a task, answers it before it asks for the next one: with one `consume-batch`, of
-/// one column with as many rows. Every batch is answered before the call site is done.
+/// A worker answers a batch before it asks for the next one: with one `consume-batch`, of one column with as many rows.
+/// Every batch is answered before the call site is done.
 interface scalar-function {
     use dbdcx:runtime/types@0.1.0.{buffer};
-    use types.{completion, described};
+    use types.{described, next-result};
 
     /// Plans one call of a function. Only the plan data of its description get to the executor.
     resource planner {
@@ -43,21 +71,22 @@ interface scalar-function {
 
     /// Executes one call site, while the query runs.
     resource executor {
-        /// A `Metadata` FlatBuffer, which the host keeps until `run` is done or the executor is dropped.
+        /// A `Metadata` FlatBuffer, which the host keeps until `next` is done or the executor is dropped.
         constructor(metadata: buffer);
 
-        /// Runs the function. Called once. The call site is done when `run` and all tasks are; its output is what
-        /// they gave to `consume-batch`.
-        run: func() -> completion;
-        /// Continues `run` after it waited.
-        run-resume: func() -> completion;
+        /// Returns the next task, so the host decides how it runs, and the extension what comes next. Called again when
+        /// the task is finished, with the results of its workers ready for `tasks.take-result`. It neither reads inputs
+        /// nor gives output: that is for workers.
+        next: func() -> next-result;
+        /// Continues `next` after it waited.
+        next-resume: func() -> next-result;
     }
 }
 
 /// Table functions: any number of table inputs.
 interface table-function {
     use dbdcx:runtime/types@0.1.0.{buffer};
-    use types.{completion, described};
+    use types.{described, next-result};
 
     /// Plans one call of a function. Only the plan data of its description get to the executor.
     resource planner {
@@ -73,19 +102,20 @@ interface table-function {
 
     /// Executes one call site, while the query runs.
     resource executor {
-        /// A `Metadata` FlatBuffer, which the host keeps until `run` is done or the executor is dropped.
+        /// A `Metadata` FlatBuffer, which the host keeps until `next` is done or the executor is dropped.
         constructor(metadata: buffer);
 
-        /// Runs the function. Called once. The call site is done when `run` and all tasks are; its output is what
-        /// they gave to `consume-batch`.
-        run: func() -> completion;
-        /// Continues `run` after it waited.
-        run-resume: func() -> completion;
+        /// Returns the next task, so the host decides how it runs, and the extension what comes next. Called again when
+        /// the task is finished, with the results of its workers ready for `tasks.take-result`. It neither reads inputs
+        /// nor gives output: that is for workers.
+        next: func() -> next-result;
+        /// Continues `next` after it waited.
+        next-resume: func() -> next-result;
     }
 }
 
-/// Implemented by the host: the inputs and the output of a function, for `run` and its tasks. The names say what
-/// the host does.
+/// Implemented by the host: the input of a task and the output of the function, for workers. The names say what the host
+/// does.
 interface execution {
     use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{report};
@@ -94,23 +124,23 @@ interface execution {
         pending,
         /// An Arrow stream in memory of `alloc`. It belongs to the extension, which frees it.
         ready(buffer),
-        /// There are no more batches for the caller.
+        /// There are no more batches for this worker: the input has ended, or the host wants fewer workers.
         end,
     }
 
-    /// Produces the next batch of an input for the caller. Every batch goes to one of those that ask.
-    produce-batch: func(input: u32) -> batch-state;
-    /// Continues `produce-batch` of this input after it was pending.
-    produce-batch-resume: func(input: u32) -> batch-state;
+    /// Produces the next batch of the input that the task reads. Every batch goes to one worker.
+    produce-batch: func() -> batch-state;
+    /// Continues `produce-batch` after it was pending.
+    produce-batch-resume: func() -> batch-state;
 
     /// Consumes a batch of the output, an Arrow stream. Returns false while it is pending, and true when the host needs
-    /// the memory no longer. `run` and every task have one at a time.
+    /// the memory no longer. Every worker has one at a time.
     consume-batch: func(batch: buffer) -> bool;
     /// Continues `consume-batch` after it was pending.
     consume-batch-resume: func() -> bool;
 
     /// Adds to the metrics and the progress of the call, and replaces its status text if it has one. Returns false while
-    /// it is pending.
+    /// it is pending. Also for the executor.
     report-metrics: func(report: report) -> bool;
     /// Continues `report-metrics` after it was pending.
     report-metrics-resume: func() -> bool;

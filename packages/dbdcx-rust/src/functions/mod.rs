@@ -1,11 +1,12 @@
 //! The functions capability: scalar and table functions (functions contract).
 //!
 //! Authors implement [`ScalarFunction`] or [`Function`] and register the type with [`export!`](crate::export). A table
-//! function is one coroutine, [`Function::run`]. It reads its inputs, emits its output and waits where it needs to:
+//! function is one coroutine, [`Function::run`], which schedules one task after the other. A task is work that any number
+//! of workers share. The host decides how many there are, and can change that while they work.
 //!
 //! ```
-//! # use dbdcx::{Error, arrow_schema::DataType};
-//! # use dbdcx::functions::{Context, Description, Function, HostContext, Metadata};
+//! # use dbdcx::{Error, arrow_buffer::Buffer, arrow_schema::DataType};
+//! # use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
 //! /// Emits the batches of its input unchanged.
 //! struct Echo;
 //!
@@ -13,74 +14,76 @@
 //! #     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
 //! #         Description::scalar(DataType::Int64)
 //! #     }
-//!     async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
-//!         while let Some(batch) = cx.next_batch(0).await? {
-//!             cx.emit_batch(&batch).await?;
-//!         }
-//!         Ok(())
+//!     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+//!         scheduler.schedule_task(&mut Task::new(echo).input(0)).await
 //!     }
+//! }
+//!
+//! async fn echo(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+//!     while let Some(batch) = worker.next_batch().await? {
+//!         worker.emit_batch(&batch).await?;
+//!     }
+//!     Ok(Vec::new())
 //! }
 //! ```
 //!
 //! # Tasks
 //!
-//! What can run at the same time is a task, [`Context::spawn`]. The host decides where tasks run and how many at a time.
-//! A task is a function, not a closure: it gets an argument and returns a result. They go to another instance and back, so
-//! they are bytes, in whatever format the extension chooses. State that many tasks read is [shared](Context::share)
-//! instead, and [loaded](Context::load) by each of them:
+//! The workers of a task share an [input](Task::input) or [morsels](Task::morsels), and work until there is nothing left.
+//! Each returns a result, and `run` goes on with the [results](Task::results) of all of them. They may be on other
+//! instances, so the [state](Task::state) that they get, the morsels and the results are bytes, in whatever format the
+//! extension chooses:
 //!
 //! ```
-//! # use dbdcx::Error;
-//! # use dbdcx::functions::Context;
-//! /// How often the byte is in the shared text.
-//! async fn count(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
-//!     let (byte, text) = argument.split_first().ok_or("the argument is empty")?;
-//!     let text = u32::from_le_bytes(text.try_into().map_err(|_| "the argument has no shared state")?);
-//!     let text = cx.load(text).await?;
-//!     let count = text.iter().filter(|other| *other == byte).count() as u64;
+//! # use dbdcx::{Error, arrow_buffer::Buffer};
+//! # use dbdcx::functions::{Scheduler, Task, Worker};
+//! /// Adds up how often the bytes that it gets as morsels are in the text.
+//! async fn count(text: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+//!     let mut count = 0u64;
+//!     while let Some(byte) = worker.next_morsel().await? {
+//!         count += text.iter().filter(|other| **other == byte[0]).count() as u64;
+//!     }
 //!     Ok(count.to_le_bytes().to_vec())
 //! }
 //!
-//! async fn count_vowels(text: &str, cx: &mut Context) -> Result<u64, Error> {
-//!     let text = cx.share(text.as_bytes())?.to_le_bytes();
-//!     let tasks = b"aeiou".map(|vowel| cx.spawn(count, &[&[vowel], &text[..]].concat()));
+//! async fn count_vowels(text: &str, scheduler: &mut Scheduler) -> Result<u64, Error> {
+//!     let mut vowels = Task::new(count).state(text).morsels(b"aeiou".map(|vowel| [vowel]));
+//!     scheduler.schedule_task(&mut vowels).await?;
 //!     let mut total = 0;
-//!     for task in tasks {
-//!         let count = task?.await?;
-//!         total += u64::from_le_bytes(count.as_slice().try_into().map_err(|_| "a task returned no count")?);
+//!     for count in vowels.results() {
+//!         total += u64::from_le_bytes(count.as_slice().try_into().map_err(|_| "a worker returned no count")?);
 //!     }
 //!     Ok(total)
 //! }
 //! ```
 //!
-//! A closure that captures something does not compile:
+//! What a worker runs is a function. A closure that captures something does not compile:
 //!
 //! ```compile_fail
-//! # use dbdcx::Error;
-//! # use dbdcx::functions::Context;
-//! fn start(cx: &Context, captured: i64) -> Result<(), Error> {
-//!     cx.spawn(async move |_: &[u8], _: &mut Context| Ok(captured.to_le_bytes().to_vec()), &[])?;
-//!     Ok(())
+//! # use dbdcx::{Error, arrow_buffer::Buffer};
+//! # use dbdcx::functions::{Task, Worker};
+//! fn task(captured: i64) -> Task {
+//!     Task::new(async move |_: &Buffer, _: &mut Worker| Ok(captured.to_le_bytes().to_vec()))
 //! }
-//! # let _ = start as fn(&Context, i64) -> Result<(), Error>;
+//! # let _ = task as fn(i64) -> Task;
 //! ```
 //!
 //! # Waiting
 //!
-//! An operation can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests
-//! in flight and emits each response when it is there. [`Reporter::host`] sends them, because `emit` needs the context
-//! for itself:
+//! A worker can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests in
+//! flight and emits each response when it is there. [`Reporter::host`] sends them, because `emit` needs the worker for
+//! itself:
 //!
 //! ```
-//! # use dbdcx::{Error, functions::Context, runtime::http::Request};
+//! # use dbdcx::{Error, functions::Worker, runtime::http::Request};
 //! use futures::stream::{self, StreamExt};
 //!
-//! # async fn fetch(urls: &[String], cx: &mut Context) -> Result<(), Error> {
-//! let host = cx.host();
+//! # async fn fetch(urls: &[String], worker: &mut Worker) -> Result<(), Error> {
+//! let host = worker.host();
 //! let requests = stream::iter(urls).map(|url| host.http(Request::get(url)));
 //! let mut responses = requests.buffer_unordered(8);
 //! while let Some(response) = responses.next().await {
-//!     cx.emit(response?.body).await?;
+//!     worker.emit(response?.body).await?;
 //! }
 //! # Ok(())
 //! # }
@@ -100,11 +103,11 @@ use arrow_buffer::Buffer;
 
 pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind, Unit, read_batch};
 pub use scalar::ScalarFunction;
-pub use tasks::Task;
+pub use tasks::{Scheduler, Task};
 
 use crate::bindings::dbdcx::functions::execution::{self, BatchState};
 use crate::bindings::dbdcx::functions::types as wit;
-use crate::bindings::dbdcx::runtime::tasks as host_tasks;
+use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
@@ -118,11 +121,11 @@ pub trait Function: 'static {
     /// or over HTTP.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
-    /// Executes one call. It is done when this function and all tasks are. [`Metadata::plan_data`] is what
-    /// `describe_call` left for the execution.
+    /// Executes one call: schedules its tasks, one after the other. [`Metadata::plan_data`] is what `describe_call` left for
+    /// the execution.
     ///
-    /// Breaking inputs come first: the function reads each to its end before it reads a pipelined one or emits.
-    fn run(metadata: &Metadata, cx: &mut Context) -> impl Future<Output = Result<(), Error>>;
+    /// Breaking inputs come first: each is read to its end before a task reads a pipelined one or emits.
+    fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> impl Future<Output = Result<(), Error>>;
 }
 
 /// What every operation can ask of the host: HTTP, external sources and yielding. `describe_call` gets only this: it
@@ -171,8 +174,8 @@ impl HostContext {
     }
 }
 
-/// What the execution reports, and the rest through [`HostContext`]. The host gets the reports with the next batch, input or
-/// output, or with [`Context::report`].
+/// What the execution reports, and the rest through [`HostContext`]. The host gets the reports with the next morsel, batch or
+/// task, or with [`Worker::report`].
 #[derive(Debug, Default)]
 pub struct Reporter {
     host: HostContext,
@@ -248,51 +251,51 @@ impl Deref for Reporter {
     }
 }
 
-/// What `run` and tasks can do besides a [`Reporter`]: read inputs, emit and spawn tasks.
+/// What the workers of a task can do besides a [`Reporter`]: get work and emit.
 ///
-/// What the host did not finish yet belongs to the context, not to the future that waits for it. So dropping such a
+/// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
 /// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
 #[derive(Debug, Default)]
-pub struct Context {
+pub struct Worker {
     reporter: Reporter,
     /// Output that the host did not take yet
     offered: Option<Vec<u8>>,
     /// Whether the host did not take the last report yet
     reporting: bool,
-    /// The inputs whose next batch is not here yet
-    asked: Vec<u32>,
+    /// Whether the worker asked for a batch that is not here yet
+    asked: bool,
 }
 
-impl Context {
-    /// The next batch of an input, numbered from 0; None if there are no more for this reader. Every batch goes to one of
-    /// the readers: `run` and any number of tasks.
-    pub async fn next_batch(&mut self, input: u32) -> Result<Option<RecordBatch>, Error> {
+impl Worker {
+    /// The next morsel of the task, aligned to 16 bytes; None if there are no more for this worker. It has to work until
+    /// then, because others may have left already.
+    pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.start_report();
-        let mut state = match self.asked.contains(&input) {
-            true => execution::produce_batch_resume(input),
-            false => {
-                self.asked.push(input);
-                execution::produce_batch(input)
-            }
-        };
         loop {
-            match state {
-                BatchState::Pending => {
-                    let mut waits = vec![Wait::Input(input)];
-                    waits.extend(self.reporting.then_some(Wait::Metrics));
-                    task::wait(waits).await;
-                    self.resume_report();
-                    state = execution::produce_batch_resume(input);
-                }
-                BatchState::Ready(stream) => {
-                    self.asked.retain(|asked| *asked != input);
-                    return model::decode_batch(memory::take(stream)?).map(Some);
-                }
-                BatchState::End => {
-                    self.asked.retain(|asked| *asked != input);
-                    return Ok(None);
-                }
+            match host_tasks::next_morsel() {
+                MorselState::Pending => self.wait(Wait::Morsel).await,
+                MorselState::Ready(morsel) => return memory::take(morsel).map(Some),
+                MorselState::End => return Ok(None),
             }
+        }
+    }
+
+    /// The next batch of the input that the task reads; None if there are no more for this worker. It has to work until
+    /// then, because others may have left already.
+    pub async fn next_batch(&mut self) -> Result<Option<RecordBatch>, Error> {
+        self.start_report();
+        let mut state = match mem::replace(&mut self.asked, true) {
+            true => execution::produce_batch_resume(),
+            false => execution::produce_batch(),
+        };
+        while let BatchState::Pending = state {
+            self.wait(Wait::Input).await;
+            state = execution::produce_batch_resume();
+        }
+        self.asked = false;
+        match state {
+            BatchState::Ready(stream) => model::decode_batch(memory::take(stream)?).map(Some),
+            BatchState::Pending | BatchState::End => Ok(None),
         }
     }
 
@@ -322,37 +325,12 @@ impl Context {
         self.settle().await;
     }
 
-    /// Runs a function as a task, at the same time as this one if the host has a thread for it. The host copies the
-    /// argument. `.await` on the [`Task`] returns its result.
-    pub fn spawn<F>(&self, function: F, argument: &[u8]) -> Result<Task, Error>
-    where
-        F: AsyncFn(&[u8], &mut Context) -> Result<Vec<u8>, Error> + Copy + 'static,
-    {
-        tasks::spawn(function, argument)
-    }
-
-    /// Shares bytes with tasks: for what is too large to be in every argument. Returns their number, which tasks get in
-    /// their argument and [load](Self::load). The host keeps a copy until the call ends.
-    pub fn share(&self, state: &[u8]) -> Result<u32, Error> {
-        tasks::share(state)
-    }
-
-    /// Returns shared bytes. An instance gets them once, aligned to 16 bytes, and its tasks use the same ones. So flat
-    /// formats like Arrow IPC can be read in place.
-    pub async fn load(&self, state: u32) -> Result<Buffer, Error> {
-        tasks::load(state).await
-    }
-
-    /// Waits until every task is finished that was spawned here, and those that they spawned.
-    pub async fn join_tasks(&self) {
-        while !host_tasks::finished() {
-            task::wait(vec![Wait::AllTasks]).await;
-        }
-    }
-
-    /// How many tasks are worth spawning to use all threads, e.g. to read an input. The host may run fewer at a time.
-    pub fn parallelism(&self) -> u32 {
-        host_tasks::parallelism()
+    /// Waits for this, and for the host to take the report.
+    async fn wait(&mut self, reason: Wait) {
+        let mut waits = vec![reason];
+        waits.extend(self.reporting.then_some(Wait::Metrics));
+        task::wait(waits).await;
+        self.resume_report();
     }
 
     fn start_report(&mut self) {
@@ -379,14 +357,9 @@ impl Context {
             self.resume_report();
         }
     }
-
-    /// The end of `run` or a task on the success path.
-    async fn finish(mut self) {
-        self.report().await;
-    }
 }
 
-impl Deref for Context {
+impl Deref for Worker {
     type Target = Reporter;
 
     fn deref(&self) -> &Reporter {
@@ -394,7 +367,7 @@ impl Deref for Context {
     }
 }
 
-impl DerefMut for Context {
+impl DerefMut for Worker {
     fn deref_mut(&mut self) -> &mut Reporter {
         &mut self.reporter
     }
@@ -406,7 +379,7 @@ pub struct Registration {
     /// Which of the interfaces it has
     scalar: bool,
     describe_call: fn(Metadata) -> Operation<Description>,
-    run: fn(Metadata) -> Operation<()>,
+    run: fn(Metadata, Scheduler) -> Operation<()>,
 }
 
 impl Registration {
@@ -418,11 +391,10 @@ impl Registration {
             describe_call: |metadata| {
                 Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
             },
-            run: |metadata| {
+            run: |metadata, mut scheduler| {
                 Box::pin(async move {
-                    let mut cx = Context::default();
-                    F::run(&metadata, &mut cx).await?;
-                    cx.finish().await;
+                    F::run(&metadata, &mut scheduler).await?;
+                    scheduler.report().await;
                     Ok(())
                 })
             },
@@ -437,11 +409,10 @@ impl Registration {
             describe_call: |metadata| {
                 Box::pin(async move { S::describe_call(&metadata, &HostContext::default()).await })
             },
-            run: |metadata| {
+            run: |metadata, mut scheduler| {
                 Box::pin(async move {
-                    let mut cx = Context::default();
-                    scalar::run::<S>(&metadata, &mut cx).await?;
-                    cx.finish().await;
+                    scalar::run::<S>(&metadata, &mut scheduler).await?;
+                    scheduler.report().await;
                     Ok(())
                 })
             },

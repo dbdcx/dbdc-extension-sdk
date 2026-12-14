@@ -1,11 +1,13 @@
-//! The host core's scheduler natively: `run` and its tasks on any number of instances, each on a thread of its own. The
-//! browser tests run the same scheduler with Web Workers.
+//! The host core's scheduler natively: tasks with any number of workers, on any number of instances, each on a thread of
+//! its own. The browser tests run the same scheduler with Web Workers.
 
 mod common;
 
 use dbdcx_test_core::HttpResponse;
-use dbdcx_test_native::functions::metadata;
-use dbdcx_test_native::functions::table_function::executor;
+use dbdcx_test_core::functions::Kind;
+use dbdcx_test_core::interfaces::runtime::task_execution::worker;
+use dbdcx_test_core::scheduler::Options;
+use dbdcx_test_native::functions::{WORKER, metadata};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
@@ -17,23 +19,27 @@ fn pages(count: usize) -> Vec<String> {
     pages
 }
 
+fn fetch_pages(pages: usize, max_workers: usize) -> Vec<u8> {
+    let settings = [("pages", pages as i64), ("max_workers", max_workers as i64)];
+    metadata("fetch_pages", &settings)
+}
+
 #[test]
-fn waiting_tasks_hold_no_instance() {
+fn waiting_workers_hold_no_instance() {
     const PAGES: usize = 24;
-    const TASKS: usize = 8;
+    const WORKERS: usize = 8;
     // One thread alone, then more: the same call, the same result
     for attached in [0, 1, 3] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let gate = GatedPages::new(TASKS);
-        let call = metadata("fetch_pages", &[("pages", PAGES as i64)]);
-        let run = run(&pool, &gate, &call, TASKS);
+        let gate = GatedPages::new(WORKERS);
+        let run = run(&pool, &gate, &fetch_pages(PAGES, 0), WORKERS);
 
         assert_eq!(sorted(&run), pages(PAGES), "{attached} attached instances");
         assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), PAGES as u64);
         assert!(run.reports.iter().any(|r| r.estimated_total == Some(PAGES as u64)));
-        assert_eq!(run.tasks, PAGES);
-        assert!(gate.opened(), "{TASKS} requests were in flight at once: {run:?}");
+        assert_eq!((run.tasks, run.workers), (1, WORKERS));
+        assert!(gate.opened(), "{WORKERS} requests were in flight at once: {run:?}");
         assert!(run.max_running <= attached + 1, "{run:?}");
         assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
         let live = runtime.resources().lock().unwrap().live();
@@ -43,19 +49,43 @@ fn waiting_tasks_hold_no_instance() {
 }
 
 #[test]
-fn the_host_limits_the_tasks_at_a_time() {
-    let runtime = load("scheduler", RuntimeOptions::default());
-    let pool = Pool::new(&runtime, 2).unwrap();
-    let call = metadata("fetch_pages", &[("pages", 10)]);
-    let run = run(&pool, &GatedPages::new(0), &call, 3);
-    assert_eq!(sorted(&run), pages(10));
-    let requests = runtime.http().lock().unwrap().max_pending();
-    assert!(requests <= 3, "{requests} requests at a time");
-    pool.release().unwrap();
+fn the_host_and_the_task_limit_the_workers() {
+    // (the limit of the host, the limit of the task, the most requests at a time)
+    for (parallelism, max_workers, most) in [(3, 0, 3), (8, 2, 2)] {
+        let runtime = load("scheduler", RuntimeOptions::default());
+        let pool = Pool::new(&runtime, 2).unwrap();
+        let run = run(&pool, &GatedPages::new(0), &fetch_pages(10, max_workers), parallelism);
+        assert_eq!(sorted(&run), pages(10));
+        let requests = runtime.http().lock().unwrap().max_pending();
+        assert!(requests <= most, "{requests} requests at a time");
+        pool.release().unwrap();
+    }
 }
 
 #[test]
-fn run_waits_for_several_requests() {
+fn workers_leave_and_join_while_a_task_runs() {
+    const PARTS: usize = 7;
+    let call = metadata("sum_state", &[("numbers", 10_000), ("parts", PARTS as i64)]);
+    for attached in [0, 2] {
+        let runtime = load("scheduler", RuntimeOptions::default());
+        let pool = Pool::new(&runtime, attached).unwrap();
+        // The host takes every worker back after one morsel, and others go on
+        let options = Options {
+            kind: Kind::Table,
+            parallelism: 3,
+            work_per_worker: Some(1),
+            ..Options::default()
+        };
+        let run = pool.run(&GatedPages::new(0), &call, &options).unwrap();
+        assert_eq!(sorted(&run), ["49995000"], "the results of all workers count");
+        // One for every part, and the one that emits the sum; with several instances, some may come too late
+        assert!(run.workers > PARTS, "{run:?}");
+        pool.release().unwrap();
+    }
+}
+
+#[test]
+fn a_worker_waits_for_several_requests() {
     const PAGES: usize = 12;
     const AHEAD: usize = 4;
     let runtime = load("scheduler", RuntimeOptions::default());
@@ -66,7 +96,7 @@ fn run_waits_for_several_requests() {
 
     assert_eq!(sorted(&run), pages(PAGES), "every page is emitted once");
     assert!(gate.opened(), "{AHEAD} requests were in flight: {run:?}");
-    assert_eq!((run.max_waiting, run.tasks), (1, 0));
+    assert_eq!((run.max_waiting, run.workers), (1, 1));
     let http = runtime.http().lock().unwrap();
     assert_eq!((http.max_pending(), http.live()), (AHEAD, 0));
     drop(http);
@@ -74,58 +104,59 @@ fn run_waits_for_several_requests() {
 }
 
 #[test]
-fn a_call_goes_on_with_the_first_response() {
+fn a_worker_goes_on_with_the_first_response() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
     let call = metadata("prefetch_pages", &[("pages", 3), ("ahead", 2)]);
-    let (call, started) = runtime.begin(&mut owner, &call).unwrap();
+    let (call, worker, started) = runtime.begin_worker(&mut owner, &call, vec![]).unwrap();
     assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
 
-    // The second response is the first to arrive: its page is emitted, while the call still waits for the first
+    // The second response is the first to arrive: its page is emitted, while the worker still waits for the first
     let response = HttpResponse {
         status: 200,
         headers: vec![],
         body: b"page 1".to_vec(),
     };
     runtime.http().lock().unwrap().complete(2, response);
-    let status = owner.resume(executor::RUN, call).unwrap();
+    let status = owner.resume(worker::RUN, worker).unwrap();
     let Status::Waiting(waits) = &status else {
         panic!("expected a wait: {status:?}");
     };
     assert!(waits.contains(&Wait::Output), "{status:?}");
-    let offered = runtime.imports().execution().unwrap().offered(0).unwrap();
+    let offered = runtime.imports().execution().unwrap().offered(WORKER).unwrap();
     let output = runtime.heap().read(offered.offset, offered.length).unwrap();
     assert_eq!(output, b"page 1");
 
     // Resumed for something else, the output is still offered, unchanged
     assert!(
-        matches!(owner.resume(executor::RUN, call).unwrap(), Status::Waiting(waits) if waits.contains(&Wait::Output))
+        matches!(owner.resume(worker::RUN, worker).unwrap(), Status::Waiting(waits) if waits.contains(&Wait::Output))
     );
     assert_eq!(runtime.heap().read(offered.offset, offered.length).unwrap(), b"page 1");
 
     // Once it is taken, a third request takes the place of the second
-    runtime.imports().execution().unwrap().take_output(0);
-    let status = owner.resume(executor::RUN, call).unwrap();
+    runtime.imports().execution().unwrap().take_output(WORKER);
+    let status = owner.resume(worker::RUN, worker).unwrap();
     let Status::Waiting(waits) = &status else {
         panic!("expected a wait: {status:?}");
     };
     assert!([1, 3].iter().all(|id| waits.contains(&Wait::Http(*id))), "{status:?}");
 
+    owner.drop(worker).unwrap();
     owner.drop(call).unwrap();
     assert_eq!(runtime.http().lock().unwrap().live(), 0, "canceling dropped both");
 }
 
 #[test]
-fn tasks_run_at_the_same_time() {
+fn workers_run_at_the_same_time() {
     // They spin until the host wants its threads back, and it does only when three of them run at once
     let runtime = load("scheduler", RuntimeOptions::default());
-    let pool = Pool::new(&runtime, 3).unwrap();
+    let pool = Pool::new(&runtime, 2).unwrap();
     let setter = YieldSetter::start_when_running(&pool, 3);
-    let call = metadata("wait_for_yield_request", &[("tasks", 3)]);
+    let call = metadata("wait_for_yield_request", &[("morsels", 3)]);
     let run = run(&pool, &GatedPages::new(0), &call, 3);
     drop(setter);
     assert_eq!(sorted(&run), ["yielded"; 3]);
-    assert!(run.max_running >= 3, "{run:?}");
+    assert!(run.max_running >= 3, "also on the instance of the executor: {run:?}");
     pool.release().unwrap();
 }
 
@@ -133,10 +164,10 @@ fn tasks_run_at_the_same_time() {
 fn the_yield_flag_hands_the_thread_back() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 0).unwrap();
-    // `run` itself, then two tasks that take turns on its instance
-    for (tasks, yields) in [(0, 1), (2, 2)] {
+    // `run` itself, then workers
+    for (morsels, yields) in [(0, 1), (2, 2)] {
         let setter = YieldSetter::start(pool.yield_flags());
-        let call = metadata("wait_for_yield_request", &[("tasks", tasks)]);
+        let call = metadata("wait_for_yield_request", &[("morsels", morsels)]);
         let run = run(&pool, &GatedPages::new(0), &call, 2);
         drop(setter);
         assert_eq!(run.outputs.len(), yields);
@@ -149,13 +180,17 @@ fn the_yield_flag_hands_the_thread_back() {
 }
 
 #[test]
-fn tasks_spawn_tasks() {
+fn a_task_works_on_what_the_one_before_found() {
+    const DEPTH: usize = 4;
     for attached in [0, 2] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let run = run(&pool, &GatedPages::new(0), &metadata("walk_tree", &[("depth", 4)]), 2);
-        assert_eq!(run.tasks, 31, "a binary tree");
-        assert_eq!(run.outputs.last().unwrap(), b"done", "`run` waited for all of them");
+        let call = metadata("walk_tree", &[("depth", DEPTH as i64)]);
+        let run = run(&pool, &GatedPages::new(0), &call, 2);
+        assert_eq!(run.tasks, DEPTH + 2, "one for every level, and the end");
+        assert_eq!(run.outputs.last().unwrap(), b"done");
+        let depths: Vec<_> = run.outputs[..31].iter().map(Vec::len).collect();
+        assert!(depths.is_sorted(), "one level after the other: {depths:?}");
         let mut paths = sorted(&run);
         paths.dedup();
         assert_eq!(paths.len(), 32, "every node once, and the end");
@@ -164,22 +199,30 @@ fn tasks_spawn_tasks() {
 }
 
 #[test]
-fn tasks_read_shared_state_and_return_results() {
+fn workers_read_the_state_of_their_task_and_return_results() {
     for attached in [0, 1, 3] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let call = metadata("sum_shared", &[("numbers", 10_000), ("parts", 7)]);
+        let call = metadata("sum_state", &[("numbers", 10_000), ("parts", 7)]);
         let run = run(&pool, &GatedPages::new(0), &call, 4);
         assert_eq!(sorted(&run), ["49995000"]);
-        assert_eq!(run.tasks, 7);
+        assert_eq!(run.tasks, 2);
         pool.release().unwrap();
     }
 }
 
 #[test]
-fn a_failing_task_fails_the_call() {
+fn a_failing_worker_fails_the_call() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let error = try_run(&pool, &GatedPages::new(0), &metadata("fail_in_task", &[]), 3, &[]).unwrap_err();
-    assert!(error.0.contains("the third task fails"), "{error:?}");
+    assert!(error.0.contains("the third morsel fails"), "{error:?}");
+}
+
+#[test]
+fn a_worker_must_not_leave_before_the_end() {
+    let runtime = load("scheduler", RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 0).unwrap();
+    let error = try_run(&pool, &GatedPages::new(0), &metadata("leave_early", &[]), 1, &[]).unwrap_err();
+    assert!(error.0.contains("before it got the end of its work"), "{error:?}");
 }

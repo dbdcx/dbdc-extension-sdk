@@ -1,15 +1,15 @@
-//! Functions that show the life of a call: phases of tasks, HTTP waits while it is planned and run, what planning leaves
-//! for the execution, and which states live.
+//! Functions that show the life of a call: one task after the other, HTTP waits while it is planned and run, what planning
+//! leaves for the execution, and which states live.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, HostContext, Metadata};
-use dbdcx_test_extension_common::{fetch_page, from_bytes, no_columns, small_setting, to_bytes};
+use dbdcx::arrow_buffer::Buffer;
+use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
+use dbdcx_test_extension_common::{emit_state, fetch_page, from_bytes, no_columns, setting, to_bytes};
 
-/// Runs `phases` phases one after the other. Each has two tasks, which emit `phase <number>`; the next one begins when
-/// both are finished. Setting: `phases`.
+/// Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting: `phases`.
 pub struct Phases;
 
 impl Function for Phases {
@@ -17,21 +17,22 @@ impl Function for Phases {
         no_columns()
     }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        for phase in 1..=small_setting(metadata, "phases")? {
-            let phase = to_bytes([phase.into()]);
-            let tasks = [cx.spawn(emit_phase, &phase)?, cx.spawn(emit_phase, &phase)?];
-            for task in tasks {
-                task.await?;
-            }
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        for phase in 1..=setting(metadata, "phases")? {
+            let mut task = Task::new(emit_phase)
+                .state(to_bytes([phase]))
+                .morsels(["first", "second"]);
+            scheduler.schedule_task(&mut task).await?;
         }
         Ok(())
     }
 }
 
-async fn emit_phase(phase: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+async fn emit_phase(phase: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [phase] = from_bytes(phase)?;
-    cx.emit(format!("phase {phase}").into_bytes()).await?;
+    while worker.next_morsel().await?.is_some() {
+        worker.emit(format!("phase {phase}").into_bytes()).await?;
+    }
     Ok(Vec::new())
 }
 
@@ -43,19 +44,21 @@ impl Function for FetchAroundTask {
         no_columns()
     }
 
-    async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let before = fetch_page(cx, 0).await?;
-        let during = cx.spawn(fetch, &to_bytes([1]))?.await?;
-        let during = String::from_utf8_lossy(&during);
-        cx.yield_now().await;
-        let after = fetch_page(cx, 2).await?;
-        cx.emit(format!("{before}, {during}, {after}").into_bytes()).await
+    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        let before = fetch_page(scheduler, 0).await?;
+        let mut during = Task::new(fetch).state(to_bytes([1]));
+        scheduler.schedule_task(&mut during).await?;
+        scheduler.yield_now().await;
+        let after = fetch_page(scheduler, 2).await?;
+        let during = String::from_utf8_lossy(&during.results()[0]);
+        let pages = format!("{before}, {during}, {after}");
+        scheduler.schedule_task(&mut Task::new(emit_state).state(pages)).await
     }
 }
 
-async fn fetch(page: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+async fn fetch(page: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [page] = from_bytes(page)?;
-    fetch_page(cx, page as u32).await.map(String::into_bytes)
+    fetch_page(worker, page as u32).await.map(String::into_bytes)
 }
 
 /// Infers its schema: `describe_call` fetches page 0, yields, names the output column after the page and leaves the
@@ -73,22 +76,10 @@ impl Function for InferSchema {
         })
     }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let page = metadata.plan_data().ok_or("the plan data is missing")?;
-        cx.emit([b"planned ", page].concat()).await
-    }
-}
-
-/// Emits what the host answers to `parallelism`.
-pub struct Parallelism;
-
-impl Function for Parallelism {
-    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
-    }
-
-    async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        cx.emit(cx.parallelism().to_string().into_bytes()).await
+        let output = [b"planned ", page].concat();
+        scheduler.schedule_task(&mut Task::new(emit_state).state(output)).await
     }
 }
 
@@ -110,7 +101,7 @@ impl Drop for Counted {
     }
 }
 
-/// Emits how many calls of this function live in the instance.
+/// Emits how many executors and workers of this function live in the instance.
 pub struct LiveCalls;
 
 impl Function for LiveCalls {
@@ -118,16 +109,22 @@ impl Function for LiveCalls {
         no_columns()
     }
 
-    async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
+    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let _counted = Counted::new();
-        cx.emit(LIVE.load(Ordering::Relaxed).to_string().into_bytes()).await
+        scheduler.schedule_task(&mut Task::new(count_live)).await
     }
+}
+
+async fn count_live(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let _counted = Counted::new();
+    let live = LIVE.load(Ordering::Relaxed).to_string();
+    worker.emit(live.into_bytes()).await?;
+    Ok(Vec::new())
 }
 
 dbdcx::export! {
     table "phases" => Phases,
     table "fetch_around_task" => FetchAroundTask,
     table "infer_schema" => InferSchema,
-    table "parallelism" => Parallelism,
     table "live_calls" => LiveCalls,
 }

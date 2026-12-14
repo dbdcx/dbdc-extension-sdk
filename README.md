@@ -1,20 +1,21 @@
 # dbdcx
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar and table functions today, further capabilities
-later. An extension is one core Wasm module that native engines and browsers run. Its functions are coroutines that can
-spawn tasks. The host decides how many run at the same time, on one thread or on many.
+later. An extension is one core Wasm module that native engines and browsers run. Its functions return one task after
+the other, and the host decides how many workers each gets, on one thread or on many.
 
 ## An Extension
 
-A table function in Rust that generates integers, in tasks that the host may run in parallel:
+A table function in Rust that generates integers, with as many workers as the host wants:
 
 ```rust
 use std::sync::Arc;
 
 use dbdcx::Error;
 use dbdcx::arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::{DataType, Field, Schema};
-use dbdcx::functions::{Context, Description, Function, HostContext, Metadata};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
 
 struct Integers;
 
@@ -24,21 +25,22 @@ impl Function for Integers {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Int64, false)]))
     }
 
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
+    /// While the query runs: schedules one task after the other, here only one
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let batches = metadata.setting_i64("batches").ok_or("set batches")?;
-        for number in 0..batches {
-            cx.spawn(emit_integers, &number.to_le_bytes())?;
-        }
-        Ok(())
+        let mut task = Task::new(emit_integers).morsels((0..batches).map(i64::to_le_bytes));
+        scheduler.schedule_task(&mut task).await
     }
 }
 
-/// A task. Its argument and its result are bytes, because it may run on another instance.
-async fn emit_integers(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
-    let number = i64::from_le_bytes(argument.try_into().map_err(|_| "the argument is no number")?);
-    let values = Arc::new(Int64Array::from_iter_values(number * 1024..(number + 1) * 1024)) as ArrayRef;
-    let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
-    cx.emit_batch(&batch).await?;
+/// A worker of the task. Each morsel goes to one of them, as bytes, because they may be on different instances.
+async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    while let Some(number) = worker.next_morsel().await? {
+        let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
+        let values = Arc::new(Int64Array::from_iter_values(number * 1024..(number + 1) * 1024)) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
+        worker.emit_batch(&batch).await?;
+    }
     Ok(Vec::new())
 }
 
@@ -50,35 +52,32 @@ Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tp
 
 ## How A Table Function Runs
 
-The host calls two functions of the extension: `describe` while it plans the query, and `run`. In `run`, the extension
-asks the host for batches of its inputs, gives output and spawns tasks, which can do the same. A join of two inputs, in
-pseudocode:
+The host calls two functions of the extension: `describe` while it plans the query, and then `next`, which returns a
+task, until there are no more. For an author, that is a generator. A join of two inputs, in pseudocode:
 
 ```python
-async def run(metadata, cx):
-    builds = [cx.spawn(collect, input=1) for _ in range(cx.parallelism())]
-    table = build_hash_table([await build for build in builds])      # alone
-    table = cx.share(table)                                          # as bytes, for every instance
-    for _ in range(cx.parallelism()):
-        cx.spawn(probe, table)
+def run(metadata):
+    build = Task(collect, input=1)
+    yield build                                          # any number of workers, until input 1 ends
+    table = build_hash_table(build.results)              # alone
+    yield Task(probe, input=0, state=table)              # any number of workers again
 
-async def collect(input, cx):
+async def collect(state, worker):
     rows = []
-    while batch := await cx.next_batch(input):                       # every batch goes to one reader
+    while batch := await worker.next_batch():            # every batch goes to one worker
         rows.extend(batch)
-    return rows                                                      # as bytes, through the host
+    return rows                                          # as bytes, through the host
 
-async def probe(table, cx):
-    table = await cx.load(table)                                     # once per instance
-    while batch := await cx.next_batch(0):
-        await cx.emit(table.join(batch))
+async def probe(table, worker):
+    while batch := await worker.next_batch():
+        await worker.emit(table.join(batch))             # rows for the query
 ```
 
-- **Nothing blocks.** What waits, e.g. for HTTP, a batch or a task, returns to the host, which resumes it later. Until
-  then it holds no thread.
-- **The host decides the parallelism.** `run` and its tasks take turns on a single thread, or run on as many as the host
-  has for them. It can change that during a call.
-- **Scalar functions** have the same shape: their tasks answer each batch of arguments with one column.
+- **Nothing blocks.** What waits, e.g. for HTTP or a batch, returns to the host, which resumes it later. Until then it
+  holds no thread.
+- **The host decides the parallelism.** It can let more workers join a task, or take them back, while the task runs. On
+  a single thread, one worker does everything.
+- **Scalar functions** have the same shape: one task, whose workers answer each batch of arguments with one column.
 
 ## Build And Test
 

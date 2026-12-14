@@ -124,11 +124,12 @@ fn run_kind(
             kind,
             parallelism,
             inputs,
+            ..Options::default()
         },
     )
 }
 
-/// The outputs as text, sorted: tasks emit in any order.
+/// The outputs as text, sorted: workers emit in any order.
 pub fn sorted(run: &Run) -> Vec<String> {
     let outputs = run.outputs.iter();
     let mut outputs: Vec<_> = outputs.map(|o| String::from_utf8(o.clone()).unwrap()).collect();

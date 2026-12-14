@@ -17,7 +17,7 @@ pub struct Imports {
     pub secrets: Mutex<SecretTable>,
     pub external_sources: Mutex<ExternalSourceTable>,
     pub execution: Mutex<ExecutionTable>,
-    /// Who runs on each instance; `run` if nobody said so
+    /// Who runs on each instance; the executor if nobody said so
     callers: Mutex<HashMap<usize, Caller>>,
 }
 
@@ -60,9 +60,7 @@ impl Imports {
     ) -> Result<u32> {
         let caller = || Ok(lock(&self.callers)?.get(&instance).copied().unwrap_or(MAIN));
         match interface {
-            tasks::INTERFACE => self
-                .execution()?
-                .call_tasks(heap, (instance, caller()?), name, arguments),
+            tasks::INTERFACE => self.execution()?.call_tasks(heap, caller()?, name, arguments),
             execution::INTERFACE => self.execution()?.call_execution(heap, caller()?, name, arguments),
             http::INTERFACE => self.call_http(heap, name, arguments).map(|()| 0),
             secrets::INTERFACE => self.call_secrets(heap, name, arguments).map(|()| 0),

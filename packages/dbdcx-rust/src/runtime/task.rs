@@ -92,6 +92,11 @@ pub(crate) async fn wait(reasons: Vec<Wait>) {
     Suspension { reasons, id: None }.await
 }
 
+/// Waits until the host called again, for what the call returns instead of reasons.
+pub(crate) async fn pause() {
+    wait(vec![]).await
+}
+
 /// Hands the thread back to the host, which resumes the call when it schedules it again.
 pub async fn yield_now() {
     wait(vec![Wait::Turn]).await
@@ -129,7 +134,7 @@ pub(crate) type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
 /// What a call returns.
 pub(crate) enum Progress<T> {
     Done(T),
-    /// For one of these
+    /// For one of these; there are none after [`pause`]
     Waiting(Vec<Wait>),
     Failed(String),
 }
@@ -208,7 +213,7 @@ impl<T> Call<T> {
                     waits.extend(suspended.reasons);
                     wakers.push(suspended.waker);
                 }
-                if waits.is_empty() {
+                if wakers.is_empty() {
                     return Progress::failed("a call is pending without a reason");
                 }
                 self.0.replace(State::Waiting { operation, wakers });

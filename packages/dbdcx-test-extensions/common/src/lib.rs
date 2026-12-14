@@ -1,11 +1,12 @@
 //! Shared by the test extensions: settings, descriptions without columns, the bytes that tasks
-//! exchange, pages of the mock server and spinning.
+//! and workers exchange, pages of the mock server and spinning.
 
 use std::hint::spin_loop;
 
 use arrow_schema::Schema;
 use dbdcx::Error;
-use dbdcx::functions::{Description, HostContext, Metadata};
+use dbdcx::arrow_buffer::Buffer;
+use dbdcx::functions::{Description, HostContext, Metadata, Worker};
 use dbdcx::runtime::http::Request;
 
 /// The description of the functions whose output is plain bytes for the tests, not Arrow.
@@ -26,7 +27,13 @@ pub fn small_setting(metadata: &Metadata, name: &str) -> Result<u32, Error> {
     u32::try_from(setting(metadata, name)?).map_err(|_| Error::new(format!("setting {name} is too large")))
 }
 
-/// Numbers as the argument or the result of a task.
+/// For the only worker of a task: emits the state of the task as it is.
+pub async fn emit_state(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    worker.emit(state.to_vec()).await?;
+    Ok(Vec::new())
+}
+
+/// Numbers as the state, a morsel or the result of a worker.
 pub fn to_bytes<const N: usize>(numbers: [u64; N]) -> Vec<u8> {
     numbers.map(u64::to_le_bytes).concat()
 }

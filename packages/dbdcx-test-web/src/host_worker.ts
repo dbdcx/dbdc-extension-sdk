@@ -28,7 +28,7 @@ interface CallSiteArgs extends ExtensionArgs {
     /// A scalar function; a table function otherwise
     scalar?: boolean;
     settings: Record<string, number>;
-    /// The most tasks at a time
+    /// The most workers at a time
     parallelism: number;
     inputs?: number[][][];
 }
@@ -38,7 +38,7 @@ interface TableCallArgs extends ExtensionArgs {
     arguments: TableArgument[];
     settings: Record<string, string>;
     secrets: Record<string, Secret>;
-    /// The most tasks at a time
+    /// The most workers at a time
     parallelism: number;
 }
 

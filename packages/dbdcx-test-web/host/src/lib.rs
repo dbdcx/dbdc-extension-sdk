@@ -269,6 +269,7 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
     }
     set(&summary, "metrics", metrics);
     set(&summary, "tasks", run.tasks as u32);
+    set(&summary, "workers", run.workers as u32);
     set(&summary, "httpWaits", run.http_waits as u32);
     set(&summary, "externalSourceWaits", run.external_source_waits as u32);
     set(&summary, "yields", run.yields as u32);
@@ -344,6 +345,7 @@ pub fn run_call_site(
             kind: if scalar { Kind::Scalar } else { Kind::Table },
             parallelism: parallelism as usize,
             inputs: input_batches(&inputs).map_err(to_js)?,
+            ..Options::default()
         };
         let run = scheduler::run_call_site(engine.host(&transport), &metadata, &options)
             .await
@@ -497,14 +499,13 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
         let run = async {
             engine.extension.imports.execution()?.begin(Phase::Running {
                 scalar: false,
-                parallelism: 1,
                 inputs: vec![],
             });
-            let metadata = functions::metadata("prefetch_pages", &[("pages", 1), ("ahead", 1)])?;
+            let metadata = functions::metadata("fetch_around_task", &[])?;
             let address = engine.put(0, &metadata).await?;
             let arguments = [address.into(), (metadata.len() as u32).into()];
             let call: Resource<Executor> = engine.construct(0, &arguments).await?;
-            let status = engine.start(0, executor::RUN, call).await?;
+            let status = engine.start(0, executor::NEXT, call).await?;
             let Some(Wait::Http(_)) = status.wait() else {
                 return Err(Error::new(format!("expected an HTTP wait, got {status:?}")));
             };

@@ -21,11 +21,13 @@ fn a_breaking_input_is_read_to_its_end_before_the_output() {
     for attached in [0, 2] {
         let runtime = load("inputs", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        // (whether the input is serial, the readers it gets when the host wants 4)
+        // (whether the input is serial, the most readers if the host wants 4)
         for (serial, readers) in [(0, 4), (1, 1)] {
             let run = try_run(&pool, &GatedPages::new(0), &sum_rows(serial, 0), 4, &inputs).unwrap();
-            assert_eq!(sorted(&run), [format!("sum 28, 7 rows, 4 batches, {readers} readers")]);
+            assert_eq!(sorted(&run), ["sum 28, 7 rows, 4 batches"]);
             assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 7);
+            // One more emits
+            assert!((2..=readers + 1).contains(&run.workers), "{run:?}");
         }
         pool.release().unwrap();
     }
@@ -36,7 +38,7 @@ fn an_empty_input_has_an_end() {
     let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 2, &[vec![]]).unwrap();
-    assert_eq!(sorted(&run), ["sum 0, 0 rows, 0 batches, 2 readers"]);
+    assert_eq!(sorted(&run), ["sum 0, 0 rows, 0 batches"]);
     pool.release().unwrap();
 }
 
@@ -73,7 +75,7 @@ fn a_call_needs_an_input_per_descriptor() {
 }
 
 #[test]
-fn the_probe_side_reads_what_the_build_side_shared() {
+fn the_probe_side_reads_what_the_build_side_collected() {
     for attached in [0, 1, 3] {
         let runtime = load("inputs", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
