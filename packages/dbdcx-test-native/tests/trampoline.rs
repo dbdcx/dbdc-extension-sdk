@@ -12,7 +12,7 @@ use dbdcx_test_core::functions::{
 };
 use dbdcx_test_core::interfaces::runtime::types::Buffer as Given;
 use dbdcx_test_core::{ExternalSourceFile, HttpResponse};
-use dbdcx_test_native::trampoline::bindings::dbdcx::functions::types::{self, Described, NextResult};
+use dbdcx_test_native::trampoline::bindings::dbdcx::functions::types::{self, Described, RunResult};
 use dbdcx_test_native::trampoline::bindings::dbdcx::runtime::types::{Buffer, Wait};
 use dbdcx_test_native::trampoline::bindings::exports::dbdcx::runtime::task_execution::WorkerResult;
 use dbdcx_test_native::trampoline::{Trampoline, TrampolineRuntime};
@@ -102,23 +102,23 @@ impl Coroutine {
         }
     }
 
-    /// Calls it on its instance: continues what waits, otherwise begins to run the worker or asks for the next task.
+    /// Calls it on its instance: begins to run it, or continues.
     fn call(&mut self, instance: &mut Option<Instance>) -> Returned {
         let (role, resource, resume) = (self.role, self.resource, std::mem::replace(&mut self.started, true));
         let returned = self.trampoline.on(instance, |trampoline, store| {
-            let next = match role {
+            let result = match role {
                 Role::Scalar => {
                     let executors = trampoline.dbdcx_functions_scalar_function().executor();
                     match resume {
-                        true => executors.call_next_resume(store, resource)?,
-                        false => executors.call_next(store, resource)?,
+                        true => executors.call_run_resume(store, resource)?,
+                        false => executors.call_run(store, resource)?,
                     }
                 }
                 Role::Table => {
                     let executors = trampoline.dbdcx_functions_table_function().executor();
                     match resume {
-                        true => executors.call_next_resume(store, resource)?,
-                        false => executors.call_next(store, resource)?,
+                        true => executors.call_run_resume(store, resource)?,
+                        false => executors.call_run(store, resource)?,
                     }
                 }
                 Role::Worker => {
@@ -134,11 +134,11 @@ impl Coroutine {
                     });
                 }
             };
-            Ok(match next {
-                NextResult::Task(task) => Returned::Scheduled(task),
-                NextResult::Done => Returned::Done(None),
-                NextResult::Waiting(waits) => Returned::Waiting(waits),
-                NextResult::Failed(message) => panic!("{message}"),
+            Ok(match result {
+                RunResult::Task(task) => Returned::Scheduled(task),
+                RunResult::Done => Returned::Done(None),
+                RunResult::Waiting(waits) => Returned::Waiting(waits),
+                RunResult::Failed(message) => panic!("{message}"),
             })
         });
         returned.unwrap()
@@ -307,7 +307,7 @@ fn run(
                 Returned::Scheduled(task) => {
                     let task = copy(component, task);
                     imports.execution().unwrap().schedule(task).unwrap();
-                    (coroutine.started, coroutine.waits) = (false, vec![]);
+                    coroutine.waits = vec![];
                     paused = Some(coroutine);
                 }
                 Returned::Done(result) => {

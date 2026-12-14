@@ -52,8 +52,8 @@ Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tp
 
 ## How A Table Function Runs
 
-The host calls two functions of the extension: `describe` while it plans the query, and then `next`, which returns a
-task, until there are no more. For an author, that is a generator. A join of two inputs, in pseudocode:
+The host calls two functions of the extension: `describe` while it plans the query, and then `run`, which returns one
+task after the other. For an author, that is a generator. A join of two inputs, in pseudocode:
 
 ```python
 def run(metadata):

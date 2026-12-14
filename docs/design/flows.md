@@ -24,7 +24,7 @@ sequenceDiagram
     P->>R: drop the planner
     P->>P: plan the query with the schema and the input modes
     P->>E: plan, with plan_data
-    E->>R: executor(Metadata + plan_data): next
+    E->>R: executor(Metadata + plan_data): run
 ```
 
 ## A Call Runs
@@ -43,17 +43,17 @@ sequenceDiagram
     H->>R: executor: constructor(metadata)
     R->>H: [resource-new]executor(address) → handle
     R-->>H: handle
-    H->>R: executor: next
+    H->>R: executor: run
     opt the function loads something, e.g. a model
         R-->>H: waiting(http request)
         Note over H: sends the request
-        H->>R: executor: next-resume
+        H->>R: executor: run-resume
     end
     loop until there are no more tasks
         R-->>H: task(body, state, work, max-workers)
         Note over H: workers do the work, see A Task
         H->>R: heap: alloc(n), write the results of the workers
-        H->>R: executor: next
+        H->>R: executor: run-resume
         R->>H: tasks.take-result → buffer, for each of them
     end
     R-->>H: done
@@ -145,7 +145,7 @@ runs alone. Any part may wait.
 
 ```mermaid
 flowchart TD
-    next[executor: first task] --> build
+    run[executor: run] --> build
     subgraph build [read the breaking input 1]
         b1[worker: collect] & b2[worker: collect] & b3[worker: collect]
     end
@@ -167,7 +167,7 @@ A function that waits returns: its instance is free for others, what the functio
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Running: run or next
+    [*] --> Running: describe or run
     Running --> Waiting: waiting(reasons)
     Waiting --> Running: one reason is gone → -resume
     Waiting --> Canceled: dropped

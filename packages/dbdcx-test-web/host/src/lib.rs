@@ -505,7 +505,7 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
             let address = engine.put(0, &metadata).await?;
             let arguments = [address.into(), (metadata.len() as u32).into()];
             let call: Resource<Executor> = engine.construct(0, &arguments).await?;
-            let status = engine.start(0, executor::NEXT, call).await?;
+            let status = engine.start(0, executor::RUN, call).await?;
             let Some(Wait::Http(_)) = status.wait() else {
                 return Err(Error::new(format!("expected an HTTP wait, got {status:?}")));
             };

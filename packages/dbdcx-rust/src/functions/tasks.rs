@@ -130,19 +130,14 @@ impl Slot {
         task
     }
 
-    /// Whether `next` is called because a task is finished. Then its results are there.
-    pub(super) fn finish_task(&self) -> Result<bool, Error> {
-        if !self.running.replace(false) {
-            return Ok(false);
+    /// Takes the results of the task if the host had one: it resumes the call when the task is finished.
+    pub(super) fn finish_task(&self) -> Result<(), Error> {
+        if self.running.replace(false) {
+            let results = std::iter::from_fn(host::take_result);
+            let results = results.map(memory::take).collect::<Result<_, _>>()?;
+            self.results.replace(Some(results));
         }
-        let results = std::iter::from_fn(host::take_result);
-        let results = results.map(memory::take).collect::<Result<_, _>>()?;
-        self.results.replace(Some(results));
-        Ok(true)
-    }
-
-    pub(super) fn is_running(&self) -> bool {
-        self.running.get()
+        Ok(())
     }
 }
 

@@ -89,7 +89,7 @@ fn a_worker_is_canceled_without_the_executor() {
 
     // The executor does not know of it
     runtime.imports().enter(0, MAIN).unwrap();
-    assert_eq!(owner.start(executor::NEXT, call).unwrap(), Status::Done(None));
+    assert_eq!(owner.resume(executor::RUN, call).unwrap(), Status::Done(None));
     owner.drop(call).unwrap();
     assert_eq!(runtime.resources().lock().unwrap().live(), 0);
 }

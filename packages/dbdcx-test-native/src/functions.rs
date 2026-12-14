@@ -51,7 +51,7 @@ impl Runtime {
             .execution()?
             .begin(Phase::Running { scalar: false, inputs });
         self.imports().enter(0, MAIN)?;
-        owner.call_with_metadata(executor::NEXT, metadata)
+        owner.call_with_metadata(executor::RUN, metadata)
     }
 
     /// The same for a function that returns a task at once: also begins one worker of the task on the owner.

@@ -92,7 +92,7 @@ macro_rules! with_called {
                 $value
             }
             Called::ScalarExecutor($resource) => {
-                let $function = scalar_function::executor::NEXT;
+                let $function = scalar_function::executor::RUN;
                 $value
             }
             Called::TablePlanner($resource) => {
@@ -100,7 +100,7 @@ macro_rules! with_called {
                 $value
             }
             Called::TableExecutor($resource) => {
-                let $function = table_function::executor::NEXT;
+                let $function = table_function::executor::RUN;
                 $value
             }
             Called::Worker($resource) => {
@@ -183,7 +183,7 @@ impl Host<'_> {
                     buffers.push(self.give(instance, &result).await?);
                 }
                 self.imports.execution()?.deliver_results(buffers);
-                (routine, false)
+                (routine, true)
             }
         };
         let (caller, called) = (routine.caller, routine.called);

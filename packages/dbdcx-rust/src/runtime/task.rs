@@ -92,7 +92,7 @@ pub(crate) async fn wait(reasons: Vec<Wait>) {
     Suspension { reasons, id: None }.await
 }
 
-/// Waits until the host called again, for what the call returns instead of reasons.
+/// Waits until the host resumed the call, for what the call returns instead of reasons.
 pub(crate) async fn pause() {
     wait(vec![]).await
 }

@@ -247,7 +247,7 @@ impl ExecutionTable {
     }
 
     /// The results of the workers once the task is finished, for the executor. The scheduler copies them into its memory,
-    /// calls [`deliver_results`](Self::deliver_results), and then the executor.
+    /// calls [`deliver_results`](Self::deliver_results), and then resumes the executor.
     pub fn finish_task(&mut self) -> Option<Vec<Vec<u8>>> {
         let finished = |task: &RunningTask| task.started > 0 && task.active == 0 && !self.has_work(task);
         self.task.as_ref().is_some_and(finished).then_some(())?;

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::model::Metadata;
 use super::tasks::{Scheduler, Slot};
 use super::{Extension, Registration};
-use crate::bindings::dbdcx::functions::types::{Described, NextResult};
+use crate::bindings::dbdcx::functions::types::{Described, RunResult};
 use crate::bindings::dbdcx::runtime::types::Buffer;
 use crate::bindings::exports::dbdcx::functions::{scalar_function, table_function};
 use crate::runtime::Error;
@@ -93,34 +93,30 @@ impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
         }
     }
 
-    /// `run` begins, or goes on because its task is finished.
-    fn start(&self) -> NextResult {
+    fn start(&self) -> RunResult {
+        self.result(self.call.start(|| {
+            let (function, metadata) = metadata::<E, SCALAR>(self.metadata)?;
+            Ok((function.run)(metadata, Scheduler::new(self.slot.clone())))
+        }))
+    }
+
+    /// `run` goes on, after it waited or because its task is finished.
+    fn resume(&self) -> RunResult {
         self.result(match self.slot.finish_task() {
-            Ok(true) => self.call.resume(),
-            Ok(false) => self.call.start(|| {
-                let (function, metadata) = metadata::<E, SCALAR>(self.metadata)?;
-                Ok((function.run)(metadata, Scheduler::new(self.slot.clone())))
-            }),
+            Ok(()) => self.call.resume(),
             Err(Error(message)) => Progress::Failed(message),
         })
     }
 
-    fn resume(&self) -> NextResult {
-        match self.slot.is_running() {
-            true => NextResult::Failed("a task runs, so there is no call to resume".into()),
-            false => self.result(self.call.resume()),
-        }
-    }
-
-    fn result(&self, progress: Progress<()>) -> NextResult {
+    fn result(&self, progress: Progress<()>) -> RunResult {
         match progress {
-            Progress::Done(()) => NextResult::Done,
+            Progress::Done(()) => RunResult::Done,
             // Also if `run` waits for something else at the same time: it looks for that when the task is finished
             Progress::Waiting(waits) => match self.slot.take_task() {
-                Some(task) => NextResult::Task(task),
-                None => NextResult::Waiting(waits),
+                Some(task) => RunResult::Task(task),
+                None => RunResult::Waiting(waits),
             },
-            Progress::Failed(message) => NextResult::Failed(message),
+            Progress::Failed(message) => RunResult::Failed(message),
         }
     }
 }
@@ -151,11 +147,11 @@ macro_rules! export_kind {
                 Self::create(metadata)
             }
 
-            fn next(&self) -> NextResult {
+            fn run(&self) -> RunResult {
                 self.start()
             }
 
-            fn next_resume(&self) -> NextResult {
+            fn run_resume(&self) -> RunResult {
                 self.resume()
             }
         }

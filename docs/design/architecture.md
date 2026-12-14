@@ -124,11 +124,12 @@ Each SDK implements the guest side of the contracts:
   The call returns the reasons, and the future stays in its resource until `-resume` polls it again or the host drops
   the resource. It stays on its instance, so it can keep anything across an await, but no lock. This is inside the SDK:
   other languages can use a state machine.
-- **Tasks.** `next` polls the future of `run` like any other call. `Scheduler::schedule_task` leaves the task where the
-  executor finds it and suspends the future, so `next` returns the task instead of reasons to wait. The next `next`
-  takes the results and polls the future again. With stable generators in Rust, this could be a `yield`. The body of a
-  task is the address of a function that captures nothing, as every instance has the same functions. State, morsels,
-  results and plan data are bytes, for the SDK as well as for the host: the format is up to the extension.
+- **Tasks.** `run` of the executor polls the future of `Function::run` like any other call. `Scheduler::schedule_task`
+  leaves the task where the executor finds it and suspends the future, so the call returns the task instead of reasons
+  to wait. `run-resume` takes the results and polls the future again. With stable generators in Rust, this could be a
+  `yield`. The body of a task is the address of a function that captures nothing, as every instance has the same
+  functions. State, morsels, results and plan data are bytes, for the SDK as well as for the host: the format is up to
+  the extension.
 - **Yielding.** The `HostContext` has `should_yield()`, which asks the host, and `yield_now()`. Extensions check it in
   their long loops; the SDK has none.
 - **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/*/*.fbs`, generated with a pinned

@@ -25,10 +25,11 @@ interface types {
         /// 0 for any number.
         max-workers: u32,
     }
-    variant next-result {
-        /// The next task. Its buffers are unchanged until `next` is called again or the executor is dropped.
+    variant run-result {
+        /// A task for the host, which resumes the call when the task is finished. Its buffers are unchanged until then,
+        /// or until the executor is dropped.
         task(task),
-        /// There are no more tasks: the call is done.
+        /// The call is done: there are no more tasks.
         done,
         waiting(list<wait>),
         failed(string),
@@ -55,7 +56,7 @@ interface types {
 /// Every batch is answered before the call site is done.
 interface scalar-function {
     use dbdcx:runtime/types@0.1.0.{buffer};
-    use types.{described, next-result};
+    use types.{described, run-result};
 
     /// Plans one call of a function. Only the plan data of its description get to the executor.
     resource planner {
@@ -71,22 +72,22 @@ interface scalar-function {
 
     /// Executes one call site, while the query runs.
     resource executor {
-        /// A `Metadata` FlatBuffer, which the host keeps until `next` is done or the executor is dropped.
+        /// A `Metadata` FlatBuffer, which the host keeps until `run` is done or the executor is dropped.
         constructor(metadata: buffer);
 
-        /// Returns the next task, so the host decides how it runs, and the extension what comes next. Called again when
-        /// the task is finished, with the results of its workers ready for `tasks.take-result`. It neither reads inputs
-        /// nor gives output: that is for workers.
-        next: func() -> next-result;
-        /// Continues `next` after it waited.
-        next-resume: func() -> next-result;
+        /// Runs the call until it has a task for the host, waits or is done. So the extension decides what comes next,
+        /// and the host how a task runs. It neither reads inputs nor gives output: that is for workers. Called once.
+        run: func() -> run-result;
+        /// Continues `run` after it waited, or when its task is finished. Then the results of the workers are ready for
+        /// `tasks.take-result`.
+        run-resume: func() -> run-result;
     }
 }
 
 /// Table functions: any number of table inputs.
 interface table-function {
     use dbdcx:runtime/types@0.1.0.{buffer};
-    use types.{described, next-result};
+    use types.{described, run-result};
 
     /// Plans one call of a function. Only the plan data of its description get to the executor.
     resource planner {
@@ -102,15 +103,15 @@ interface table-function {
 
     /// Executes one call site, while the query runs.
     resource executor {
-        /// A `Metadata` FlatBuffer, which the host keeps until `next` is done or the executor is dropped.
+        /// A `Metadata` FlatBuffer, which the host keeps until `run` is done or the executor is dropped.
         constructor(metadata: buffer);
 
-        /// Returns the next task, so the host decides how it runs, and the extension what comes next. Called again when
-        /// the task is finished, with the results of its workers ready for `tasks.take-result`. It neither reads inputs
-        /// nor gives output: that is for workers.
-        next: func() -> next-result;
-        /// Continues `next` after it waited.
-        next-resume: func() -> next-result;
+        /// Runs the call until it has a task for the host, waits or is done. So the extension decides what comes next,
+        /// and the host how a task runs. It neither reads inputs nor gives output: that is for workers. Called once.
+        run: func() -> run-result;
+        /// Continues `run` after it waited, or when its task is finished. Then the results of the workers are ready for
+        /// `tasks.take-result`.
+        run-resume: func() -> run-result;
     }
 }
 

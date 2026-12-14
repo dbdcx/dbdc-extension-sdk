@@ -13,7 +13,7 @@ use flatbuffers::FlatBufferBuilder;
 
 use crate::canonical::Lift;
 use crate::execution::{Task, Work};
-use crate::interfaces::functions::types::{self, Described, NextResult};
+use crate::interfaces::functions::types::{self, Described, RunResult};
 use crate::interfaces::runtime::task_execution::WorkerResult;
 use crate::interfaces::runtime::types::{Buffer, Wait};
 use crate::{Error, ExternalSourceFile, Heap, Result};
@@ -58,7 +58,7 @@ impl Outcome for Described {
     }
 }
 
-impl Outcome for NextResult {
+impl Outcome for RunResult {
     fn status(self, heap: &dyn Heap) -> Result<Status> {
         match self {
             Self::Task(task) => Ok(Status::Scheduled(Task {
