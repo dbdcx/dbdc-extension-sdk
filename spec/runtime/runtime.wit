@@ -6,9 +6,8 @@
 ///
 /// - A function of the extension returns `waiting` with its reasons. The host resumes it when one of them is gone, on
 ///   the same instance.
-/// - A function of the host returns `pending`, or false if there is nothing else to tell. The extension waits with the
-///   reason that belongs to the function, and resumes it then. It may be `pending` again. What the arguments refer to
-///   must not change until it is done.
+/// - A function of the host returns `pending`. The extension waits with the reason that belongs to the function, and
+///   resumes it then. It may be `pending` again. What the arguments refer to must not change until it is done.
 ///
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///

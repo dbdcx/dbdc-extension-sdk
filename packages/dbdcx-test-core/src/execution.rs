@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::Value::{self, I32, I64};
 use crate::canonical::{Lower, lift_list, lift_string};
 use crate::functions::Input;
-use crate::interfaces::functions::execution::BatchState;
+use crate::interfaces::functions::execution::{BatchState, CallState};
 use crate::interfaces::functions::types::Report;
 use crate::interfaces::runtime::tasks::MorselState;
 use crate::interfaces::runtime::types::Buffer;
@@ -130,13 +130,13 @@ fn mistake<T>(message: impl Into<String>) -> Result<T> {
 }
 
 /// Takes the answer if it is there. Err: nobody asked.
-fn resume<T: Copy>(asked: &mut Option<(T, bool)>, name: &str) -> Result<bool> {
+fn resume<T: Copy>(asked: &mut Option<(T, bool)>, name: &str) -> Result<CallState> {
     match *asked {
         None => mistake(format!("{name} has nothing to resume")),
-        Some((_, false)) => Ok(false),
+        Some((_, false)) => Ok(CallState::Pending),
         Some((_, true)) => {
             *asked = None;
-            Ok(true)
+            Ok(CallState::Done)
         }
     }
 }
@@ -431,9 +431,11 @@ impl ExecutionTable {
                     return mistake("a scalar function emits one column per batch");
                 }
                 state.offered = Some((Buffer { offset, length }, false));
-                Ok(0)
+                Ok(CallState::Pending as u32)
             }
-            ("consume-batch-resume", &[]) => resume(&mut self.state(caller).offered, "consume-batch").map(u32::from),
+            ("consume-batch-resume", &[]) => {
+                resume(&mut self.state(caller).offered, "consume-batch").map(|state| state as u32)
+            }
             ("report-metrics", arguments) => {
                 if !self.running {
                     return mistake("report-metrics is called while the call is planned");
@@ -445,13 +447,13 @@ impl ExecutionTable {
                 }
                 state.reported = Some(false);
                 self.reports.push(report);
-                Ok(0)
+                Ok(CallState::Pending as u32)
             }
             ("report-metrics-resume", &[]) => {
                 let mut reported = self.state(caller).reported.map(|taken| ((), taken));
-                let taken = resume(&mut reported, "report-metrics")?;
+                let state = resume(&mut reported, "report-metrics")?;
                 self.state(caller).reported = reported.map(|((), taken)| taken);
-                Ok(taken.into())
+                Ok(state as u32)
             }
             _ => mistake(format!(
                 "the host has no function {name} with the arguments {arguments:?}"

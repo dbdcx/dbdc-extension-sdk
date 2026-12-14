@@ -106,11 +106,11 @@ sequenceDiagram
     H->>R: run-resume
     R->>H: produce-batch-resume → ready(buffer)
     R->>M: decode the batch in place, build an output stream
-    R->>H: consume-batch(output) → false
+    R->>H: consume-batch(output) → pending
     R-->>H: waiting(output)
     H->>M: pass the output downstream
     H->>R: run-resume
-    R->>H: consume-batch-resume → true
+    R->>H: consume-batch-resume → done
     R->>M: free the output
     R->>H: produce-batch → pending
 ```

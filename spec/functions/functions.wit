@@ -128,23 +128,27 @@ interface execution {
         /// There are no more batches for this worker: the input has ended, or the host wants fewer workers.
         end,
     }
+    enum call-state {
+        pending,
+        done,
+    }
 
     /// Produces the next batch of the input that the task reads. Every batch goes to one worker.
     produce-batch: func() -> batch-state;
     /// Continues `produce-batch` after it was pending.
     produce-batch-resume: func() -> batch-state;
 
-    /// Consumes a batch of the output, an Arrow stream. Returns false while it is pending, and true when the host needs
-    /// the memory no longer. Every worker has one at a time.
-    consume-batch: func(batch: buffer) -> bool;
+    /// Consumes a batch of the output, an Arrow stream. It is done when the host needs the memory no longer. Every worker
+    /// has one at a time.
+    consume-batch: func(batch: buffer) -> call-state;
     /// Continues `consume-batch` after it was pending.
-    consume-batch-resume: func() -> bool;
+    consume-batch-resume: func() -> call-state;
 
-    /// Adds to the metrics and the progress of the call, and replaces its status text if it has one. Returns false while
-    /// it is pending. Also for the executor.
-    report-metrics: func(report: report) -> bool;
+    /// Adds to the metrics and the progress of the call, and replaces its status text if it has one. Also for the
+    /// executor.
+    report-metrics: func(report: report) -> call-state;
     /// Continues `report-metrics` after it was pending.
-    report-metrics-resume: func() -> bool;
+    report-metrics-resume: func() -> call-state;
 }
 
 world extension {

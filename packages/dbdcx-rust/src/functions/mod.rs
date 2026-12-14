@@ -105,7 +105,7 @@ pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescrip
 pub use scalar::ScalarFunction;
 pub use tasks::{Scheduler, Task};
 
-use crate::bindings::dbdcx::functions::execution::{self, BatchState};
+use crate::bindings::dbdcx::functions::execution::{self, BatchState, CallState};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
@@ -307,7 +307,7 @@ impl Worker {
         }
         self.settle().await;
         self.start_report();
-        if !execution::consume_batch(task::buffer(&stream)?) {
+        if execution::consume_batch(task::buffer(&stream)?) == CallState::Pending {
             self.offered = Some(stream);
         }
         self.settle().await;
@@ -339,12 +339,12 @@ impl Worker {
         if !self.reporting
             && let Some(report) = self.reporter.take()
         {
-            self.reporting = !execution::report_metrics(&report);
+            self.reporting = execution::report_metrics(&report) == CallState::Pending;
         }
     }
 
     fn resume_report(&mut self) {
-        self.reporting = self.reporting && !execution::report_metrics_resume();
+        self.reporting = self.reporting && execution::report_metrics_resume() == CallState::Pending;
     }
 
     /// Waits until the host took the output and the report.
@@ -353,7 +353,7 @@ impl Worker {
             let output = self.offered.is_some().then_some(Wait::Output);
             let metrics = self.reporting.then_some(Wait::Metrics);
             task::wait(output.into_iter().chain(metrics).collect()).await;
-            if self.offered.is_some() && execution::consume_batch_resume() {
+            if self.offered.is_some() && execution::consume_batch_resume() == CallState::Done {
                 self.offered = None;
             }
             self.resume_report();
