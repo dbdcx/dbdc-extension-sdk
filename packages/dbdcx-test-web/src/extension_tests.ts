@@ -16,12 +16,12 @@ export interface TableCall {
     secrets?: Record<string, Secret>;
     /// The instances of the extension, each in a Web Worker; 3 by default
     instances?: number;
-    /// The morsels in flight; 8 by default
-    locals?: number;
+    /// The most tasks at a time; 8 by default
+    parallelism?: number;
 }
 
 export interface TableResult extends RunSummary {
-    /// The values as text, null for NULL; rows of different morsels have no order
+    /// The values as text, null for NULL; rows of different tasks have no order
     rows: (string | null)[][];
 }
 
@@ -46,7 +46,7 @@ runMocha(async () => {
             extension: new URL('extension.wasm', base).href,
             base,
             instances: 3,
-            locals: 8,
+            parallelism: 8,
             arguments: [],
             settings: {},
             secrets: {},

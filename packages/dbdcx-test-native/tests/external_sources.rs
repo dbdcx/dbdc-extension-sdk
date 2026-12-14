@@ -2,10 +2,10 @@
 
 mod common;
 
-use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::{string_output, table_metadata, with_external_sources};
+use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{Error, ExternalSourceFile};
-use dbdcx_test_native::functions::table_function::work_step_local;
+use dbdcx_test_native::functions::table_function::executor;
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Runtime, RuntimeOptions, Wait};
 
@@ -22,9 +22,9 @@ fn call(runtime: &Runtime, name: &str, sources: Option<&[ExternalSourceFile]>, a
 }
 
 /// Runs a call on a new runtime, after which nothing may be left open.
-fn run(runtime: &Runtime, metadata: &[u8], locals: usize) -> Result<Run, Error> {
+fn run(runtime: &Runtime, metadata: &[u8], parallelism: usize) -> Result<Run, Error> {
     let pool = Pool::new(runtime, 1).unwrap();
-    let run = try_run(&pool, &GatedPages::new(0), metadata, locals, &[])?;
+    let run = try_run(&pool, &GatedPages::new(0), metadata, parallelism, &[])?;
     pool.release().unwrap();
     assert_eq!(runtime.external_sources().lock().unwrap().live(), 0, "all are dropped");
     Ok(run)
@@ -151,7 +151,7 @@ fn arguments_are_checked() {
 }
 
 #[test]
-fn every_operation_waits_and_is_canceled_with_its_local() {
+fn every_operation_waits_and_is_canceled_with_its_call() {
     // The resources that are open at each wait, in order
     for (access, expected) in [
         // Opening; the read
@@ -165,22 +165,20 @@ fn every_operation_waits_and_is_canceled_with_its_local() {
             let metadata = call(&runtime, "read_external_range", Some(&sources), &[access, "2", "4"]);
             let table = runtime.external_sources();
             let mut owner = runtime.owner().unwrap();
-            let site = owner.call_site(&metadata).unwrap();
-            let work = work_step_local::WORK;
-            let mut status = owner.start(work, site.local, &[]).unwrap();
+            let (call, mut status) = runtime.begin(&mut owner, &metadata).unwrap();
             for (wait, live) in expected.iter().enumerate().take(canceled + 1) {
                 let Some(Wait::ExternalSource(handle)) = status.wait() else {
                     panic!("{access}, wait {wait}: {status:?}");
                 };
                 assert_eq!(table.lock().unwrap().live(), *live, "{access}, wait {wait}");
                 // Resumed early, it waits again
-                assert_eq!(owner.resume(work, site.local).unwrap(), status);
+                assert_eq!(owner.resume(executor::RUN, call).unwrap(), status);
                 if wait < canceled {
                     table.lock().unwrap().complete(handle);
-                    status = owner.resume(work, site.local).unwrap();
+                    status = owner.resume(executor::RUN, call).unwrap();
                 }
             }
-            owner.drop_call_site(site).unwrap();
+            owner.drop(call).unwrap();
             assert_eq!(table.lock().unwrap().live(), 0, "{access}, canceled in wait {canceled}");
         }
     }

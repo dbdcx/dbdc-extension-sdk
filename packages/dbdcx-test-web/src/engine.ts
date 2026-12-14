@@ -13,6 +13,25 @@ import {
 
 const STACK_BYTES = 256 * 1024;
 
+/// Asks for the threads of all instances back once this many calls ran at the same time.
+class YieldTrigger {
+    private running = 0;
+    private reached = false;
+
+    constructor(private readonly needed: number) {}
+
+    /// Whether every running call should give its thread back.
+    started(): boolean {
+        this.running++;
+        this.reached ||= this.needed > 0 && this.running >= this.needed;
+        return this.reached;
+    }
+
+    returned(): void {
+        this.running--;
+    }
+}
+
 /// The exports of the host module that the engine needs.
 export interface HostModule {
     memoryLimits(module: Uint8Array): Uint32Array;
@@ -33,7 +52,10 @@ class InstanceWorker {
     private ready: Pending | null = null;
     private lastId = 0;
 
-    constructor(private readonly host: HostModule) {
+    constructor(
+        private readonly host: HostModule,
+        readonly index: number,
+    ) {
         liveWorkers.add(this);
         this.worker.onmessage = ({ data }: MessageEvent<FromInstance>) => this.receive(data);
         this.worker.onerror = event => this.fail(new Error(event.message));
@@ -47,7 +69,9 @@ class InstanceWorker {
             const signal = new Int32Array(this.channel);
             let outcome = 1;
             try {
-                signal[1] = functions[message.name](...message.args) ?? 0;
+                // Only the functions of an interface ask who calls
+                const args = message.name === 'callImport' ? [this.index, ...message.args] : message.args;
+                signal[1] = functions[message.name](...args) ?? 0;
             } catch (error) {
                 console.error(`${message.name}:`, error);
                 outcome = 2;
@@ -105,7 +129,7 @@ class InstanceWorker {
     }
 }
 
-/// Holds every response until `needed` requests were sent, so that many morsels wait on HTTP at once whatever the
+/// Holds every response until `needed` requests were sent, so that many calls wait on HTTP at once whatever the
 /// timing. If it never opens, the run hangs and the test fails with its timeout. It has no timer to release responses:
 /// a timer also wakes the host worker and so hides hangs of later tests.
 class Gate {
@@ -141,34 +165,35 @@ export class Engine {
         private readonly threads: Thread[],
         private readonly base: string,
         private readonly gate: Gate,
-        private readonly yieldOnDispatch: boolean,
+        private readonly trigger: YieldTrigger,
     ) {}
 
     /// Loads the extension, initializes the owner and attaches `instances - 1` instances to reserved threads.
     static async create(
         url: string,
         host: HostModule,
-        options: { instances: number; base: string; gateRequests?: number; yieldOnDispatch?: boolean },
+        options: { instances: number; base: string; gateRequests?: number; yieldWhenRunning?: number },
     ): Promise<Engine> {
         const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
         // Synchronously, which workers may: WebKit can fail to wake an idle worker when WebAssembly.compile is done
         const module = new WebAssembly.Module(bytes);
         const [initial, maximum] = host.memoryLimits(bytes);
         const memory = new WebAssembly.Memory({ initial, maximum, shared: true });
-        const owner = new InstanceWorker(host);
+        const owner = new InstanceWorker(host, 0);
         await owner.init(module, memory, 'owner');
         const workers = [owner];
         const threads: Thread[] = [];
         for (let instance = 1; instance < options.instances; instance++) {
             const reserved = await owner.request({ type: 'reserve', stackBytes: STACK_BYTES });
             if (reserved.type !== 'reserved') throw new Error('reserving a thread failed');
-            const worker = new InstanceWorker(host);
+            const worker = new InstanceWorker(host, instance);
             await worker.init(module, memory, 'attached', reserved.startArgument);
             workers.push(worker);
             threads.push({ instance, ...reserved });
         }
         const gate = new Gate(options.gateRequests ?? 0);
-        return new Engine(memory, workers, threads, options.base, gate, options.yieldOnDispatch ?? false);
+        const trigger = new YieldTrigger(options.yieldWhenRunning ?? 0);
+        return new Engine(memory, workers, threads, options.base, gate, trigger);
     }
 
     get instances(): number {
@@ -177,11 +202,14 @@ export class Engine {
 
     /// Calls an export of the extension; resolves with its result, or 0.
     async call(instance: number, name: string, args: CoreValue[]): Promise<number> {
-        const worker = this.workers[instance];
-        const done = worker.call(name, args);
-        // The call just reset the flag: set again, the extension finds the request when it checks
-        if (this.yieldOnDispatch) worker.setYieldFlag(true);
-        return (await done) >>> 0;
+        const done = this.workers[instance].call(name, args);
+        // The call just reset the flag of its instance: set again, the extension finds the request when it asks
+        if (this.trigger.started()) for (const worker of this.workers) worker.setYieldFlag(true);
+        try {
+            return (await done) >>> 0;
+        } finally {
+            this.trigger.returned();
+        }
     }
 
     /// Whether the request gate opened because enough requests were sent.

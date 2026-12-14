@@ -145,7 +145,7 @@ fn instances_return_records_at_the_same_time() {
                         let address = instance.put(&metadata).unwrap();
                         let arguments = [address.into(), (metadata.len() as u32).into()];
                         let call: Resource<Planner> = instance.construct(&arguments).unwrap();
-                        let error = instance.start(planner::DESCRIBE, call, &[]).unwrap_err();
+                        let error = instance.start(planner::DESCRIBE, call).unwrap_err();
                         assert_eq!(error.to_string(), format!("no table function named {name:?}"));
                         instance.drop(call).unwrap();
                         instance.free(address).unwrap();
@@ -178,7 +178,7 @@ fn wrong_addresses_of_the_host_are_errors() {
         (u32::MAX, 8),
     ] {
         let call: Resource<Planner> = owner.construct(&[address.into(), length.into()]).unwrap();
-        let error = owner.start(planner::DESCRIBE, call, &[]).unwrap_err().to_string();
+        let error = owner.start(planner::DESCRIBE, call).unwrap_err().to_string();
         assert!(error.contains("not in an allocation"), "{address}+{length}: {error}");
         owner.drop(call).unwrap();
     }

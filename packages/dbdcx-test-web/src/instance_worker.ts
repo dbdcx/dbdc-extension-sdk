@@ -36,7 +36,7 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
     const hostFunctions: Record<string, Record<string, HostFunction>> = {};
     for (const { module, name } of WebAssembly.Module.imports(message.module)) {
         // The functions of the host, which finds them by their names
-        if (module.startsWith('dbdcx:runtime/')) {
+        if (module.startsWith('dbdcx:')) {
             const functions = (hostFunctions[module] ??= {});
             functions[name] = (...args: CoreValue[]) => call('callImport', module, name, args);
         }

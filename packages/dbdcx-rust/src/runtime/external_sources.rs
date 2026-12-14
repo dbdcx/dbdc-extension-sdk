@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::{Error, task};
 use crate::bindings::dbdcx::runtime::external_sources::{
     self as wit, NextState, OpenState, ReadState, SizeState, SkipState, SourceError,
@@ -14,7 +16,8 @@ const CHUNK: usize = 65_536;
 pub const MAX_READ: u32 = 8 << 20;
 
 /// An external source of the call site, from [`Metadata::external_sources`](crate::functions::Metadata::external_sources).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Tasks can get it in their argument.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalSource {
     pub(crate) binding: u32,
     pub(crate) index: u32,
@@ -46,7 +49,7 @@ impl Path {
 
 // The resources of the host close themselves when they are dropped, also when the call is canceled
 
-/// Reads any range of a source. The locals of a step can share it.
+/// Reads any range of a source.
 pub struct ExternalSourceReader {
     reader: wit::RandomReader,
     path: Path,

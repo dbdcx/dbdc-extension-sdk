@@ -1,27 +1,21 @@
-//! Steps, step and local setups, and the documents: descriptions and metadata (spec/functions/functions.fbs).
+//! The documents: descriptions and metadata (spec/functions/functions.fbs), and Arrow streams.
 
 use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray};
+use arrow_buffer::Buffer;
+use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::{functions as fb, runtime};
 use flatbuffers::FlatBufferBuilder;
 
-use crate::bindings::dbdcx::functions::types as wit;
+use super::transfer::{Transfer, decode, encode};
 use crate::runtime::Error;
 use crate::runtime::external_sources::ExternalSource;
 
 /// The name of the output column of scalar functions.
 pub(super) const RESULT: &str = "result";
 
-/// What a morsel of a work step tells the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Morsel {
-    /// More morsels may follow on this local.
-    More,
-    /// This local can claim no further morsel.
-    Done,
-}
-
+/// What the progress of a call counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Unit {
     #[default]
@@ -29,79 +23,6 @@ pub enum Unit {
     Rows,
     Bytes,
     Items,
-}
-
-/// What the host learns about a work step before it runs: `StepOptions::new("merge").serial()`. A step is parallel and
-/// emits unless it says otherwise.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StepOptions {
-    pub label: String,
-    pub emits: bool,
-    /// Whether the step has one local; otherwise the host chooses how many.
-    pub serial: bool,
-    pub unit: Unit,
-    pub estimated_total: Option<u64>,
-}
-
-impl StepOptions {
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            emits: true,
-            serial: false,
-            unit: Unit::None,
-            estimated_total: None,
-        }
-    }
-
-    /// Makes the step silent: it offers no output.
-    pub fn silent(mut self) -> Self {
-        self.emits = false;
-        self
-    }
-
-    /// Makes the step serial: one local does every morsel, one after the other.
-    pub fn serial(mut self) -> Self {
-        self.serial = true;
-        self
-    }
-
-    pub fn unit(mut self, unit: Unit) -> Self {
-        self.unit = unit;
-        self
-    }
-
-    pub fn estimate(mut self, total: u64) -> Self {
-        self.estimated_total = Some(total);
-        self
-    }
-}
-
-impl From<Unit> for wit::ProgressUnit {
-    fn from(unit: Unit) -> Self {
-        match unit {
-            Unit::None => Self::None,
-            Unit::Rows => Self::Rows,
-            Unit::Bytes => Self::Bytes,
-            Unit::Items => Self::Items,
-        }
-    }
-}
-
-/// What the host tells a step when it prepares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StepSetup {
-    /// The locals the host plans for the step; 0 = unknown.
-    pub parallelism: u32,
-    /// The host's estimate of the input rows of an input step.
-    pub estimated_rows: Option<u64>,
-}
-
-/// What the host tells a step when it prepares a local.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LocalStepSetup {
-    /// The index of the local among the step's locals, from 0.
-    pub index: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +43,7 @@ pub struct MetricDescriptor {
 /// Whether the function is a pipeline breaker for a table input; the database plans the input's pipeline from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMode {
-    /// The input's pipeline ends at the function: its input step emits nothing; output comes later from work steps.
+    /// The input's pipeline ends at the function, which emits nothing before it got the whole input.
     Breaking,
     /// The function runs inside the input's pipeline: output may flow while the input arrives.
     Pipelined,
@@ -132,7 +53,7 @@ pub enum InputMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDescriptor {
     pub mode: InputMode,
-    /// Whether the input step has one local; otherwise the host chooses how many.
+    /// Whether only `run` or one task reads the input; otherwise several do at the same time.
     pub serial: bool,
 }
 
@@ -153,7 +74,7 @@ impl InputDescriptor {
         }
     }
 
-    /// Makes the input step serial: one local consumes the whole input, one batch after the other.
+    /// Makes the input serial: one reader consumes it, one batch after the other.
     pub fn serial(mut self) -> Self {
         self.serial = true;
         self
@@ -168,8 +89,9 @@ pub struct Description {
     /// One per table input, in input order. A scalar function may describe its input 0.
     pub inputs: Vec<InputDescriptor>,
     pub metrics: Vec<MetricDescriptor>,
-    /// Bytes for `prepare_executor` ([`Metadata::plan_data`]). They may be cached with the plan and used in other
-    /// runtimes: no handles, addresses, bindings or secret values.
+    /// What the progress counts that the function reports
+    pub progress: Unit,
+    /// From [`with_plan`](Self::with_plan)
     pub plan_data: Option<Vec<u8>>,
 }
 
@@ -186,6 +108,13 @@ impl Description {
     /// JSON, use [`from_schema`](Self::from_schema) with one column named `result`.
     pub fn scalar(result: DataType) -> Result<Self, Error> {
         Self::from_schema(&Schema::new(vec![Field::new(RESULT, result, true)]))
+    }
+
+    /// Adds what the execution needs of planning, for [`Metadata::plan`], e.g. the columns that were inferred. It may be
+    /// cached with the plan and used in other runtimes of the same extension version: no handles, bindings or secret values.
+    pub fn with_plan(mut self, plan: &impl Transfer) -> Result<Self, Error> {
+        self.plan_data = Some(encode(plan)?);
+        Ok(self)
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -228,6 +157,12 @@ impl Description {
             .collect();
         let metrics = builder.create_vector(&metrics);
         let plan_data = self.plan_data.as_ref().map(|bytes| builder.create_vector(bytes));
+        let progress = match self.progress {
+            Unit::None => fb::ProgressUnit::None,
+            Unit::Rows => fb::ProgressUnit::Rows,
+            Unit::Bytes => fb::ProgressUnit::Bytes,
+            Unit::Items => fb::ProgressUnit::Items,
+        };
         let description = fb::Description::create(
             &mut builder,
             &fb::DescriptionArgs {
@@ -235,6 +170,7 @@ impl Description {
                 inputs: Some(inputs),
                 metrics: Some(metrics),
                 plan_data,
+                progress,
             },
         );
         builder.finish(description, None);
@@ -267,9 +203,10 @@ impl Metadata {
         self.root().name().unwrap_or_default()
     }
 
-    /// In `prepare_executor`: the plan data that `describe_call` returned for this call, if any.
-    pub fn plan_data(&self) -> Option<&[u8]> {
-        self.root().plan_data().map(|bytes| bytes.bytes())
+    /// In the execution: what `describe_call` left with [`Description::with_plan`]; an error if it left nothing.
+    pub fn plan<T: Transfer>(&self) -> Result<T, Error> {
+        let plan = self.root().plan_data();
+        decode(plan.ok_or("the call has no plan data")?.bytes())
     }
 
     /// The settings in effect for the call site: one row, one column per setting.
@@ -326,7 +263,7 @@ impl Metadata {
 
     /// The external sources of the argument at this position of the call, for [`HostContext::open_external_source`] and
     /// [`HostContext::stream_external_source`]; an error if the argument is missing, not a source or not known yet.
-    /// They are valid for this planning operation or this execution: `prepare_executor` gets its own.
+    /// They are valid for this planning operation or this execution, which gets its own.
     ///
     /// [`HostContext::open_external_source`]: super::HostContext::open_external_source
     /// [`HostContext::stream_external_source`]: super::HostContext::stream_external_source
@@ -365,16 +302,17 @@ fn invalid_argument(position: usize, problem: &str) -> Error {
     Error::new(format!("argument {} {problem}", position + 1))
 }
 
-/// The record batch of an Arrow IPC stream with one batch, e.g. of the input of [`InputStep::consume`].
-///
-/// [`InputStep::consume`]: super::InputStep::consume
-pub fn read_batch(bytes: &[u8]) -> Result<RecordBatch, Error> {
-    let mut reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(bytes), None)
-        .map_err(|e| Error::new(format!("invalid Arrow stream: {e}")))?;
-    reader
-        .next()
-        .ok_or_else(|| Error::new("the Arrow stream has no record batch"))?
-        .map_err(|e| Error::new(format!("invalid Arrow batch: {e}")))
+/// The record batch of an Arrow IPC stream with one batch. Its columns are in the buffer.
+pub(super) fn decode_batch(mut stream: Buffer) -> Result<RecordBatch, Error> {
+    let batch = StreamDecoder::new().decode(&mut stream);
+    batch
+        .map_err(|e| Error::new(format!("invalid Arrow stream: {e}")))?
+        .ok_or_else(|| Error::new("the Arrow stream has no record batch"))
+}
+
+/// The record batch of an Arrow IPC stream with one batch, e.g. of the scalar arguments in the metadata.
+pub fn read_batch(stream: &[u8]) -> Result<RecordBatch, Error> {
+    decode_batch(Buffer::from(stream))
 }
 
 /// An Arrow IPC stream with one record batch, or only a schema.

@@ -1,53 +1,38 @@
 # dbdcx
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar and table functions today, further capabilities
-later. An extension is a core Wasm module with a manifest, run on a shared heap; functions are made of steps that
-are worked on in parallel morsels.
+later. An extension is a core Wasm module with a manifest, which native engines and browsers run. A function is a
+coroutine that can spawn tasks; the host decides how many run at the same time, on one thread or on many.
 
 ## How A Table Function Runs
 
-The host drives a function through typed resources, which are WIT interfaces
-([`spec/functions/functions.wit`](spec/functions/functions.wit)): an executor makes its steps, a step its locals.
-Awaited calls may wait on HTTP or yield: the function returns, and the host continues it with its `-resume`, on any
-thread. `consume`, `work` and the `finish` of a local may also emit output. After an error or a cancellation the
-`finish` calls are skipped, and the resources are dropped. The [functions contract](docs/contract/functions/v0.1.0.md)
-has the exact rules.
+The host calls two functions through typed resources, which are WIT interfaces
+([`spec/functions/functions.wit`](spec/functions/functions.wit)): `describe` while it plans the query, and `run`. In
+`run`, the extension asks for batches of its inputs, gives output and spawns tasks, which can do the same. Whatever
+waits returns, and the host continues it with its `-resume`, so it holds no thread. The [functions
+contract](docs/contract/functions/v0.1.0.md) has the exact rules.
 
-A table function has any number of table inputs. After each step the extension decides which work step comes next:
+A join of two inputs, as an extension would write it:
 
 ```python
-executor = Executor(metadata)
-await executor.prepare()
-parallel for input in breaking_inputs:            # e.g. the input of a sort, the build side of a join
-    await execute_work_steps(await execute_input_step(input))
-for input in pipelined_inputs:                    # e.g. the probe side of a join
-    await execute_work_steps(await execute_input_step(input))
-await execute_work_steps(await executor.begin_work())  # e.g. generate rows, or merge and emit
+async def run(metadata, cx):
+    builds = [cx.spawn(collect, input=1) for _ in range(cx.parallelism())]
+    table = build_hash_table([await build for build in builds])      # alone
+    table = cx.share(table)                                          # as bytes, for every instance
+    for _ in range(cx.parallelism()):
+        cx.spawn(probe, table)
 
-async def execute_input_step(input):
-    step = executor.create_input_step(input)
-    await step.prepare()
-    parallel for index in range(locals):          # the host chooses, one if the input is serial
-        local = step.create_local(index)
-        await local.prepare()
-        for batch in batches of this local:
-            await local.consume(batch)
-        await local.finish()
-    return await step.finish()                    # a work step, or none
+async def collect(input, cx):
+    rows = []
+    while batch := await cx.next_batch(input):                       # every batch goes to one reader
+        rows.extend(batch)
+    return rows                                                      # as bytes, through the host
 
-async def execute_work_steps(step):
-    while step:
-        await step.prepare()
-        parallel for index in range(locals):      # the host chooses, one if the step is serial
-            local = step.create_local(index)
-            await local.prepare()
-            while more:
-                more = await local.work()
-            await local.finish()
-        step = await step.finish()                # the next work step, or none
+async def probe(table, cx):
+    table = await cx.load(table)                                     # once per instance
+    while batch := await cx.next_batch(0):
+        await cx.emit(table.join(batch))
 ```
 
-A scalar function has one step, whose locals `evaluate` batches.
-
-For input steps, the database's pipeline drives the loop: its threads call `consume` as batches arrive, and for
-pipelined inputs the output flows on in the same pipeline.
+The host runs `run` and the tasks on as many threads as it wants, also on a single one, where they take turns whenever
+one waits. A scalar function has the same shape: its tasks answer each batch of arguments with one column.

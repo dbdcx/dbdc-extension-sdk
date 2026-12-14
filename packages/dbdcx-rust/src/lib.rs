@@ -12,8 +12,9 @@ pub mod bindings;
 pub mod functions;
 pub mod runtime;
 
-// The Arrow crates of the API: extensions must use the same ones, also in other repositories
-pub use {arrow_array, arrow_buffer, arrow_ipc, arrow_schema};
+// The crates of the API, Arrow and serde: extensions must use the same ones, also in other repositories. Derives need to
+// know: `#[serde(crate = "dbdcx::serde")]`
+pub use {arrow_array, arrow_buffer, arrow_ipc, arrow_schema, serde};
 
 pub use dbdcx_schemas as schemas;
 pub use runtime::Error;

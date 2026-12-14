@@ -11,11 +11,11 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::{Kind, batch};
+use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{Runtime, RuntimeOptions, YieldFlag};
@@ -33,8 +33,8 @@ pub fn load(extension: &str, options: RuntimeOptions) -> Runtime {
 
 /// Answers `GET http://mock/pages/<n>` with `page <n>`, but holds every response until `needed` requests were sent.
 /// The scheduler sends a request right after the call that started it returned, so when the gate opens, `needed`
-/// morsels are waiting on HTTP at the same time. If it never opens, responses are released after a minute and
-/// `opened` stays false.
+/// requests are waited for at the same time. If it never opens, responses are released after a minute and `opened` stays
+/// false.
 pub struct GatedPages {
     needed: usize,
     sent: Cell<usize>,
@@ -79,8 +79,8 @@ impl Transport for GatedPages {
 }
 
 /// Runs a call site without table input with the host core's scheduler: each instance on its own blocking thread.
-pub fn run(pool: &Pool, transport: &dyn Transport, metadata: &[u8], locals: usize) -> Run {
-    try_run(pool, transport, metadata, locals, &[]).unwrap()
+pub fn run(pool: &Pool, transport: &dyn Transport, metadata: &[u8], parallelism: usize) -> Run {
+    try_run(pool, transport, metadata, parallelism, &[]).unwrap()
 }
 
 /// Like `run`, with the batches of every table input, each a list of values; returns errors.
@@ -88,10 +88,10 @@ pub fn try_run(
     pool: &Pool,
     transport: &dyn Transport,
     metadata: &[u8],
-    locals: usize,
+    parallelism: usize,
     inputs: &[Vec<Vec<i64>>],
 ) -> dbdcx_test_core::Result<Run> {
-    run_kind(Kind::Table, pool, transport, metadata, locals, inputs)
+    run_kind(Kind::Table, pool, transport, metadata, parallelism, inputs)
 }
 
 /// Like `try_run` for a scalar function, whose only input has the batches of its argument.
@@ -99,10 +99,10 @@ pub fn try_run_scalar(
     pool: &Pool,
     transport: &dyn Transport,
     metadata: &[u8],
-    locals: usize,
+    parallelism: usize,
     inputs: &[Vec<Vec<i64>>],
 ) -> dbdcx_test_core::Result<Run> {
-    run_kind(Kind::Scalar, pool, transport, metadata, locals, inputs)
+    run_kind(Kind::Scalar, pool, transport, metadata, parallelism, inputs)
 }
 
 fn run_kind(
@@ -110,14 +110,30 @@ fn run_kind(
     pool: &Pool,
     transport: &dyn Transport,
     metadata: &[u8],
-    locals: usize,
+    parallelism: usize,
     inputs: &[Vec<Vec<i64>>],
 ) -> dbdcx_test_core::Result<Run> {
     let inputs = inputs
         .iter()
         .map(|batches| batches.iter().map(|values| batch(values)).collect())
         .collect::<dbdcx_test_core::Result<_>>()?;
-    pool.run(transport, metadata, &Options { kind, locals, inputs })
+    pool.run(
+        transport,
+        metadata,
+        &Options {
+            kind,
+            parallelism,
+            inputs,
+        },
+    )
+}
+
+/// The outputs as text, sorted: tasks emit in any order.
+pub fn sorted(run: &Run) -> Vec<String> {
+    let outputs = run.outputs.iter();
+    let mut outputs: Vec<_> = outputs.map(|o| String::from_utf8(o.clone()).unwrap()).collect();
+    outputs.sort();
+    outputs
 }
 
 /// A thread that sets yield flags until it is dropped: whenever a call starts (and resets its flag), the flag is
@@ -126,10 +142,29 @@ pub struct YieldSetter(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
 
 impl YieldSetter {
     pub fn start(flags: Vec<YieldFlag>) -> Self {
+        Self::start_when(flags, || true)
+    }
+
+    /// Sets the flags only after this many calls ran at the same time. Calls that spin until then prove it: without a host
+    /// that runs them in parallel, they spin forever.
+    pub fn start_when_running(pool: &Pool, calls: usize) -> Self {
+        let running: Arc<AtomicUsize> = pool.running();
+        let mut reached = false;
+        Self::start_when(pool.yield_flags(), move || {
+            reached |= running.load(Ordering::SeqCst) >= calls;
+            reached
+        })
+    }
+
+    fn start_when(flags: Vec<YieldFlag>, mut condition: impl FnMut() -> bool + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
+                if !condition() {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
                 for flag in &flags {
                     flag.store(true, Ordering::Relaxed);
                 }

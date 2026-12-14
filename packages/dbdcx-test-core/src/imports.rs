@@ -1,10 +1,13 @@
-//! The functions of `dbdcx:runtime` that an extension imports, for every engine: by their names, with core values.
+//! The functions that an extension imports, for every engine: by their names, with core values.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::Value::{self, I32, I64};
+use crate::execution::{Caller, ExecutionTable, MAIN};
 use crate::http::RawRequest;
-use crate::interfaces::runtime::{external_sources, http, secrets};
+use crate::interfaces::functions::execution;
+use crate::interfaces::runtime::{external_sources, http, secrets, tasks};
 use crate::{Error, ExternalSourceTable, Heap, HttpTable, Result, SecretTable};
 
 /// What the functions of the host work on.
@@ -13,6 +16,9 @@ pub struct Imports {
     pub http: Mutex<HttpTable>,
     pub secrets: Mutex<SecretTable>,
     pub external_sources: Mutex<ExternalSourceTable>,
+    pub execution: Mutex<ExecutionTable>,
+    /// Who runs on each instance; `run` if nobody said so
+    callers: Mutex<HashMap<usize, Caller>>,
 }
 
 fn lock<T>(table: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
@@ -32,10 +38,32 @@ impl Imports {
         lock(&self.external_sources)
     }
 
-    /// Calls a function; returns its result, or 0 if it has none. A result that is more than one core value goes to the
-    /// address in the last argument.
-    pub fn call(&self, heap: &dyn Heap, interface: &str, name: &str, arguments: &[Value]) -> Result<u32> {
+    pub fn execution(&self) -> Result<MutexGuard<'_, ExecutionTable>> {
+        lock(&self.execution)
+    }
+
+    /// Says who runs on an instance from now on.
+    pub fn enter(&self, instance: usize, caller: Caller) -> Result<()> {
+        lock(&self.callers)?.insert(instance, caller);
+        Ok(())
+    }
+
+    /// Calls a function for an instance; returns its result, or 0 if it has none. A result that is more than one core
+    /// value goes to the address in the last argument.
+    pub fn call(
+        &self,
+        instance: usize,
+        heap: &dyn Heap,
+        interface: &str,
+        name: &str,
+        arguments: &[Value],
+    ) -> Result<u32> {
+        let caller = || Ok(lock(&self.callers)?.get(&instance).copied().unwrap_or(MAIN));
         match interface {
+            tasks::INTERFACE => self
+                .execution()?
+                .call_tasks(heap, (instance, caller()?), name, arguments),
+            execution::INTERFACE => self.execution()?.call_execution(heap, caller()?, name, arguments),
             http::INTERFACE => self.call_http(heap, name, arguments).map(|()| 0),
             secrets::INTERFACE => self.call_secrets(heap, name, arguments).map(|()| 0),
             external_sources::INTERFACE => self.call_external_sources(heap, name, arguments),

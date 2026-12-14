@@ -4,8 +4,7 @@ mod common;
 
 use dbdcx_test_core::functions::{Input, int64_output, string_output};
 use dbdcx_test_native::RuntimeOptions;
-use dbdcx_test_native::functions::table_function::executor;
-use dbdcx_test_native::functions::{metadata, scalar_function};
+use dbdcx_test_native::functions::{metadata, scalar_function, table_function};
 use dbdcx_test_native::pool::Pool;
 
 use common::{GatedPages, load, run, try_run_scalar};
@@ -54,7 +53,7 @@ fn a_scalar_function_waits_on_http_in_parallel() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("page_length", &[]);
-    // "page 9" has 6 characters, "page 10" has 7. Both locals wait for a response at once: the gate needs two requests
+    // "page 9" has 6 characters, "page 10" has 7. Two batches wait for a response at once: the gate needs two requests
     let pages = GatedPages::new(2);
     let inputs = [vec![vec![8, 9], vec![10, 11], vec![9, 10]]];
     let run = try_run_scalar(&pool, &pages, &call, 2, &inputs).unwrap();
@@ -68,17 +67,20 @@ fn a_scalar_function_waits_on_http_in_parallel() {
         [result(&[6, 6]), result(&[6, 7]), result(&[7, 7])]
     );
     assert!(pages.opened(), "two batches waited at once: {run:?}");
-    assert!(run.max_waiting <= 2, "a batch waits per local: {run:?}");
+    assert!(
+        runtime.http().lock().unwrap().max_pending() <= 2,
+        "a batch waits per evaluator"
+    );
     assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
     pool.release().unwrap();
 }
 
 #[test]
-fn a_scalar_function_keeps_local_state_between_batches() {
+fn a_serial_scalar_function_counts_its_batches() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let call = metadata("batch_number", &[("first", 5)]);
-    // The function is serial: one local evaluates every batch, on whichever instance is idle
+    // The function is serial: `run` evaluates every batch itself
     let inputs = [vec![vec![1, 2], vec![3, 4], vec![5, 6]]];
     let run = try_run_scalar(&pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
     let serial = Input {
@@ -89,8 +91,9 @@ fn a_scalar_function_keeps_local_state_between_batches() {
     assert_eq!(
         outputs(&run.outputs),
         [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],
-        "the local starts where the executor says and counts its batches"
+        "it starts where the setting says and counts its batches"
     );
+    assert_eq!(run.tasks, 0);
     pool.release().unwrap();
 }
 
@@ -109,7 +112,7 @@ fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
     assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 3);
     let metrics = run.reports.iter().flat_map(|r| &r.metrics);
     let rows: u64 = metrics.filter(|metric| metric.id == 1).map(|metric| metric.value).sum();
-    assert_eq!(rows, 3, "every local reports its rows when it leaves");
+    assert_eq!(rows, 3, "every evaluator reports its rows at its end");
     pool.release().unwrap();
 }
 
@@ -129,6 +132,26 @@ fn a_source_emits_every_row_once() {
 }
 
 #[test]
+fn a_scalar_function_runs_on_any_number_of_instances() {
+    let inputs: [Vec<Vec<i64>>; 1] = [(0..20).map(|batch| vec![batch; 3]).collect()];
+    let expected: Vec<_> = (0..20).map(|batch| result(&[2 * batch; 3])).collect();
+    for (attached, parallelism) in [(0, 1), (0, 4), (1, 2), (3, 3)] {
+        let runtime = load("simple", RuntimeOptions::default());
+        let pool = Pool::new(&runtime, attached).unwrap();
+        let run = try_run_scalar(&pool, &GatedPages::new(0), &double(0), parallelism, &inputs).unwrap();
+        assert_eq!(
+            outputs(&run.outputs),
+            expected,
+            "{parallelism} on {} instances",
+            attached + 1
+        );
+        let tasks = if parallelism == 1 { 0 } else { parallelism };
+        assert_eq!(run.tasks, tasks, "with one evaluator, `run` evaluates itself");
+        pool.release().unwrap();
+    }
+}
+
+#[test]
 fn a_function_is_only_in_the_interface_of_its_kind() {
     let runtime = load("simple", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
@@ -137,13 +160,17 @@ fn a_function_is_only_in_the_interface_of_its_kind() {
         metadata("double", &[("drop_rows", 0)]),
     );
     let error = owner
-        .with_metadata(scalar_function::executor::PREPARE, &table)
+        .call_with_metadata(scalar_function::planner::DESCRIBE, &table)
         .unwrap_err();
     assert!(error.to_string().contains("no scalar function named"), "{error:?}");
-    let error = owner.with_metadata(executor::PREPARE, &scalar).unwrap_err();
+    let error = owner
+        .call_with_metadata(table_function::planner::DESCRIBE, &scalar)
+        .unwrap_err();
     assert!(error.to_string().contains("no table function named"), "{error:?}");
-    owner.with_metadata(executor::PREPARE, &table).unwrap();
     owner
-        .with_metadata(scalar_function::executor::PREPARE, &scalar)
+        .call_with_metadata(table_function::planner::DESCRIBE, &table)
+        .unwrap();
+    owner
+        .call_with_metadata(scalar_function::planner::DESCRIBE, &scalar)
         .unwrap();
 }

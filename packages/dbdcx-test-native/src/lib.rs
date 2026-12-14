@@ -56,7 +56,7 @@ pub struct Runtime {
     engine: Engine,
     module: Module,
     heap: Heap,
-    linker: Linker<()>,
+    linker: Linker<State>,
     reservations: Arc<Mutex<Reservations>>,
     imports: Arc<Imports>,
     resources: Arc<Mutex<ResourceTable>>,
@@ -66,13 +66,20 @@ pub struct Runtime {
 /// Whether the host wants the thread of an instance back: the answer of `should-yield`. Every call resets it.
 pub type YieldFlag = Arc<AtomicBool>;
 
+/// What the functions of the host know about the instance that calls them.
+#[derive(Default)]
+pub struct State {
+    /// Its number for the host core, which knows who runs on it
+    index: usize,
+    yield_flag: YieldFlag,
+}
+
 /// One instance of a runtime in its own store.
 pub struct Instance {
-    store: Store<()>,
+    store: Store<State>,
     instance: wasmtime::Instance,
     heap: Heap,
     resources: Arc<Mutex<ResourceTable>>,
-    yield_flag: YieldFlag,
     /// The exports that trampolines called, with the number of their results (`trampoline`)
     exports: Vec<Option<(wasmtime::Func, usize)>>,
 }
@@ -165,7 +172,7 @@ impl Runtime {
 
     /// Instantiates the module on the shared heap without initializing it.
     fn instantiate(&self) -> Result<Instance> {
-        let mut store = Store::new(&self.engine, ());
+        let mut store = Store::new(&self.engine, State::default());
         let mut linker = self.linker.clone();
         linker.define(
             &store,
@@ -173,11 +180,6 @@ impl Runtime {
             "memory",
             Extern::SharedMemory(self.heap.memory().clone()),
         )?;
-        let yield_flag = YieldFlag::default();
-        let flag = yield_flag.clone();
-        linker.func_wrap(scheduler::INTERFACE, "should-yield", move || -> u32 {
-            flag.load(Ordering::Relaxed).into()
-        })?;
         if self.options.epoch_interruption {
             store.set_epoch_deadline(DISTANT_DEADLINE);
         }
@@ -187,7 +189,6 @@ impl Runtime {
             instance,
             heap: self.heap.clone(),
             resources: self.resources.clone(),
-            yield_flag,
             exports: Vec::new(),
         })
     }
@@ -251,13 +252,18 @@ impl Instance {
     }
 
     /// The store, e.g. to set an epoch policy.
-    pub fn store_mut(&mut self) -> &mut Store<()> {
+    pub fn store_mut(&mut self) -> &mut Store<State> {
         &mut self.store
     }
 
     /// The yield flag, for a host thread that sets it.
     pub fn yield_flag(&self) -> YieldFlag {
-        self.yield_flag.clone()
+        self.store.data().yield_flag.clone()
+    }
+
+    /// Gives the instance its number for the host core; the owner has 0.
+    pub fn set_index(&mut self, index: usize) {
+        self.store.data_mut().index = index;
     }
 }
 
@@ -281,13 +287,13 @@ fn shared_memory_import(module: &Module) -> Result<MemoryType> {
     Ok(memory)
 }
 
-/// Defines `wasi.thread-spawn` and the preview1 functions the extension imports.
+/// Defines `wasi.thread-spawn`, `should-yield` and the preview1 functions the extension imports.
 fn host_functions(
     engine: &Engine,
     module: &Module,
     heap: &Heap,
     reservations: &Arc<Mutex<Reservations>>,
-) -> Result<Linker<()>> {
+) -> Result<Linker<State>> {
     let mut linker = Linker::new(engine);
 
     let spawn_reservations = reservations.clone();
@@ -303,6 +309,12 @@ fn host_functions(
         reservations.start_argument = Some(start_argument);
         reservations.last_thread_id as i32
     })?;
+
+    linker.func_wrap(
+        scheduler::INTERFACE,
+        "should-yield",
+        |caller: Caller<'_, State>| -> u32 { caller.data().yield_flag.load(Ordering::Relaxed).into() },
+    )?;
 
     for import in module.imports() {
         if import.module() != "wasi_snapshot_preview1" {
@@ -325,7 +337,7 @@ fn host_functions(
 
 /// The limited preview1 services of the runtime contract: clocks and randomness, empty arguments and environment,
 /// discarded output. Everything else returns `ENOSYS`.
-fn preview1(_caller: Caller<'_, ()>, heap: &Heap, name: &str, params: &[Val], results: &mut [Val]) -> Result<()> {
+fn preview1(_caller: Caller<'_, State>, heap: &Heap, name: &str, params: &[Val], results: &mut [Val]) -> Result<()> {
     let arg = |i: usize| -> u32 { params[i].unwrap_i32() as u32 };
     let errno = match name {
         "clock_time_get" => {

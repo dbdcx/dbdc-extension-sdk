@@ -1,12 +1,14 @@
-//! Cancellation (runtime contract, Resources): dropping a resource cancels its call, wherever it waits, and releases
-//! the output and the requests of the call. The other resources stay as they are.
+//! Cancellation (runtime contract, Resources): dropping a resource cancels its call, wherever it waits, and releases its
+//! state and its requests. Other calls stay as they are.
 
 mod common;
 
-use dbdcx_test_core::functions::Outcome;
-use dbdcx_test_core::{Function, HttpResponse, Resource, ResourceType, Value};
+use dbdcx_test_core::Resource;
+use dbdcx_test_core::execution::{MAIN, Phase, Spawned};
+use dbdcx_test_core::functions::Input;
+use dbdcx_test_core::interfaces::runtime::task_execution::{Task, task};
 use dbdcx_test_native::functions::metadata;
-use dbdcx_test_native::functions::table_function::{Executor, WorkStep, executor, planner, work_step, work_step_local};
+use dbdcx_test_native::functions::table_function::{executor, planner};
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status, Wait};
 
 use common::{YieldSetter, load};
@@ -15,161 +17,132 @@ fn live_requests(runtime: &Runtime) -> usize {
     runtime.http().lock().unwrap().live()
 }
 
-fn answer(runtime: &Runtime, request: u32, body: &[u8]) {
-    let response = HttpResponse {
-        status: 200,
-        headers: vec![],
-        body: body.to_vec(),
+/// Starts the next task that was spawned, on this instance.
+fn start_task(runtime: &Runtime, owner: &mut Instance) -> (Resource<Task>, Status) {
+    let spawned = runtime.imports().execution().unwrap().take_spawned();
+    let Some(Spawned { task, body, argument }) = spawned.into_iter().next() else {
+        panic!("no task was spawned");
     };
-    runtime.http().lock().unwrap().complete(request, response);
+    let address = owner.put(&argument).unwrap();
+    let arguments = [body.into(), address.into(), (argument.len() as u32).into()];
+    let resource = owner.construct(&arguments).unwrap();
+    runtime.imports().enter(0, task).unwrap();
+    let status = owner.start(task::RUN, resource).unwrap();
+    runtime.imports().enter(0, MAIN).unwrap();
+    (resource, status)
 }
 
 #[test]
-fn a_morsel_is_canceled_wherever_it_waits() {
+fn run_is_canceled_wherever_it_waits() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let work = work_step_local::WORK;
 
     // For a request that never gets an answer
-    let pages = metadata("fetch_pages", &[("pages", 1)]);
-    let site = owner.call_site(&pages).unwrap();
-    let status = owner.start(work, site.local, &[]).unwrap();
-    assert!(matches!(status.wait(), Some(Wait::Http(_))), "{status:?}");
-    assert_eq!(live_requests(&runtime), 1);
-    owner.drop_call_site(site).unwrap();
-    assert_eq!(live_requests(&runtime), 0, "canceling dropped the request");
+    let pages = metadata("prefetch_pages", &[("pages", 2), ("ahead", 2)]);
+    let (call, _) = runtime.begin(&mut owner, &pages).unwrap();
+    assert_eq!(live_requests(&runtime), 2);
+    owner.drop(call).unwrap();
+    assert_eq!(live_requests(&runtime), 0, "canceling dropped the requests");
 
-    // For the host to take its output
-    let site = owner.call_site(&pages).unwrap();
-    let Some(Wait::Http(request)) = owner.start(work, site.local, &[]).unwrap().wait() else {
-        panic!("expected an HTTP wait");
-    };
-    answer(&runtime, request, b"page 0");
-    let output = owner.resume(work, site.local).unwrap();
-    assert_eq!(output, Status::Output(b"page 0".to_vec()));
-    owner.drop_call_site(site).unwrap();
-
-    // For its turn; the morsel spins until the setter asks for it
-    let wait = metadata("wait_for_yield_request", &[]);
-    let site = owner.call_site(&wait).unwrap();
+    // For its turn; it spins until the setter asks for it
     let setter = YieldSetter::start(vec![owner.yield_flag()]);
-    let status = owner.start(work, site.local, &[]).unwrap();
-    assert_eq!(status.wait(), Some(Wait::Turn));
+    let (call, started) = runtime
+        .begin(&mut owner, &metadata("wait_for_yield_request", &[("tasks", 0)]))
+        .unwrap();
+    assert_eq!(started.wait(), Some(Wait::Turn));
     drop(setter);
-    owner.drop_call_site(site).unwrap();
-}
+    owner.drop(call).unwrap();
 
-/// Calls a function of fetch_in_lifecycle, which waits on HTTP; returns the request.
-fn start<R: ResourceType, T: Outcome>(
-    owner: &mut Instance,
-    function: Function<R, T>,
-    resource: Resource<R>,
-    arguments: &[Value],
-) -> u32 {
-    match owner.start(function, resource, arguments).unwrap().wait() {
-        Some(Wait::Http(request)) => request,
-        _ => panic!("expected {} to wait on HTTP", function.name),
-    }
-}
-
-/// Calls a function and runs it to its end.
-fn complete<R: ResourceType, T: Outcome>(
-    runtime: &Runtime,
-    owner: &mut Instance,
-    function: Function<R, T>,
-    resource: Resource<R>,
-    arguments: &[Value],
-) -> T::Done {
-    let request = start(owner, function, resource, arguments);
-    answer(runtime, request, b"page");
-    match owner.resume(function, resource).unwrap() {
-        Status::Done(done) => done,
-        _ => panic!("expected the end of {}", function.name),
-    }
-}
-
-/// Calls a function and drops its resource while it waits.
-fn cancel<R: ResourceType, T: Outcome>(
-    runtime: &Runtime,
-    owner: &mut Instance,
-    function: Function<R, T>,
-    resource: Resource<R>,
-    arguments: &[Value],
-) {
-    start(owner, function, resource, arguments);
-    owner.drop(resource).unwrap();
-    let name = function.name;
-    assert_eq!(live_requests(runtime), 0, "canceling {name} dropped the request");
-    assert!(owner.resume(function, resource).is_err(), "{name} is gone");
-}
-
-/// A prepared executor of fetch_in_lifecycle and its first work step.
-fn begin(runtime: &Runtime, owner: &mut Instance, metadata: &[Value]) -> (Resource<Executor>, Resource<WorkStep>) {
-    let executor = owner.construct(metadata).unwrap();
-    complete(runtime, owner, executor::PREPARE, executor, &[]);
-    let first = complete(runtime, owner, executor::BEGIN_WORK, executor, &[]);
-    (executor, first.expect("a work step").step)
-}
-
-#[test]
-fn calls_around_the_morsels_are_canceled_with_their_resource() {
-    let runtime = load("lifecycle", RuntimeOptions::default());
-    let mut owner = runtime.owner().unwrap();
-
-    let infer = metadata("infer_schema", &[]);
-    let arguments = [owner.put(&infer).unwrap().into(), (infer.len() as u32).into()];
-    let call = owner.construct(&arguments).unwrap();
-    cancel(&runtime, &mut owner, planner::DESCRIBE, call, &[]);
-
-    let fetch = metadata("fetch_in_lifecycle", &[]);
-    let arguments = [owner.put(&fetch).unwrap().into(), (fetch.len() as u32).into()];
-    let canceled = owner.construct(&arguments).unwrap();
-    cancel(&runtime, &mut owner, executor::PREPARE, canceled, &[]);
-    let canceled = owner.construct(&arguments).unwrap();
-    complete(&runtime, &mut owner, executor::PREPARE, canceled, &[]);
-    cancel(&runtime, &mut owner, executor::BEGIN_WORK, canceled, &[]);
-
-    let (executor, canceled) = begin(&runtime, &mut owner, &arguments);
-    cancel(&runtime, &mut owner, work_step::PREPARE, canceled, &[1.into()]);
-    owner.drop(executor).unwrap();
-
-    let (executor, step) = begin(&runtime, &mut owner, &arguments);
-    complete(&runtime, &mut owner, work_step::PREPARE, step, &[1.into()]);
-    let canceled = owner.create(work_step::CREATE_LOCAL, step, &[0.into()]).unwrap();
-    cancel(&runtime, &mut owner, work_step_local::PREPARE, canceled, &[]);
-    // A canceled local leaves the step as it is
-    let local = owner.create(work_step::CREATE_LOCAL, step, &[0.into()]).unwrap();
-    complete(&runtime, &mut owner, work_step_local::PREPARE, local, &[]);
-    owner.drop(local).unwrap();
-    cancel(&runtime, &mut owner, work_step::FINISH, step, &[]);
-    owner.drop(executor).unwrap();
+    // For all its tasks
+    let (call, started) = runtime
+        .begin(&mut owner, &metadata("walk_tree", &[("depth", 1)]))
+        .unwrap();
+    assert_eq!(started.wait(), Some(Wait::AllTasks));
+    owner.drop(call).unwrap();
     assert_eq!(runtime.resources().lock().unwrap().live(), 0);
 }
 
 #[test]
-fn dropping_a_local_tears_down_its_state() {
+fn run_is_canceled_while_it_reads_and_emits() {
+    let runtime = load("inputs", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let call = metadata("sum_rows", &[("serial", 1), ("emit_early", 0)]);
+    let input = Input {
+        breaking: true,
+        serial: true,
+    };
+    runtime.imports().execution().unwrap().begin(Phase::Running {
+        scalar: false,
+        parallelism: 1,
+        inputs: vec![(input, vec![])],
+    });
+    let (reading, started) = owner.call_with_metadata(executor::RUN, &call).unwrap();
+    assert_eq!(started.wait(), Some(Wait::Input(0)));
+    owner.drop(reading).unwrap();
+
     let runtime = load("lifecycle", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
-    let call = metadata("live_states", &[]);
-    let (work, finish) = (work_step_local::WORK, work_step_local::FINISH);
-    let live = |steps: u32, locals: u32| Status::Output(format!("{steps} steps, {locals} locals").into_bytes());
-
-    // Every time, the states before are gone
-    for end in ["finished", "only prepared", "while its output is offered"] {
-        let site = owner.call_site(&call).unwrap();
-        let ended = owner.prepare_work_local(site.step, 1).unwrap();
-        match end {
-            "finished" => {
-                owner.complete(finish, ended, &[]).unwrap();
-            }
-            "while its output is offered" => {
-                assert_eq!(owner.start(work, ended, &[]).unwrap(), live(1, 2), "{end}");
-            }
-            _ => {}
-        }
-        owner.drop(ended).unwrap();
-        assert_eq!(owner.start(work, site.local, &[]).unwrap(), live(1, 1), "{end}");
-        owner.drop_call_site(site).unwrap();
+    // Every time, the call before is gone
+    for _ in 0..3 {
+        let (call, started) = runtime.begin(&mut owner, &metadata("live_calls", &[])).unwrap();
+        assert_eq!(started.wait(), Some(Wait::Output));
+        let offered = runtime.imports().execution().unwrap().offered(MAIN).unwrap();
+        let output = runtime.heap().read(offered.offset, offered.length).unwrap();
+        assert_eq!(output, b"1", "calls that live");
+        owner.drop(call).unwrap();
     }
+}
+
+#[test]
+fn a_task_is_canceled_without_the_others() {
+    let runtime = load("scheduler", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let (call, started) = runtime
+        .begin(&mut owner, &metadata("fetch_pages", &[("pages", 1)]))
+        .unwrap();
+    assert!(
+        matches!(started.wait(), Some(Wait::Metrics)),
+        "the estimate is reported: {started:?}"
+    );
+    let (first, status) = start_task(&runtime, &mut owner);
+    assert!(matches!(status.wait(), Some(Wait::Http(_))), "{status:?}");
+    assert_eq!(live_requests(&runtime), 1);
+    owner.drop(first).unwrap();
+    assert_eq!(live_requests(&runtime), 0, "canceling dropped the request");
+
+    // `run` did not wait for it
+    runtime.imports().execution().unwrap().take_report(MAIN);
+    assert_eq!(owner.resume(executor::RUN, call).unwrap(), Status::Done(None));
+    owner.drop(call).unwrap();
+    assert_eq!(runtime.resources().lock().unwrap().live(), 0);
+}
+
+#[test]
+fn planning_is_canceled() {
+    let runtime = load("lifecycle", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let (call, started) = owner
+        .call_with_metadata(planner::DESCRIBE, &metadata("infer_schema", &[]))
+        .unwrap();
+    assert!(matches!(started.wait(), Some(Wait::Http(_))), "{started:?}");
+    owner.drop(call).unwrap();
+    assert_eq!(live_requests(&runtime), 0, "canceling dropped the request");
+    assert!(owner.resume(planner::DESCRIBE, call).is_err(), "it is gone");
+}
+
+#[test]
+fn a_task_is_canceled_while_it_loads_shared_state() {
+    let runtime = load("scheduler", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let sum = metadata("sum_shared", &[("numbers", 10), ("parts", 1)]);
+    let (call, started) = runtime.begin(&mut owner, &sum).unwrap();
+    assert!(
+        matches!(started.wait(), Some(Wait::Task(_))),
+        "sharing does not wait: {started:?}"
+    );
+    let (task, status) = start_task(&runtime, &mut owner);
+    assert!(matches!(status.wait(), Some(Wait::Shared(_))), "{status:?}");
+    owner.drop(task).unwrap();
+    owner.drop(call).unwrap();
     assert_eq!(runtime.resources().lock().unwrap().live(), 0);
 }

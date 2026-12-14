@@ -2,10 +2,11 @@
 //! blocking thread of tokio, so calls on different instances run in parallel.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dbdcx_test_core::coroutine::{Options, Run, plan_call_site, run_call_site, run_planned};
 use dbdcx_test_core::functions::Description;
+use dbdcx_test_core::scheduler::{Options, Run, plan_call_site, run_call_site, run_planned};
 use dbdcx_test_core::{Call, Engine, Error, Host, ResourceTable, Transport, Value};
 use wasmtime::Result;
 
@@ -18,6 +19,8 @@ pub struct Pool<'w> {
     threads: Vec<ReservedThread>,
     /// By instance
     yield_flags: Vec<YieldFlag>,
+    /// The calls that run now
+    running: Arc<AtomicUsize>,
 }
 
 impl<'w> Pool<'w> {
@@ -25,9 +28,11 @@ impl<'w> Pool<'w> {
         let mut owner = runtime.owner()?;
         let mut instances = Vec::new();
         let mut threads = Vec::new();
-        for _ in 0..attached {
+        for index in 1..=attached {
             let thread = runtime.reserve(&mut owner, 256 * 1024)?;
-            instances.push(runtime.attach(&thread)?);
+            let mut instance = runtime.attach(&thread)?;
+            instance.set_index(index);
+            instances.push(instance);
             threads.push(thread);
         }
         instances.insert(0, owner);
@@ -41,12 +46,18 @@ impl<'w> Pool<'w> {
             instances,
             threads,
             yield_flags,
+            running: Arc::default(),
         })
     }
 
     /// The yield flags of every instance, for a host thread that sets them.
     pub fn yield_flags(&self) -> Vec<YieldFlag> {
         self.yield_flags.clone()
+    }
+
+    /// The number of calls that run now, each on an instance of its own.
+    pub fn running(&self) -> Arc<AtomicUsize> {
+        self.running.clone()
     }
 
     /// Runs the exit path of every reserved thread and joins it.
@@ -125,12 +136,17 @@ impl Engine for Pool<'_> {
 
     fn call(&self, instance: usize, export: &str, arguments: &[Value]) -> Call<'_, u32> {
         let target = self.instances.get(instance).cloned();
-        let (export, arguments) = (export.to_owned(), arguments.to_vec());
+        let (export, arguments, running) = (export.to_owned(), arguments.to_vec(), self.running.clone());
         Box::pin(async move {
             let target = target.ok_or_else(|| Error::new(format!("no instance {instance}")))?;
             tokio::task::spawn_blocking(move || {
                 let mut instance = target.lock().map_err(|_| Error::new("an instance panicked"))?;
-                instance.call_export(&export, &arguments).map_err(Error::other)
+                running.fetch_add(1, Ordering::SeqCst);
+                let result = instance.call_export(&export, &arguments);
+                // The cause is what a function of the host refused, or a trap
+                let result = result.map_err(|error| Error::new(format!("{error}: {}", error.root_cause())));
+                running.fetch_sub(1, Ordering::SeqCst);
+                result
             })
             .await
             .map_err(Error::other)?

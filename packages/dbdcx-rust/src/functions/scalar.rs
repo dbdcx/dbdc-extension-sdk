@@ -1,37 +1,36 @@
-//! Scalar functions: the trait that authors implement, and how the SDK runs them, as functions with one input.
+//! Scalar functions: the trait that authors implement, and how the SDK runs them.
 
 use std::future::Future;
-use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{Field, Schema};
+use std::any::Any;
+use std::sync::Arc;
 
-use super::model::{Description, LocalStepSetup, Metadata, RESULT, StepSetup, read_batch, write_stream};
-use super::step::{BoxedInputStep, BoxedWorkStep, Hooks, LocalOperation, Operated, no_state};
-use super::{Context, Function, HostContext, Reporter};
+use super::model::{Description, Metadata, RESULT};
+use super::{Context, HostContext, Reporter, Shared, Transfer};
 use crate::runtime::Error;
 
-/// A scalar function: one value per row. `Self` is the executor state, as in [`Function`](super::Function), e.g. with a
-/// model. Every local uses it at the same time. Registered with `scalar "name" => Type` in [`export!`](crate::export).
-pub trait ScalarFunction: Sized + Send + Sync + 'static {
-    /// What a local keeps between batches, e.g. a parser or a scratch buffer; `()` for none. A local evaluates one
-    /// batch at a time, so its state needs no locks, also across awaits. The host chooses the locals and their batches,
-    /// so results must not depend on them.
-    type LocalState: Send + 'static;
+/// A scalar function: one value per row. `Self` is what every evaluation needs, e.g. a model. Registered with
+/// `scalar "name" => Type` in [`export!`](crate::export).
+///
+/// The host evaluates several batches at the same time, unless the function is serial. Then `Self` is created once and
+/// [shared](Context::share), so it is serialized. What cannot be belongs to the `LocalState`.
+pub trait ScalarFunction: Transfer {
+    /// What is kept between the batches of one evaluator, e.g. a parser or a scratch buffer; `()` for none. An evaluator
+    /// evaluates one batch at a time. The host chooses how many there are and their batches, so results must not depend
+    /// on them.
+    type LocalState: 'static;
 
     /// Planning one call, like `Function::describe_call`: [`Description::scalar`] with the type of the result. Its
     /// `inputs` can have one descriptor, `InputDescriptor::pipelined().serial()`, to evaluate one batch at a time.
-    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
+    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
-    /// The executor state, like `Function::prepare_executor`.
-    fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
+    /// Creates what every evaluation needs. Called once per call.
+    fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>>;
 
-    /// The state of a new local. Can be left out if `LocalState` is `()`.
-    fn prepare_local_state(
-        &self,
-        _setup: &LocalStepSetup,
-        _cx: &HostContext,
-    ) -> impl Future<Output = Result<Self::LocalState, Error>> + Send {
+    /// The state of a new evaluator. Can be left out if `LocalState` is `()`.
+    fn prepare_local_state(&self, _cx: &HostContext) -> impl Future<Output = Result<Self::LocalState, Error>> {
         async { no_state() }
     }
 
@@ -42,73 +41,71 @@ pub trait ScalarFunction: Sized + Send + Sync + 'static {
         local: &mut Self::LocalState,
         batch: &RecordBatch,
         cx: &mut Reporter,
-    ) -> impl Future<Output = Result<ArrayRef, Error>> + Send;
+    ) -> impl Future<Output = Result<ArrayRef, Error>>;
 
-    /// The input is exhausted and the local leaves on the success path, e.g. to report what it counted.
+    /// There are no more batches for the evaluator, e.g. to report what it counted.
     fn finish_local_state(
         &self,
         _local: &mut Self::LocalState,
         _cx: &mut Reporter,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
+    ) -> impl Future<Output = Result<(), Error>> {
         async { Ok(()) }
     }
 }
 
-/// A scalar function as a function with one input, whose step returns a column for every batch.
-pub(super) struct Scalar<S>(Arc<S>);
-
-impl<S: ScalarFunction> Function for Scalar<S> {
-    async fn describe_call(metadata: &Metadata, cx: &HostContext) -> Result<Description, Error> {
-        S::describe_call(metadata, cx).await
+/// The state if a function leaves out the hook that prepares it: only `()`. Another type does not compile, unless it has
+/// no size; then it is an error at runtime.
+fn no_state<T: 'static>() -> Result<T, Error> {
+    const {
+        assert!(
+            size_of::<T>() == 0,
+            "this state is not (): implement the hook that prepares it"
+        )
     }
-
-    async fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
-        Ok(Self(Arc::new(S::prepare_executor(metadata, cx).await?)))
-    }
-
-    fn input_step(&self, _: u32) -> Result<BoxedInputStep, Error> {
-        Ok(BoxedInputStep(Box::new(Evaluate(self.0.clone()))))
-    }
+    (Box::new(()) as Box<dyn Any>)
+        .downcast::<T>()
+        .map(|state| *state)
+        .map_err(|_| Error::new("a state is not (), but the hook that prepares it is missing"))
 }
 
-/// The only step, without a state of its own.
-struct Evaluate<S>(Arc<S>);
-
-impl<S: ScalarFunction> Hooks for Evaluate<S> {
-    type LocalState = S::LocalState;
-
-    async fn prepare(&mut self, _: &StepSetup, _: &HostContext) -> Result<(), Error> {
-        Ok(())
+/// Runs a scalar function: as many evaluators as the host wants.
+pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
+    let function = S::prepare_executor(metadata, cx).await?;
+    // Also if the function is serial
+    if cx.parallelism() <= 1 {
+        return evaluate_input(&function, cx).await;
     }
-
-    async fn prepare_local_state(&self, setup: &LocalStepSetup, cx: &HostContext) -> Result<S::LocalState, Error> {
-        self.0.prepare_local_state(setup, cx).await
+    let function = cx.share(&function)?;
+    for _ in 0..cx.parallelism() {
+        cx.spawn(evaluate_shared::<S>, function)?;
     }
+    Ok(())
+}
 
-    async fn operate(
-        &self,
-        operation: LocalOperation,
-        local: &mut S::LocalState,
-        cx: &mut Context,
-        input: &[u8],
-    ) -> Result<Operated, Error> {
-        if let LocalOperation::Finish = operation {
-            return self.0.finish_local_state(local, cx).await.map(|()| Operated::More);
-        }
-        let batch = read_batch(input)?;
-        let rows = batch.num_rows();
-        let result = self.0.evaluate(local, &batch, cx).await?;
-        if result.len() != rows {
-            return Err(Error::new(format!("{} results for {rows} rows", result.len())));
-        }
-        let schema = Schema::new(vec![Field::new(RESULT, result.data_type().clone(), true)]);
-        let options = RecordBatchOptions::new().with_row_count(Some(rows));
-        let output = RecordBatch::try_new_with_options(Arc::new(schema), vec![result], &options)
-            .map_err(|e| Error::new(format!("invalid results: {e}")))?;
-        write_stream(&output.schema(), Some(&output)).map(Operated::Column)
-    }
+async fn evaluate_shared<S: ScalarFunction>(function: Shared<S>, cx: &mut Context) -> Result<(), Error> {
+    let function = cx.load(function).await?;
+    evaluate_input(&*function, cx).await
+}
 
-    async fn finish(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
-        Ok(None)
+async fn evaluate_input<S: ScalarFunction>(function: &S, cx: &mut Context) -> Result<(), Error> {
+    let mut local = function.prepare_local_state(cx).await?;
+    while let Some(batch) = cx.next_batch(0).await? {
+        let column = function.evaluate(&mut local, &batch, cx).await?;
+        cx.emit_batch(&one_column(column, batch.num_rows())?).await?;
     }
+    function.finish_local_state(&mut local, cx).await
+}
+
+/// The results for a batch of this many rows.
+fn one_column(column: ArrayRef, rows: usize) -> Result<RecordBatch, Error> {
+    if column.len() != rows {
+        return Err(Error::new(format!(
+            "the function returned {} results for {rows} rows",
+            column.len()
+        )));
+    }
+    let field = Field::new(RESULT, column.data_type().clone(), true);
+    let options = RecordBatchOptions::new().with_row_count(Some(rows));
+    RecordBatch::try_new_with_options(Arc::new(Schema::new(vec![field])), vec![column], &options)
+        .map_err(|e| Error::new(format!("invalid results: {e}")))
 }

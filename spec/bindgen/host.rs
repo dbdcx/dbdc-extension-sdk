@@ -166,7 +166,7 @@ impl Host<'_> {
         Ok(())
     }
 
-    /// The functions of a resource: those with a `-resume`, those that create a child, and others.
+    /// The functions of a resource. All of them may wait, so each has a `-resume`.
     fn methods(&self, code: &mut String, interface: &Interface, id: &str, resource: &str) -> Result<()> {
         let prefix = format!("[method]{resource}.");
         let methods: Vec<(&str, &Function)> = interface
@@ -194,35 +194,18 @@ impl Host<'_> {
                 continue;
             }
             let result = function.result.as_ref().context("a method without a result")?;
-            let export = format!("{id}#{prefix}{name}");
-            let (kind, result, arguments) = match self.child(result)? {
-                Some(child) => ("Create", child, format!("{export:?}")),
-                None if names.contains(format!("{name}-resume").as_str()) => {
-                    let resume = format!("{export}-resume");
-                    ("Function", self.type_name(result)?, format!("{export:?}, {resume:?}"))
-                }
-                None => ("Method", self.type_name(result)?, format!("{export:?}")),
-            };
-            let constant = constant(name);
+            let resume = format!("{name}-resume");
+            ensure!(names.contains(resume.as_str()), "{resource}.{name} has no {resume}");
+            let (export, result) = (format!("{id}#{prefix}{name}"), self.type_name(result)?);
             writeln!(
                 code,
-                "{}pub const {constant}: crate::{kind}<This, {result}> = crate::{kind}::new({arguments});",
-                comment(&function.docs)
+                "{}pub const {}: crate::Function<This, {result}> = crate::Function::new({export:?}, \"{export}-resume\");",
+                comment(&function.docs),
+                constant(name)
             )?;
         }
         writeln!(code, "}}\n")?;
         Ok(())
-    }
-
-    /// The resource that a function returns, if it creates one.
-    fn child(&self, result: &Type) -> Result<Option<String>> {
-        let Type::Id(id) = result else {
-            return Ok(None);
-        };
-        match self.resolve.types[self.declaration(*id)].kind {
-            TypeDefKind::Handle(Handle::Own(resource)) => self.path(self.declaration(resource)).map(Some),
-            _ => Ok(None),
-        }
     }
 
     fn interface(&self, code: &mut String, id: InterfaceId, exported: bool) -> Result<()> {

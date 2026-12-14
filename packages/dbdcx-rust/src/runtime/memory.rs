@@ -1,9 +1,11 @@
-//! Allocations with an address: those of the host (`heap.alloc`), e.g. metadata, and documents for the host. They are
-//! buffers in a table by their address, so an address that the host got wrong is an error and corrupts nothing.
+//! Allocations with an address: those of the host (`heap.alloc`), e.g. metadata and input batches, and documents for the
+//! host. They are buffers in a table by their address, so an address that the host got wrong is an error and corrupts
+//! nothing.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
+use super::Error;
 use crate::bindings::dbdcx::runtime::types::Buffer;
 
 /// The unit of allocations; its alignment is the one that the runtime contract requires.
@@ -32,6 +34,14 @@ pub(crate) fn allocate(size: usize) -> Option<u32> {
 pub(crate) fn free(address: u32) {
     let buffer = allocations().remove(&address);
     drop(buffer);
+}
+
+/// Takes over an allocation that the host made for the extension, without a copy. It is freed with the buffer.
+pub(crate) fn take(buffer: Buffer) -> Result<arrow_buffer::Buffer, Error> {
+    let words = allocations().remove(&buffer.offset);
+    let words = words.filter(|words| buffer.length as usize <= words.len() * WORD);
+    let words = words.ok_or_else(|| Error::new("the host returned a buffer that is no allocation"))?;
+    Ok(arrow_buffer::Buffer::from_vec(words).slice_with_length(0, buffer.length as usize))
 }
 
 /// Runs `f` on every word that overlaps the range, with the bytes of the word that belong to it. None if the range is
@@ -115,7 +125,7 @@ mod tests {
         assert_eq!(read(address + 5, 33).unwrap(), bytes);
         assert_eq!(read(address, 6).unwrap(), [0, 0, 0, 0, 0, 1]);
         assert_eq!(read(address + 37, 3).unwrap(), [33, 0, 0]);
-        assert_eq!(read(address + 8, 0).unwrap(), []);
+        assert!(read(address + 8, 0).unwrap().is_empty());
         free(address);
         assert_eq!(read(address, 1), None);
     }
@@ -133,6 +143,17 @@ mod tests {
         free(address);
         free(address);
         assert_eq!(write(address, &[1]), None);
+    }
+
+    #[test]
+    fn an_allocation_is_taken_once() {
+        let offset = allocate(20).unwrap();
+        write(offset, &[7; 20]).unwrap();
+        let buffer = Buffer { offset, length: 20 };
+        assert_eq!(take(buffer).unwrap().as_slice(), [7; 20]);
+        assert!(take(buffer).is_err(), "it belongs to the buffer");
+        let offset = allocate(16).unwrap();
+        assert!(take(Buffer { offset, length: 17 }).is_err(), "it is shorter");
     }
 
     #[test]

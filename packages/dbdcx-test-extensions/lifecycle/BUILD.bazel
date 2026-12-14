@@ -1,7 +1,7 @@
 load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
 
-# Chains of steps, serial steps, and HTTP waits around the morsels and while the call is planned
+# Phases of tasks, HTTP waits around a task and while the call is planned, and plan data
 dbdcx_rust(
     name = "lifecycle",
     srcs = ["src/lib.rs"],

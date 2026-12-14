@@ -4,7 +4,7 @@ use std::hint::spin_loop;
 
 use arrow_schema::Schema;
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, HostContext, Metadata};
+use dbdcx::functions::{Description, HostContext, Metadata};
 use dbdcx::runtime::http::Request;
 
 /// The description of the functions whose output is plain bytes for the tests, not Arrow.
@@ -20,8 +20,13 @@ pub fn setting(metadata: &Metadata, name: &str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| Error::new(format!("setting {name} is negative")))
 }
 
+/// The same as a smaller number.
+pub fn small_setting(metadata: &Metadata, name: &str) -> Result<u32, Error> {
+    u32::try_from(setting(metadata, name)?).map_err(|_| Error::new(format!("setting {name} is too large")))
+}
+
 /// Spins until the host wants its thread back.
-pub fn spin_until_yield_requested(cx: &Context) {
+pub fn spin_until_yield_requested(cx: &HostContext) {
     while !cx.should_yield() {
         spin_loop();
     }

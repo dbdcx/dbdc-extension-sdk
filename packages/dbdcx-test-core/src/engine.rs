@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use crate::canonical::{Layout, Lift};
+use crate::canonical::Layout;
 use crate::functions::{Outcome, Status};
 use crate::interfaces::runtime::heap;
 use crate::resources::{Resource, ResourceTable, ResourceType};
@@ -29,7 +29,7 @@ impl From<u32> for Value {
     }
 }
 
-/// The instances of a runtime. Instance 0 is the owner.
+/// The instances of a runtime. Instance 0 is the owner, on which `run` runs; the others run tasks.
 pub trait Engine {
     fn heap(&self) -> &dyn Heap;
     fn instances(&self) -> usize;
@@ -64,82 +64,19 @@ impl<R, T> Function<R, T> {
     }
 }
 
-/// A function of the resource `P` that creates a child of it, a `C`. It does not wait.
-pub struct Create<P, C> {
-    pub name: &'static str,
-    types: PhantomData<fn(P) -> C>,
-}
-
-impl<P, C> Clone for Create<P, C> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<P, C> Copy for Create<P, C> {}
-
-impl<P, C> Create<P, C> {
-    pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            types: PhantomData,
-        }
-    }
-}
-
-/// Another function of the resource `R`, which returns `T` at once.
-pub struct Method<R, T> {
-    pub name: &'static str,
-    types: PhantomData<fn(R) -> T>,
-}
-
-impl<R, T> Clone for Method<R, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<R, T> Copy for Method<R, T> {}
-
-impl<R, T> Method<R, T> {
-    pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            types: PhantomData,
-        }
-    }
-}
-
-/// The address of a resource, for its functions, before their other arguments.
-pub fn with_self<R: ResourceType>(
-    resources: &Mutex<ResourceTable>,
-    resource: Resource<R>,
-    arguments: &[Value],
-) -> Result<Vec<Value>> {
+/// The address of a resource, which its functions get.
+pub fn address<R: ResourceType>(resources: &Mutex<ResourceTable>, resource: Resource<R>) -> Result<Value> {
     let table = resources.lock().map_err(|_| Error::new("the resources are poisoned"))?;
-    let address = table.address(&R::id(), resource.handle())?;
-    Ok([&[address.into()], arguments].concat())
+    table.address(&R::id(), resource.handle()).map(Value::I32)
 }
 
 /// Calls of the functions of resources, with their results read from the heap, for every engine.
 #[allow(async_fn_in_trait)]
 pub trait EngineExt: Engine {
-    /// Creates a resource that has no parent.
+    /// Creates a resource.
     async fn construct<R: ResourceType>(&self, instance: usize, arguments: &[Value]) -> Result<Resource<R>> {
         let export = format!("{}#[constructor]{}", R::INTERFACE, R::NAME);
         self.call(instance, &export, arguments).await.map(Resource::new)
-    }
-
-    /// Creates a child of a resource.
-    async fn create<P: ResourceType, C>(
-        &self,
-        instance: usize,
-        create: Create<P, C>,
-        parent: Resource<P>,
-        arguments: &[Value],
-    ) -> Result<Resource<C>> {
-        let arguments = with_self(self.resources(), parent, arguments)?;
-        self.call(instance, create.name, &arguments).await.map(Resource::new)
     }
 
     /// Drops a resource, which cancels its call.
@@ -155,44 +92,30 @@ pub trait EngineExt: Engine {
         self.call(instance, &export, &[address.into()]).await.map(|_| ())
     }
 
-    /// Calls a function that returns at once; its result owns nothing.
-    async fn method<R: ResourceType, T: Lift>(
-        &self,
-        instance: usize,
-        method: Method<R, T>,
-        resource: Resource<R>,
-        arguments: &[Value],
-    ) -> Result<T> {
-        let arguments = with_self(self.resources(), resource, arguments)?;
-        let address = self.call(instance, method.name, &arguments).await?;
-        T::lift(self.heap(), address)
-    }
-
-    /// Calls a function. The status has a copy of output and documents.
+    /// Calls a function. The status has a copy of the result.
     async fn start<R: ResourceType, T: Outcome>(
         &self,
         instance: usize,
         function: Function<R, T>,
         resource: Resource<R>,
-        arguments: &[Value],
-    ) -> Result<Status<T::Done>> {
-        let arguments = with_self(self.resources(), resource, arguments)?;
-        self.outcome::<T>(instance, function.name, &arguments).await
+    ) -> Result<Status> {
+        let address = address(self.resources(), resource)?;
+        self.outcome::<T>(instance, function.name, address).await
     }
 
-    /// Continues the call of a function that waits, or whose output the host has taken.
+    /// Continues the call of a function that waits, on the same instance.
     async fn resume<R: ResourceType, T: Outcome>(
         &self,
         instance: usize,
         function: Function<R, T>,
         resource: Resource<R>,
-    ) -> Result<Status<T::Done>> {
-        let arguments = with_self(self.resources(), resource, &[])?;
-        self.outcome::<T>(instance, function.resume, &arguments).await
+    ) -> Result<Status> {
+        let address = address(self.resources(), resource)?;
+        self.outcome::<T>(instance, function.resume, address).await
     }
 
-    async fn outcome<T: Outcome>(&self, instance: usize, export: &str, arguments: &[Value]) -> Result<Status<T::Done>> {
-        let address = self.call(instance, export, arguments).await?;
+    async fn outcome<T: Outcome>(&self, instance: usize, export: &str, resource: Value) -> Result<Status> {
+        let address = self.call(instance, export, &[resource]).await?;
         let status = T::lift(self.heap(), address).and_then(|outcome| outcome.status(self.heap()));
         if <T as Layout>::OWNS {
             self.call(instance, &format!("cabi_post_{export}"), &[address.into()])
@@ -201,14 +124,14 @@ pub trait EngineExt: Engine {
         status
     }
 
-    /// Copies a document into an allocation, which the caller frees.
-    async fn put(&self, instance: usize, document: &[u8]) -> Result<u32> {
-        let length = u32::try_from(document.len()).map_err(Error::other)?;
+    /// Copies bytes into an allocation, which the caller frees or the extension takes over.
+    async fn put(&self, instance: usize, bytes: &[u8]) -> Result<u32> {
+        let length = u32::try_from(bytes.len()).map_err(Error::other)?;
         let address = self.call(instance, heap::ALLOC, &[length.into()]).await?;
         if address == 0 {
-            return Err(Error::new("no memory for a document"));
+            return Err(Error::new("no memory in the extension"));
         }
-        self.heap().write(address, document)?;
+        self.heap().write(address, bytes)?;
         Ok(address)
     }
 

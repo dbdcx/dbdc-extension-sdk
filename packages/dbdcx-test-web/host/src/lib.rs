@@ -17,14 +17,13 @@ use arrow_array::types::TimestampMicrosecondType;
 use arrow_array::{Array as _, ArrayRef};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
-use dbdcx_test_core::coroutine::{self, Options, Run};
+use dbdcx_test_core::execution::Phase;
 use dbdcx_test_core::functions::{self, Kind};
-use dbdcx_test_core::interfaces::functions::table_function::{
-    Executor, WorkStep, WorkStepLocal, executor, work_step_local,
-};
+use dbdcx_test_core::interfaces::functions::table_function::{Executor, executor};
+use dbdcx_test_core::scheduler::{self, Options, Run};
 use dbdcx_test_core::{
     Call, Engine, EngineExt, Error, ExternalSourceFile, Heap, Host, HttpRequest, HttpResponse, Imports, Resource,
-    ResourceTable, Status, Transport, Value, Wait,
+    ResourceTable, Transport, Value, Wait,
 };
 use js_sys::{Array, BigInt, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
@@ -269,11 +268,10 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
         set(&metrics, &id.to_string(), total as f64);
     }
     set(&summary, "metrics", metrics);
-    set(&summary, "calls", run.calls as u32);
+    set(&summary, "tasks", run.tasks as u32);
     set(&summary, "httpWaits", run.http_waits as u32);
     set(&summary, "externalSourceWaits", run.external_source_waits as u32);
     set(&summary, "yields", run.yields as u32);
-    set(&summary, "migrations", run.migrations as u32);
     set(&summary, "maxWaiting", run.max_waiting as u32);
     set(&summary, "maxRunning", run.max_running as u32);
     set(
@@ -292,21 +290,6 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
 
 fn to_js(error: Error) -> JsValue {
     JsError::new(&error.0).into()
-}
-
-/// An executor, its first work step and one local of it.
-type CallSite = (Resource<Executor>, Resource<WorkStep>, Resource<WorkStepLocal>);
-
-/// Prepares a call site.
-async fn call_site(engine: &WebEngine, metadata: &[u8]) -> dbdcx_test_core::Result<CallSite> {
-    let transport = FetchTransport(engine.js.clone());
-    let host = engine.host(&transport);
-    let executor = functions::prepare_executor(host, executor::PREPARE, metadata).await?;
-    let first = host.complete(executor::BEGIN_WORK, executor, &[]).await?;
-    let step = first.ok_or_else(|| Error::new("no work step"))?.step;
-    let locals = functions::prepare_work_step(host, step, 1).await?;
-    let local = locals.first().copied().ok_or_else(|| Error::new("no local"))?;
-    Ok((executor, step, local))
 }
 
 /// The memory limits of an extension module: `[minimum, maximum]` pages of its shared `env.memory`.
@@ -332,14 +315,14 @@ fn input_batches(inputs: &Array) -> dbdcx_test_core::Result<Vec<Vec<Vec<u8>>>> {
 }
 
 /// Runs a scalar or table function with integer settings (`{name: value}`) and table inputs (arrays of batches, which
-/// are arrays of numbers) on the coroutine scheduler; resolves to a summary.
+/// are arrays of numbers) on the scheduler; resolves to a summary.
 #[wasm_bindgen(js_name = runCallSite)]
 pub fn run_call_site(
     js: JsEngine,
     name: String,
     scalar: bool,
     settings: Object,
-    locals: u32,
+    parallelism: u32,
     inputs: Array,
 ) -> Promise {
     future_to_promise(async move {
@@ -359,10 +342,10 @@ pub fn run_call_site(
         let transport = FetchTransport(js);
         let options = Options {
             kind: if scalar { Kind::Scalar } else { Kind::Table },
-            locals: locals as usize,
+            parallelism: parallelism as usize,
             inputs: input_batches(&inputs).map_err(to_js)?,
         };
-        let run = coroutine::run_call_site(engine.host(&transport), &metadata, &options)
+        let run = scheduler::run_call_site(engine.host(&transport), &metadata, &options)
             .await
             .map_err(to_js)?;
         Ok(summarize(&engine, &run).into())
@@ -444,7 +427,7 @@ fn external_source_files(files: &Array) -> dbdcx_test_core::Result<Vec<ExternalS
     files.iter().map(file).collect()
 }
 
-/// Runs a table function on the coroutine scheduler; resolves to a summary with the `rows` of the result as text. Its
+/// Runs a table function on the scheduler; resolves to a summary with the `rows` of the result as text. Its
 /// arguments are strings or external sources (arrays of files), its settings strings (`{name: value}`), and it can read
 /// the secrets (`{type: {scope, fields}}`).
 #[wasm_bindgen(js_name = runTableCall)]
@@ -454,7 +437,7 @@ pub fn run_table_call(
     arguments: Array,
     settings: Object,
     secrets: Object,
-    locals: u32,
+    parallelism: u32,
 ) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
@@ -487,11 +470,11 @@ pub fn run_table_call(
                 engine.extension.imports.external_sources()?.bind(binding, Some(files));
             }
             let options = Options {
-                locals: locals as usize,
+                parallelism: parallelism as usize,
                 ..Options::default()
             };
             let transport = FetchTransport(js);
-            coroutine::run_call_site(engine.host(&transport), &metadata, &options).await
+            scheduler::run_call_site(engine.host(&transport), &metadata, &options).await
         };
         let run = run.await.map_err(to_js)?;
         let rows = Array::new();
@@ -506,29 +489,27 @@ pub fn run_table_call(
     })
 }
 
-/// Starts a morsel that waits on HTTP on instance 0.
-async fn start_http_wait(engine: &WebEngine, local: Resource<WorkStepLocal>) -> dbdcx_test_core::Result<()> {
-    let status = engine.start(0, work_step_local::WORK, local, &[]).await?;
-    match status.wait() {
-        Some(Wait::Http(_)) => Ok(()),
-        _ => Err(Error::new(format!("expected an HTTP wait, got {status:?}"))),
-    }
-}
-
-/// Starts a morsel that waits on HTTP and cancels it on another instance, by dropping its local; resolves to the
-/// request counts.
+/// Starts a call that waits on HTTP and cancels it, by dropping its executor; resolves to the request counts.
 #[wasm_bindgen(js_name = cancelHttpWait)]
 pub fn cancel_http_wait(js: JsEngine) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
-            let metadata = functions::metadata("fetch_pages", &[("pages", 1)])?;
-            let (executor, step, local) = call_site(&engine, &metadata).await?;
-            start_http_wait(&engine, local).await?;
-            let other = 1 % engine.instances();
-            engine.drop(other, local).await?;
-            engine.drop(0, step).await?;
-            engine.drop(0, executor).await?;
+            engine.extension.imports.execution()?.begin(Phase::Running {
+                scalar: false,
+                parallelism: 1,
+                inputs: vec![],
+            });
+            let metadata = functions::metadata("prefetch_pages", &[("pages", 1), ("ahead", 1)])?;
+            let address = engine.put(0, &metadata).await?;
+            let arguments = [address.into(), (metadata.len() as u32).into()];
+            let call: Resource<Executor> = engine.construct(0, &arguments).await?;
+            let status = engine.start(0, executor::RUN, call).await?;
+            let Some(Wait::Http(_)) = status.wait() else {
+                return Err(Error::new(format!("expected an HTTP wait, got {status:?}")));
+            };
+            engine.drop(0, call).await?;
+            engine.free(0, address).await?;
             let summary = Object::new();
             requests(&engine, &summary);
             Ok(summary)
@@ -537,53 +518,22 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
     })
 }
 
-/// Starts a morsel that waits on HTTP on instance 0, sends its request and resumes it on instance 1, which reads the
-/// response that instance 0 asked for; resolves to `{output}`.
-#[wasm_bindgen(js_name = resumeOnAnotherInstance)]
-pub fn resume_on_another_instance(js: JsEngine) -> Promise {
-    future_to_promise(async move {
-        let engine = begin(&js);
-        let run = async {
-            let metadata = functions::metadata("fetch_pages", &[("pages", 1)])?;
-            let (executor, step, local) = call_site(&engine, &metadata).await?;
-            start_http_wait(&engine, local).await?;
-            let started = engine.extension.imports.http()?.take_started();
-            let transport = FetchTransport(js.clone());
-            for (id, request) in started {
-                let response = transport.send(request).await;
-                engine.extension.imports.http()?.complete(id, response);
-            }
-            let other = 1 % engine.instances();
-            let output = match engine.resume(other, work_step_local::WORK, local).await? {
-                Status::Output(output) => output,
-                other => return Err(Error::new(format!("expected output, got {other:?}"))),
-            };
-            match engine.resume(other, work_step_local::WORK, local).await? {
-                Status::Done(_) => {}
-                other => return Err(Error::new(format!("expected the end of the morsel, got {other:?}"))),
-            }
-            engine.drop(0, local).await?;
-            engine.drop(0, step).await?;
-            engine.drop(0, executor).await?;
-            let summary = Object::new();
-            set(&summary, "output", String::from_utf8_lossy(&output).into_owned());
-            Ok(summary)
-        };
-        Ok(run.await.map_err(to_js)?.into())
-    })
-}
-
-/// Calls a function of `dbdcx:runtime` that the extension imports, on behalf of an instance worker. The arguments are
-/// its core values: numbers and, for 64 bits, bigints. Returns its result, or 0.
+/// Calls a function that the extension imports, on behalf of an instance worker. The arguments are its core values:
+/// numbers and, for 64 bits, bigints. Returns its result, or 0.
 #[wasm_bindgen(js_name = callImport)]
-pub fn call_import(interface: &str, name: &str, arguments: Array) -> Result<u32, JsError> {
+pub fn call_import(instance: u32, interface: &str, name: &str, arguments: Array) -> Result<u32, JsError> {
     let argument = |argument: JsValue| match argument.dyn_into::<BigInt>() {
         Ok(value) => u64::try_from(BigInt::as_uint_n(64.0, &value)).map(Value::I64),
         Err(value) => Ok(Value::I32(value.as_f64().unwrap_or_default() as i64 as u32)),
     };
     let arguments = arguments.iter().map(argument).collect::<Result<Vec<_>, _>>();
     let arguments = arguments.map_err(|_| JsError::new("an argument has more than 64 bits"))?;
-    with_extension(|extension| extension.imports.call(&extension.heap, interface, name, &arguments))
+    with_extension(|extension| {
+        let instance = instance as usize;
+        extension
+            .imports
+            .call(instance, &extension.heap, interface, name, &arguments)
+    })
 }
 
 // The resources of the extension, called by the host worker like the function above. The id is the type of the

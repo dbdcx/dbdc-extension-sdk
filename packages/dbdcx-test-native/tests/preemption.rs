@@ -1,8 +1,8 @@
-//! Preemption (runtime contract, Scheduling): epoch interruption parks a call that never yields and frees the thread,
-//! a deadline traps it, and a parked lock holder is resumed while another instance waits for its lock.
+//! Preemption (runtime contract, Scheduling): epoch interruption parks a call that never yields and frees the thread, and
+//! a deadline traps it.
 //!
-//! Every outcome follows from a signal, not from a duration: the spinning call ends only when its yield flag is set,
-//! and the tests decide who sets it and when.
+//! Every outcome follows from a signal, not from a duration: the spinning call ends only when its yield flag is set, and
+//! the tests decide who sets it and when.
 
 mod common;
 
@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dbdcx_test_core::Resource;
+use dbdcx_test_core::execution::Phase;
 use dbdcx_test_native::functions::metadata;
-use dbdcx_test_native::functions::table_function::{WorkStepLocal, work_step_local};
-use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status};
+use dbdcx_test_native::functions::table_function::{Executor, executor};
+use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Wait};
 use wasmtime::UpdateDeadline;
 
 use common::{YieldSetter, load};
@@ -22,8 +23,6 @@ const EPOCHS: RuntimeOptions = RuntimeOptions {
     epoch_interruption: true,
     address_handles: false,
 };
-/// Epoch ticks beyond the current one that make a deadline unreachable in a test
-const NO_DEADLINE: u64 = 1 << 40;
 
 /// Increments the engine's epoch until dropped. Ticks only decide when preemption may happen, never whether.
 struct Ticker(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
@@ -51,16 +50,21 @@ impl Drop for Ticker {
     }
 }
 
-/// Creates a call site and one local of its first step.
-fn local(instance: &mut Instance, name: &str) -> Resource<WorkStepLocal> {
-    instance.call_site(&metadata(name, &[])).unwrap().local
+/// A call that spins until its yield flag is set, before it starts.
+fn spinning(runtime: &Runtime, owner: &mut Instance) -> Resource<Executor> {
+    runtime.imports().execution().unwrap().begin(Phase::Running {
+        scalar: false,
+        parallelism: 1,
+        inputs: vec![],
+    });
+    owner.with_metadata(&metadata("spin_until_flag", &[])).unwrap()
 }
 
 #[test]
 fn without_preemption_a_spinning_call_keeps_the_thread() {
     let runtime = load("preemption", EPOCHS);
     let mut owner = runtime.owner().unwrap();
-    let local = local(&mut owner, "spin_until_flag");
+    let call = spinning(&runtime, &mut owner);
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
 
     // Another thread releases the call; a task on the call's thread counts its turns
@@ -74,11 +78,11 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
                 tokio::task::yield_now().await;
             }
         });
-        let status = owner.start_async(work_step_local::WORK, local, &[]).await.unwrap();
+        let status = owner.start_async(executor::RUN, call).await.unwrap();
         task.abort();
         (status, turns.load(Ordering::Relaxed))
     });
-    assert!(matches!(status, Status::Output(_)), "{status:?}");
+    assert_eq!(status.wait(), Some(Wait::Output));
     assert_eq!(seen, 0, "the task ran although nothing preempted the call");
 }
 
@@ -87,7 +91,7 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
     let runtime = load("preemption", EPOCHS);
     let _ticker = Ticker::start(&runtime);
     let mut owner = runtime.owner().unwrap();
-    let local = local(&mut owner, "spin_until_flag");
+    let call = spinning(&runtime, &mut owner);
     owner
         .store_mut()
         .epoch_deadline_callback(|_| Ok(UpdateDeadline::Yield(1)));
@@ -103,11 +107,11 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
                 tokio::task::yield_now().await;
             }
         });
-        let status = owner.start_async(work_step_local::WORK, local, &[]).await.unwrap();
+        let status = owner.start_async(executor::RUN, call).await.unwrap();
         release.abort();
         status
     });
-    assert!(matches!(status, Status::Output(_)), "{status:?}");
+    assert_eq!(status.wait(), Some(Wait::Output));
 }
 
 #[test]
@@ -116,7 +120,7 @@ fn a_deadline_traps_the_call() {
     let _ticker = Ticker::start(&runtime);
     let mut owner = runtime.owner().unwrap();
     // Nobody sets the flag: the call never ends by itself
-    let local = local(&mut owner, "spin_until_flag");
+    let call = spinning(&runtime, &mut owner);
 
     let mut ticks = 0;
     owner.store_mut().epoch_deadline_callback(move |_| {
@@ -129,65 +133,7 @@ fn a_deadline_traps_the_call() {
     });
     owner.store_mut().set_epoch_deadline(1);
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    let error = tokio
-        .block_on(owner.start_async(work_step_local::WORK, local, &[]))
-        .unwrap_err();
+    let error = tokio.block_on(owner.start_async(executor::RUN, call)).unwrap_err();
     // The shared heap may now be inconsistent: a host discards the whole runtime
     assert!(format!("{error:?}").contains("interrupt"), "{error:?}");
-}
-
-#[test]
-fn a_parked_lock_holder_is_resumed_while_another_instance_waits() {
-    let runtime = load("preemption", EPOCHS);
-    let _ticker = Ticker::start(&runtime);
-    let mut owner = runtime.owner().unwrap();
-    let thread = runtime.reserve(&mut owner, 256 * 1024).unwrap();
-    let mut waiter = runtime.attach(&thread).unwrap();
-    let holder_local = local(&mut owner, "lock_hold");
-    let waiter_local = local(&mut owner, "lock_touch");
-
-    // The holder first tells where it signals that it holds the lock
-    let Status::Output(output) = owner.start(work_step_local::WORK, holder_local, &[]).unwrap() else {
-        panic!("expected the address of the holder's signal");
-    };
-    let held = u32::from_le_bytes(output.try_into().unwrap());
-
-    // Then it takes the lock and keeps it, parked at every epoch tick, on a runtime with a thread to spare
-    owner
-        .store_mut()
-        .epoch_deadline_callback(|_| Ok(UpdateDeadline::Yield(1)));
-    owner.store_mut().set_epoch_deadline(1);
-    let tokio = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .build()
-        .unwrap();
-    let holder_flag = owner.yield_flag();
-    let holder = tokio.spawn(async move {
-        let status = owner.resume_async(work_step_local::WORK, holder_local).await.unwrap();
-        (owner, status)
-    });
-    while runtime.heap().read_u32(held).unwrap() == 0 {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-
-    // The holder has the lock: the waiter blocks in memory.atomic.wait on its own thread until the holder releases it,
-    // which the holder does only after the host set its flag. Resuming the parked holder needs a free thread.
-    let waiting = std::thread::spawn(move || {
-        let status = waiter.start(work_step_local::WORK, waiter_local, &[]).unwrap();
-        (waiter, status)
-    });
-    let _release = YieldSetter::start(vec![holder_flag]);
-    let (waiter, touched) = waiting.join().unwrap();
-    let (mut owner, held_value) = tokio.block_on(holder).unwrap();
-
-    let (Status::Output(held_value), Status::Output(touched)) = (held_value, touched) else {
-        panic!("both morsels emit");
-    };
-    assert_eq!(
-        held_value, touched,
-        "the waiter read the lock after the holder released it"
-    );
-    // Synchronous calls must not meet the yielding policy
-    owner.store_mut().set_epoch_deadline(NO_DEADLINE);
-    runtime.release(&mut owner, waiter, thread).unwrap();
 }

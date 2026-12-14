@@ -3,10 +3,9 @@
 
 use std::sync::atomic::Ordering;
 
-use dbdcx_test_core::canonical::Lift;
 use dbdcx_test_core::functions::Outcome;
 use dbdcx_test_core::interfaces::runtime::heap;
-use dbdcx_test_core::{Create, Function, Method, Resource, ResourceType, Status, Value, with_self};
+use dbdcx_test_core::{Function, Resource, ResourceType, Status, Value, address};
 use wasmtime::error::Context;
 use wasmtime::{Func, Result, Val, ensure};
 
@@ -28,7 +27,7 @@ fn result(results: &[Val]) -> u32 {
 impl Instance {
     /// Prepares the call of an export: looks it up and resets the yield flag.
     fn export(&mut self, name: &str) -> Result<(Func, Vec<Val>)> {
-        self.yield_flag.store(false, Ordering::Relaxed);
+        self.store.data().yield_flag.store(false, Ordering::Relaxed);
         let function = self
             .instance
             .get_func(&mut self.store, name)
@@ -55,12 +54,12 @@ impl Instance {
         Ok(result(&results))
     }
 
-    /// Copies a document into an allocation, which the caller frees.
-    pub fn put(&mut self, document: &[u8]) -> Result<u32> {
-        let length = u32::try_from(document.len())?;
+    /// Copies bytes into an allocation, which the caller frees or the extension takes over.
+    pub fn put(&mut self, bytes: &[u8]) -> Result<u32> {
+        let length = u32::try_from(bytes.len())?;
         let address = self.call_export(heap::ALLOC, &[length.into()])?;
-        ensure!(address != 0, "no memory for a document");
-        self.heap.write(address, document)?;
+        ensure!(address != 0, "no memory in the extension");
+        self.heap.write(address, bytes)?;
         Ok(address)
     }
 
@@ -68,12 +67,12 @@ impl Instance {
         self.call_export(heap::FREE, &[address.into()]).map(|_| ())
     }
 
-    fn lift<T: Outcome>(&self, address: u32) -> Result<Status<T::Done>> {
+    fn lift<T: Outcome>(&self, address: u32) -> Result<Status> {
         Ok(T::lift(&self.heap, address)?.status(&self.heap)?)
     }
 
-    fn outcome<T: Outcome>(&mut self, export: &str, arguments: &[Value]) -> Result<Status<T::Done>> {
-        let address = self.call_export(export, arguments)?;
+    fn outcome<T: Outcome>(&mut self, export: &str, resource: Value) -> Result<Status> {
+        let address = self.call_export(export, &[resource])?;
         let status = self.lift::<T>(address);
         if T::OWNS {
             self.call_export(&format!("cabi_post_{export}"), &[address.into()])?;
@@ -81,31 +80,10 @@ impl Instance {
         status
     }
 
-    async fn outcome_async<T: Outcome>(&mut self, export: &str, arguments: &[Value]) -> Result<Status<T::Done>> {
-        let address = self.call_export_async(export, arguments).await?;
-        let status = self.lift::<T>(address);
-        if T::OWNS {
-            self.call_export_async(&format!("cabi_post_{export}"), &[address.into()])
-                .await?;
-        }
-        status
-    }
-
-    /// Creates a resource that has no parent.
+    /// Creates a resource.
     pub fn construct<R: ResourceType>(&mut self, arguments: &[Value]) -> Result<Resource<R>> {
         let export = format!("{}#[constructor]{}", R::INTERFACE, R::NAME);
         self.call_export(&export, arguments).map(Resource::new)
-    }
-
-    /// Creates a child of a resource.
-    pub fn create<P: ResourceType, C>(
-        &mut self,
-        create: Create<P, C>,
-        parent: Resource<P>,
-        arguments: &[Value],
-    ) -> Result<Resource<C>> {
-        let arguments = with_self(&self.resources, parent, arguments)?;
-        self.call_export(create.name, &arguments).map(Resource::new)
     }
 
     /// Drops a resource, which cancels its call.
@@ -115,37 +93,24 @@ impl Instance {
         self.call_export(&export, &[address.into()]).map(|_| ())
     }
 
-    /// Calls a function that returns at once; its result owns nothing.
-    pub fn method<R: ResourceType, T: Lift>(
-        &mut self,
-        method: Method<R, T>,
-        resource: Resource<R>,
-        arguments: &[Value],
-    ) -> Result<T> {
-        let arguments = with_self(&self.resources, resource, arguments)?;
-        let address = self.call_export(method.name, &arguments)?;
-        Ok(T::lift(&self.heap, address)?)
-    }
-
-    /// Calls a function that may wait. A call that failed is an error.
+    /// Calls a function. A call that failed is an error.
     pub fn start<R: ResourceType, T: Outcome>(
         &mut self,
         function: Function<R, T>,
         resource: Resource<R>,
-        arguments: &[Value],
-    ) -> Result<Status<T::Done>> {
-        let arguments = with_self(&self.resources, resource, arguments)?;
-        self.outcome::<T>(function.name, &arguments)
+    ) -> Result<Status> {
+        let address = address(&self.resources, resource)?;
+        self.outcome::<T>(function.name, address)
     }
 
-    /// Continues the call of a function that waits, or whose output the host has taken.
+    /// Continues the call of a function that waits.
     pub fn resume<R: ResourceType, T: Outcome>(
         &mut self,
         function: Function<R, T>,
         resource: Resource<R>,
-    ) -> Result<Status<T::Done>> {
-        let arguments = with_self(&self.resources, resource, &[])?;
-        self.outcome::<T>(function.resume, &arguments)
+    ) -> Result<Status> {
+        let address = address(&self.resources, resource)?;
+        self.outcome::<T>(function.resume, address)
     }
 
     /// Like `start`, as an async call: with epoch interruption the call can be parked and resumed.
@@ -153,33 +118,14 @@ impl Instance {
         &mut self,
         function: Function<R, T>,
         resource: Resource<R>,
-        arguments: &[Value],
-    ) -> Result<Status<T::Done>> {
-        let arguments = with_self(&self.resources, resource, arguments)?;
-        self.outcome_async::<T>(function.name, &arguments).await
-    }
-
-    /// Like `resume`, as an async call.
-    pub async fn resume_async<R: ResourceType, T: Outcome>(
-        &mut self,
-        function: Function<R, T>,
-        resource: Resource<R>,
-    ) -> Result<Status<T::Done>> {
-        let arguments = with_self(&self.resources, resource, &[])?;
-        self.outcome_async::<T>(function.resume, &arguments).await
-    }
-
-    /// Calls a function that must not wait.
-    pub fn complete<R: ResourceType, T: Outcome>(
-        &mut self,
-        function: Function<R, T>,
-        resource: Resource<R>,
-        arguments: &[Value],
-    ) -> Result<T::Done> {
-        match self.start(function, resource, arguments)? {
-            Status::Done(done) => Ok(done),
-            Status::Output(_) => wasmtime::bail!("{} offers output", function.name),
-            Status::Waiting(wait) => wasmtime::bail!("{} waits: {wait:?}", function.name),
+    ) -> Result<Status> {
+        let address = address(&self.resources, resource)?;
+        let address = self.call_export_async(function.name, &[address]).await?;
+        let status = self.lift::<T>(address);
+        if T::OWNS {
+            self.call_export_async(&format!("cabi_post_{}", function.name), &[address.into()])
+                .await?;
         }
+        status
     }
 }

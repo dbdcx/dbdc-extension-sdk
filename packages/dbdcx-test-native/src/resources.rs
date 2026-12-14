@@ -6,9 +6,11 @@ use dbdcx_test_core::{ResourceTable, resource_id};
 use wasmtime::error::Context;
 use wasmtime::{Caller, Extern, Linker, Module, Result, bail};
 
+use crate::State;
+
 /// Defines what the module imports for its resources: `[resource-new]<name>`, `[resource-rep]<name>` and
 /// `[resource-drop]<name>` of the module `[export]<interface>`.
-pub(crate) fn define(linker: &mut Linker<()>, module: &Module, table: &Arc<Mutex<ResourceTable>>) -> Result<()> {
+pub(crate) fn define(linker: &mut Linker<State>, module: &Module, table: &Arc<Mutex<ResourceTable>>) -> Result<()> {
     for import in module.imports() {
         let Some(interface) = import.module().strip_prefix("[export]") else {
             continue;
@@ -28,7 +30,7 @@ pub(crate) fn define(linker: &mut Linker<()>, module: &Module, table: &Arc<Mutex
         } else if let Some(name) = import_name.strip_prefix("[resource-drop]") {
             // The extension drops a resource that it did not return
             let (id, destructor) = (resource_id(interface, name), format!("{interface}#[dtor]{name}"));
-            let drop = move |mut caller: Caller<'_, ()>, handle: u32| -> Result<()> {
+            let drop = move |mut caller: Caller<'_, State>, handle: u32| -> Result<()> {
                 let address = table.lock().unwrap().remove(&id, handle)?;
                 let destructor = caller
                     .get_export(&destructor)
@@ -46,7 +48,7 @@ pub(crate) fn define(linker: &mut Linker<()>, module: &Module, table: &Arc<Mutex
 
 /// Defines the same for a component: the trampoline keeps addresses, and wasmtime its handles. The module returns every
 /// resource that it creates, so it drops none itself.
-pub(crate) fn define_addresses(linker: &mut Linker<()>, module: &Module) -> Result<()> {
+pub(crate) fn define_addresses(linker: &mut Linker<State>, module: &Module) -> Result<()> {
     for import in module
         .imports()
         .filter(|import| import.module().starts_with("[export]"))

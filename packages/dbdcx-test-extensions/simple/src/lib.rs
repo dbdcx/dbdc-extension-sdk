@@ -1,15 +1,15 @@
 //! Scalar and source functions whose outputs are Arrow streams.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{
-    BoxedWorkStep, Context, Description, Function, HostContext, InputDescriptor, LocalStepSetup, Metadata,
-    MetricDescriptor, MetricKind, Morsel, Reporter, ScalarFunction, StepOptions, Unit, WorkStep,
+    Context, Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter,
+    ScalarFunction, Unit,
 };
+use dbdcx::serde::{Deserialize, Serialize};
 use dbdcx_test_extension_common::{fetch_page, setting};
 
 fn argument(batch: &RecordBatch) -> Result<&Int64Array, Error> {
@@ -21,6 +21,8 @@ fn argument(batch: &RecordBatch) -> Result<&Int64Array, Error> {
 }
 
 /// Twice the argument. Setting: `drop_rows`, how many results to leave out, which the SDK must reject.
+#[derive(Serialize, Deserialize)]
+#[serde(crate = "dbdcx::serde")]
 pub struct Double {
     drop_rows: usize,
 }
@@ -46,6 +48,8 @@ impl ScalarFunction for Double {
 }
 
 /// The length of `http://mock/pages/<argument>`.
+#[derive(Serialize, Deserialize)]
+#[serde(crate = "dbdcx::serde")]
 pub struct PageLength;
 
 impl ScalarFunction for PageLength {
@@ -69,8 +73,10 @@ impl ScalarFunction for PageLength {
     }
 }
 
-/// The number of the batch among those of its local, for every row: a local counts in its state, from the setting
-/// `first`. The function is serial, so one local counts every batch.
+/// The number of the batch among those of its evaluator, for every row: an evaluator counts in its state, from the
+/// setting `first`. The function is serial, so one evaluator counts every batch.
+#[derive(Serialize, Deserialize)]
+#[serde(crate = "dbdcx::serde")]
 pub struct BatchNumber {
     first: i64,
 }
@@ -92,7 +98,7 @@ impl ScalarFunction for BatchNumber {
         })
     }
 
-    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<i64, Error> {
+    async fn prepare_local_state(&self, _: &HostContext) -> Result<i64, Error> {
         Ok(self.first)
     }
 
@@ -103,42 +109,41 @@ impl ScalarFunction for BatchNumber {
     }
 }
 
-/// Metric of number_json: the rows, reported when a local leaves.
+/// Metric of number_json: the rows, reported at the end of an evaluator.
 const ROWS: u32 = 1;
 
 /// The argument as JSON, `{"<key>": <argument>}`. The type of the result needs field metadata. Planning chooses the key
 /// and leaves it to the execution as plan data.
+#[derive(Serialize, Deserialize)]
+#[serde(crate = "dbdcx::serde")]
 pub struct NumberJson {
     key: String,
 }
 
 impl ScalarFunction for NumberJson {
-    /// The rows of this local
+    /// The rows of this evaluator
     type LocalState = u64;
 
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         let json = [("dbdcx:type".to_owned(), "JSON".to_owned())];
         let result = Field::new("result", DataType::Utf8, true).with_metadata(json);
-        Ok(Description {
+        let description = Description {
             metrics: vec![MetricDescriptor {
                 id: ROWS,
                 name: "rows".to_owned(),
                 unit: "rows".to_owned(),
                 kind: MetricKind::Counter,
             }],
-            plan_data: Some(b"number".to_vec()),
             ..Description::from_schema(&Schema::new(vec![result]))?
-        })
+        };
+        description.with_plan(&"number".to_owned())
     }
 
     async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        let key = metadata.plan_data().ok_or("the plan data is missing")?;
-        Ok(Self {
-            key: String::from_utf8(key.to_vec()).map_err(|_| Error::new("the plan data is not UTF-8"))?,
-        })
+        Ok(Self { key: metadata.plan()? })
     }
 
-    async fn prepare_local_state(&self, _: &LocalStepSetup, _: &HostContext) -> Result<u64, Error> {
+    async fn prepare_local_state(&self, _: &HostContext) -> Result<u64, Error> {
         Ok(0)
     }
 
@@ -156,11 +161,8 @@ impl ScalarFunction for NumberJson {
     }
 }
 
-/// The integers from 0 in batches of 4. Setting: `count`.
-pub struct Integers {
-    next: AtomicI64,
-    count: i64,
-}
+/// The integers from 0 in batches of 4, each in a task of its own. Setting: `count`.
+pub struct Integers;
 
 impl Integers {
     const BATCH: i64 = 4;
@@ -172,42 +174,28 @@ impl Integers {
 
 impl Function for Integers {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        Description::from_schema(&Self::schema())
-    }
-
-    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            next: AtomicI64::new(0),
-            count: i64::try_from(setting(metadata, "count")?).map_err(|_| Error::new("count is too large"))?,
+        Ok(Description {
+            progress: Unit::Rows,
+            ..Description::from_schema(&Self::schema())?
         })
     }
 
-    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
-        Ok(Some(self.boxed()))
+    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
+        let count = i64::try_from(setting(metadata, "count")?).map_err(|_| Error::new("count is too large"))?;
+        cx.estimate(count as u64);
+        for first in (0..count).step_by(Self::BATCH as usize) {
+            cx.spawn(emit_integers, (first, count.min(first + Self::BATCH)))?;
+        }
+        Ok(())
     }
 }
 
-impl WorkStep for Integers {
-    type LocalState = ();
-
-    fn options(&self) -> StepOptions {
-        StepOptions::new("integers")
-            .unit(Unit::Rows)
-            .estimate(self.count as u64)
-    }
-
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        let first = self.next.fetch_add(Self::BATCH, Ordering::Relaxed);
-        if first >= self.count {
-            return Ok(Morsel::Done);
-        }
-        let values = Int64Array::from_iter_values(first..self.count.min(first + Self::BATCH));
-        cx.progress(values.len() as u64);
-        let batch = RecordBatch::try_new(Arc::new(Self::schema()), vec![Arc::new(values)])
-            .map_err(|e| Error::new(format!("invalid batch: {e}")))?;
-        cx.emit_batch(&batch).await?;
-        Ok(Morsel::More)
-    }
+async fn emit_integers((first, end): (i64, i64), cx: &mut Context) -> Result<(), Error> {
+    let values = Int64Array::from_iter_values(first..end);
+    cx.progress(values.len() as u64);
+    let batch = RecordBatch::try_new(Arc::new(Integers::schema()), vec![Arc::new(values)])
+        .map_err(|e| Error::new(format!("invalid batch: {e}")))?;
+    cx.emit_batch(&batch).await
 }
 
 dbdcx::export! {

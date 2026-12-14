@@ -133,18 +133,26 @@ table MetricDescriptor {
 
 /// Whether the function is a pipeline breaker for a table input; the database plans the input's pipeline from it.
 enum InputMode : ubyte {
-    /// The input's pipeline ends at the function: its input step emits nothing; output comes later from work steps.
-    /// The function keeps what it needs (all rows, groups, a count).
+    /// The input's pipeline ends at the function: it emits nothing before it got the whole input. It keeps what it needs
+    /// (all rows, groups, a count).
     Breaking,
-    /// The function runs inside the input's pipeline: its input step may emit while the input arrives.
+    /// The function runs inside the input's pipeline: it may emit while the input arrives.
     Pipelined,
 }
 
 /// How the function consumes a table input.
 table InputDescriptor {
     mode: InputMode;
-    /// Whether one local consumes the whole input. Otherwise the input step is parallel: the host chooses its locals.
+    /// Whether only `run` or one task reads the input. Otherwise several may, at the same time.
     serial: bool;
+}
+
+/// What the progress of a call counts.
+enum ProgressUnit : ubyte {
+    None,
+    Rows,
+    Bytes,
+    Items,
 }
 
 /// The result of `planner.describe`: what the host needs to plan one call of a function.
@@ -158,4 +166,6 @@ table Description {
     /// Bytes that only the extension interprets; the host passes them to `executor`. They may be cached with the plan
     /// and used in other runtimes: no handles, addresses, bindings or secret values.
     plan_data: [ubyte];
+    /// What `report.progress` and `report.estimated-total` count.
+    progress: ProgressUnit;
 }

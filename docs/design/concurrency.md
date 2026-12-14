@@ -1,15 +1,65 @@
 # Concurrency
 
-How an extension runs in parallel: instances on one shared memory, why each needs its own stack and TLS (the thread
-attach), how calls, waiting and preemption fit together, and what that means for hosts, browsers and
-isolation. The normative rules are in the [runtime contract](../contract/runtime/v0.1.0.md) (Threads And Stacks,
-Execution Model, Scheduling); this document explains them.
+How an extension runs on any number of threads: coroutines and instances, what tasks share, why each instance needs its
+own stack and TLS (the thread attach), how calls, waiting and preemption fit together, and what that means for hosts,
+browsers and isolation. The normative rules are in the [runtime contract](../contract/runtime/v0.1.0.md) (Execution
+Model, Threads And Stacks, Tasks, Scheduling); this document explains them.
 
-## Parallelism Means Several Instances On One Memory
+## Coroutines, Instances And Threads
+
+Three numbers that are independent of each other:
+
+| | What it is | Bounded by |
+| --- | --- | --- |
+| Coroutines | `run` of a call and its tasks, running or waiting | The host, which starts as many tasks as it wants; memory |
+| Instances | Instances of the module with their own stack; each runs one call at a time | The calls that run at the same time |
+| Host threads | The threads that call into instances | The host's thread pool |
+
+A call is short and synchronous. A function that waits on HTTP, for a batch or for a task, or that yields, returns from
+it: the instance's stack is empty again, and what the function keeps is in the heap, as a stackless coroutine (a Rust
+future, a C++ coroutine frame) or a state machine. So a waiting coroutine holds no thread and no stack, and its instance
+runs others meanwhile.
+
+That makes the number of threads a decision of the host, which it can change at any time:
+
+- **One thread.** One instance runs `run` and all tasks. They take turns whenever one waits.
+- **Several threads.** Tasks begin on whichever instance is idle, and stay there. Only tasks that did not begin yet can
+  go anywhere, so the host starts few more than it has threads for, and the rest balance the load.
+- **More during a call.** Another instance takes the next tasks.
+- **Fewer during a call.** An instance gets no further tasks, or a thread serves several instances in turn.
+
+A coroutine can also wait for several things at once and go on with the first that is ready. In Rust these are the usual
+combinators of futures, e.g. `buffer_unordered` for requests that are sent ahead. Its futures run one after the other,
+on its instance: they overlap waits, while tasks run computations in parallel.
+
+A coroutine stays on its instance. It could move between instances of a shared memory, but not between instances with
+memories of their own.
+
+## What Tasks Share
+
+The argument and the result of a task are bytes, which go through the host. State that many tasks read does too: `share`
+gives the host its bytes, and every instance gets them once and deserializes them once. So nothing depends on where a
+task runs, and every instance can have a memory of its own.
+
+The alternative was to share the whole memory of `run` with its tasks, as a copy or a copy-on-write mapping for every
+instance. Pointers stay valid then, and nothing is serialized. But the host needs snapshots, what tasks write into the
+state is lost silently, and browsers copy the whole heap for every worker. What explicit state costs: it is
+deserialized in every instance, which has a copy of it. Flat layouts help, e.g. sorted arrays instead of trees.
+
+Today every instance of a runtime still uses the same memory. The contract does not rely on it, because shared memories
+are the weakest part of Wasmtime: they have [known gaps](https://github.com/bytecodealliance/wasmtime/issues/4245),
+epoch interruption does not reach [`memory.atomic.wait`](https://github.com/bytecodealliance/wasmtime/issues/12809), and
+`wasm32-wasip1-threads` gets no further development. The plan is one memory per instance. Everything below about the
+attach, shared allocators and locks goes away then.
+
+Until then, statics of an extension are shared by accident. Do not count on them: test on one and on several instances,
+like the test hosts do.
+
+## Several Instances On One Memory
 
 A Wasm instance runs one call at a time: wasmtime does not enter a store twice, a browser runs an instance on the
 thread that called it. To run an extension on several host threads at once, a host creates several instances of the
-same module that all import the same shared memory, and calls each from its own thread.
+same module, today all on one shared memory, and calls each from its own thread.
 
 ```
           host thread 1        host thread 2        host thread 3
@@ -18,11 +68,11 @@ same module that all import the same shared memory, and calls each from its own 
                └────────────┬───────┴────────────────────┘
                             ▼
               one shared linear memory: the extension's heap
-       (executors, steps and locals, calls that wait, allocator)
+           (executors and tasks, calls that wait, allocator)
 ```
 
-Everything the extension keeps across calls lives in that memory, so any instance can work on any morsel. What must
-not be shared is the per-thread state of the code that runs: its stack and its thread-locals.
+Everything the extension keeps across calls lives in that memory. What must not be shared is the per-thread state of the
+code that runs: its stack and its thread-locals.
 
 ## Stacks And Thread-Locals Live In Linear Memory
 
@@ -90,42 +140,12 @@ flag (`__wasm_init_memory`), and constructors run only in the owner's `_initiali
 - **Assembly**, because neither stable Rust nor C can set a Wasm global, and the attach must not touch the stack before
   it has set it: a new instance starts with the owner's stack pointer. It is ten lines in `dbdcx-wasi-threads`.
 
-## Threads, Instances, Morsels
-
-Three numbers that are independent of each other:
-
-| | What it is | Bounded by |
-| --- | --- | --- |
-| Host threads | The threads that call into instances | The host's thread pool |
-| Instances | Instances of the module with their own stack and TLS; each runs one call at a time | Calls that run at the same time |
-| Morsels in flight | Locals with a morsel that is running or waiting | The locals the host creates, one for a serial step; memory |
-
-A call is short and synchronous. A function that waits on HTTP, yields or offers output returns from it: the instance's
-stack is empty again, and what the morsel keeps is in the heap, as a stackless coroutine (a Rust future, a C++ coroutine
-frame) or a state machine. So a waiting morsel holds no instance, no stack and no thread, and can resume on any
-instance. Many morsels can wait on HTTP while a few instances run.
-
-A morsel can also wait for several things at once and go on with the first that is ready. In Rust these are the usual
-combinators of futures, e.g. `buffer_unordered` for requests that are sent ahead. The futures of a morsel run one after
-the other, on the instance that resumed it: they overlap waits, while locals run computations in parallel.
-
-The functions around the morsels work the same way: describing a call, preparing an executor, step or local, beginning
-work and finishing a step may wait on HTTP or yield, but not offer output. A resource has one call at a time, and
-dropping the resource cancels it.
-
-Two rules follow, and the SDKs enforce them:
-
-- **No stack or TLS pointers across an await.** A call may resume on another instance, with another stack and other
-  thread-locals.
-- **No lock across an await.** A waiting call must not hold a lock of the shared heap; otherwise another instance
-  could wait for a lock that nobody will release soon. In Rust the futures of functions must be `Send`, and the guards of
-  locks are not.
-
 ## Locks, Waiting And Preemption
 
-Locks of the shared heap (the allocator's, the extension's own) are real cross-thread locks: an instance that finds
-one taken waits with `memory.atomic.wait`, which blocks the host thread that runs it. When calls wait only
-cooperatively, that wait is short: locks are held only while a call runs, and every call returns.
+Locks of the shared heap (the allocator's, the extension's own) are real cross-thread locks: an instance that finds one
+taken waits with `memory.atomic.wait`, which blocks the host thread that runs it. When calls wait only cooperatively,
+that wait is short: locks are held only while a call runs, and every call returns. A coroutine must not hold a lock
+while it waits: its instance runs others, and one of them could want the lock.
 
 Preemption changes that. A native host may park a call that never returns (with wasmtime: epoch interruption
 yields the call's fiber). A parked call may hold a lock, and the threads waiting for it are blocked. If every host
@@ -134,10 +154,11 @@ thread ends up waiting, nothing resumes the holder: a deadlock. Hence the three 
 1. **Soft**: answer `should-yield` with true; a cooperating call returns `waiting(turn)`, nothing is parked.
 2. **Hard**: park the call, but resume parked ones before starting new ones, and run fewer instances than threads,
    so a thread is always free to resume a lock holder.
-3. **Kill**: trap at a deadline and discard the runtime with its memory; the heap may be inconsistent.
+3. **Kill**: trap at a deadline and discard the runtime with its memory; the heap may be inconsistent. A call that waits
+   for a lock cannot be trapped in Wasmtime, which is one more reason for memories of their own.
 
-A parked call keeps its instance and, on wasmtime, a fiber stack, and resumes only on that instance; canceling it
-means discarding the runtime. A waiting call holds no instance and can be canceled safely.
+A parked call blocks its instance and, on wasmtime, keeps a fiber stack; canceling it means discarding the runtime. A
+waiting call blocks nothing and can be canceled safely.
 
 ## In Browsers
 
@@ -154,7 +175,9 @@ The browser test host maps the same model onto Web Workers:
   only its own pending calls refer to, and those calls then never complete.
 - Both kinds of workers compile and instantiate modules synchronously, which is allowed in workers. WebKit can fail to
   wake an idle worker when `WebAssembly.compile` is done; the worker then sleeps until another event arrives.
-- Shared memory needs cross-origin isolation (COOP and COEP headers).
+- The page is cross-origin isolated (COOP and COEP headers), because shared memory needs it. Hosts can rely on that,
+  also once every instance has a memory of its own: the channels of the instance workers and the shared state of a call
+  stay in `SharedArrayBuffer`s, from which each worker copies the state into its instance once.
 - There is no preemption: `should-yield` and short calls are all a browser host has. Browsers also throttle timers
   in workers (WebKit heavily), so nothing may depend on them.
 
@@ -174,13 +197,12 @@ must not give an extension that power runs it with the owner instance alone; the
 
 - `dbdcx-test-native/tests/threads.rs`: distinct stacks and TLS per instance, independent thread-locals, shared state
   kept across attaching, `thread-spawn` refused outside a reservation, concurrent allocation, exit and join.
-- `dbdcx-test-native/tests/scheduler.rs` and the browser tests: calls in parallel (two morsels that meet only if
-  they run at the same time), calls resumed on another instance, waiting morsels that hold no instance.
-- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: every `prepare`, `begin-work` and `finish` of a step
-  waits on HTTP and resumes on another instance.
-- `dbdcx-test-native/tests/inputs.rs` and the browser tests: breaking inputs and their tails finish before pipelined
-  ones, a serial input gets one local, and morsels wait on HTTP while they consume a batch.
-- `dbdcx-test-native/tests/cancellation.rs`: dropping a local while its morsel waits, for every reason, and the other
-  resources while `describe`, `prepare`, `begin-work` or `finish` waits.
-- `dbdcx-test-native/tests/preemption.rs`: parking a call that never yields, the deadline, and a parked lock
-  holder resumed while another instance waits for its lock.
+- `dbdcx-test-native/tests/scheduler.rs` and the browser tests: the same calls on one and on several instances, tasks
+  that run at the same time (they spin until enough of them do), the limit of tasks at a time, tasks of tasks, shared
+  state and results, waiting coroutines that hold no instance.
+- `dbdcx-test-native/tests/trampoline.rs`: a scheduler with a thread per instance, on one and on several threads.
+- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: phases of tasks, and waits before, in and after a task.
+- `dbdcx-test-native/tests/inputs.rs` and the browser tests: breaking inputs before pipelined ones, parallel and serial
+  readers, and readers that wait on HTTP while they have a batch.
+- `dbdcx-test-native/tests/cancellation.rs`: dropping `run`, a task and a planner while they wait, for every reason.
+- `dbdcx-test-native/tests/preemption.rs`: parking a call that never yields, and the deadline.

@@ -14,6 +14,11 @@ crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
 crate.spec(package = "wit-bindgen-rust", version = "=0.64.0")
 crate.spec(package = "anyhow", version = "1")
 
+# Plan data, and the arguments, results and shared state of tasks, as JSON. Extensions use the serde that dbdcx
+# re-exports. Floats arrive exactly as they were
+crate.spec(package = "serde", features = ["derive"], version = "1")
+crate.spec(package = "serde_json", features = ["float_roundtrip"], version = "1")
+
 # The files of extensions (//packages/dbdcx-trampoline:pack); the version that wit-bindgen uses
 crate.spec(package = "wit-component", version = "=0.264.0")
 crate.spec(package = "wasm-encoder", version = "=0.264.0")

@@ -1,124 +1,138 @@
-//! The functions capability: scalar and table functions made of steps, worked on in parallel morsels
-//! (functions contract).
+//! The functions capability: scalar and table functions (functions contract).
 //!
-//! Authors implement [`ScalarFunction`] or, for table functions, [`Function`] and its steps, [`InputStep`] and
-//! [`WorkStep`], and register the function with [`export!`](crate::export). A function that only generates rows is its
-//! own step. State lives at three levels: the executor (the function), a step (shared by its locals) and a local
-//! ([`WorkStep::LocalState`]), which runs one morsel at a time. The host drops a level, and the SDK its state.
-//!
-//! An operation that waits may go on in another instance, on another thread. So what it keeps across an await must be
-//! `Send`. An `Arc` is:
+//! Authors implement [`ScalarFunction`] or [`Function`] and register the type with [`export!`](crate::export). A table
+//! function is one coroutine, [`Function::run`]. It reads its inputs, emits its output and waits where it needs to:
 //!
 //! ```
 //! # use dbdcx::{Error, arrow_schema::DataType};
-//! # use dbdcx::functions::{Description, Function, HostContext, Metadata};
-//! # struct Yields;
-//! # impl Function for Yields {
-//! async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
-//!     let kept = std::sync::Arc::new(DataType::Int64);
-//!     cx.yield_now().await;
-//!     Description::scalar(DataType::clone(&kept))
-//! }
-//! #     async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-//! #         Ok(Self)
+//! # use dbdcx::functions::{Context, Description, Function, HostContext, Metadata};
+//! /// Emits the batches of its input unchanged.
+//! struct Echo;
+//!
+//! impl Function for Echo {
+//! #     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+//! #         Description::scalar(DataType::Int64)
 //! #     }
-//! # }
+//!     async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
+//!         while let Some(batch) = cx.next_batch(0).await? {
+//!             cx.emit_batch(&batch).await?;
+//!         }
+//!         Ok(())
+//!     }
+//! }
 //! ```
 //!
-//! An `Rc` is not, nor is the guard of a lock, and the function does not compile:
+//! # Tasks
+//!
+//! What can run at the same time is a task, [`Context::spawn`]. The host decides where tasks run and how many at a time.
+//! A task is a function, not a closure: it gets an argument and returns a result. They go to another instance and back, so
+//! they are serialized with serde. State that many tasks read is [shared](Context::share) instead, and
+//! [loaded](Context::load) once per instance:
+//!
+//! ```
+//! # use dbdcx::Error;
+//! # use dbdcx::functions::{Context, Shared};
+//! use dbdcx::serde::{Deserialize, Serialize};
+//!
+//! #[derive(Serialize, Deserialize)]
+//! #[serde(crate = "dbdcx::serde")]
+//! struct Weights {
+//!     factors: Vec<f64>,
+//! }
+//!
+//! async fn weigh((weights, part): (Shared<Weights>, f64), cx: &mut Context) -> Result<f64, Error> {
+//!     let weights = cx.load(weights).await?;
+//!     Ok(weights.factors.iter().map(|factor| factor * part).sum())
+//! }
+//!
+//! async fn total(weights: &Weights, parts: &[f64], cx: &mut Context) -> Result<f64, Error> {
+//!     let weights = cx.share(weights)?;
+//!     let tasks = parts.iter().map(|part| cx.spawn(weigh, (weights, *part)));
+//!     let tasks: Vec<_> = tasks.collect::<Result<_, _>>()?;
+//!     let mut total = 0.0;
+//!     for task in tasks {
+//!         total += task.await?;
+//!     }
+//!     Ok(total)
+//! }
+//! ```
+//!
+//! A closure that captures something does not compile:
 //!
 //! ```compile_fail
-//! # use dbdcx::{Error, arrow_schema::DataType};
-//! # use dbdcx::functions::{Description, Function, HostContext, Metadata};
-//! # struct Yields;
-//! # impl Function for Yields {
-//! async fn describe_call(_: &Metadata, cx: &HostContext) -> Result<Description, Error> {
-//!     let kept = std::rc::Rc::new(DataType::Int64);
-//!     cx.yield_now().await;
-//!     Description::scalar(DataType::clone(&kept))
+//! # use dbdcx::Error;
+//! # use dbdcx::functions::Context;
+//! fn start(cx: &Context, captured: i64) -> Result<(), Error> {
+//!     cx.spawn(move |_: (), _: &mut Context| async move { Ok(captured) }, ())?;
+//!     Ok(())
 //! }
-//! #     async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self, Error> {
-//! #         Ok(Self)
-//! #     }
-//! # }
+//! # let _ = start(&Context::default(), 1);
 //! ```
 //!
-//! An operation can wait for several things at once, with the combinators of the crate `futures`. This morsel has 8
-//! requests in flight and emits each response when it is there. [`Reporter::host`] sends them, because `emit` needs the
-//! context for itself:
+//! # Waiting
+//!
+//! An operation can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests
+//! in flight and emits each response when it is there. [`Reporter::host`] sends them, because `emit` needs the context
+//! for itself:
 //!
 //! ```
-//! # use dbdcx::{Error, functions::{Context, Morsel}, runtime::http::Request};
+//! # use dbdcx::{Error, functions::Context, runtime::http::Request};
 //! use futures::stream::{self, StreamExt};
 //!
-//! # async fn work(urls: &[String], cx: &mut Context) -> Result<Morsel, Error> {
+//! # async fn fetch(urls: &[String], cx: &mut Context) -> Result<(), Error> {
 //! let host = cx.host();
 //! let requests = stream::iter(urls).map(|url| host.http(Request::get(url)));
 //! let mut responses = requests.buffer_unordered(8);
 //! while let Some(response) = responses.next().await {
 //!     cx.emit(response?.body).await?;
 //! }
-//! # Ok(Morsel::Done)
+//! # Ok(())
 //! # }
 //! ```
 
 mod interfaces;
 mod model;
 mod scalar;
-mod step;
+mod tasks;
+mod transfer;
+
+use std::future::Future;
+use std::mem;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 use arrow_array::RecordBatch;
-use std::future::Future;
-use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
 
-pub use model::{
-    Description, InputDescriptor, InputMode, LocalStepSetup, Metadata, MetricDescriptor, MetricKind, Morsel,
-    StepOptions, StepSetup, Unit, read_batch,
-};
+pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind, Unit, read_batch};
 pub use scalar::ScalarFunction;
-pub use step::{BoxedInputStep, BoxedWorkStep, InputStep, WorkStep};
+pub use tasks::{Shared, Task};
+pub use transfer::Transfer;
 
-use scalar::Scalar;
-use step::{AnyExecutor, Executor};
-
+use crate::bindings::dbdcx::functions::execution::{self, BatchState};
 use crate::bindings::dbdcx::functions::types as wit;
+use crate::bindings::dbdcx::runtime::tasks as host_tasks;
+use crate::bindings::dbdcx::runtime::types::Wait;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
 use crate::runtime::task::{self, Operation};
-use crate::runtime::{Error, secrets};
+use crate::runtime::{Error, memory, secrets};
 
-/// A table function with any number of inputs and steps. `Self` is the executor state of a call site: it creates the
-/// steps of the inputs and then becomes the first work step, or makes one. Scalar functions are a [`ScalarFunction`].
-///
-/// A function without inputs usually is its own first step. It implements [`WorkStep`] too, and `begin_work` returns
-/// `Ok(Some(self.boxed()))`.
-pub trait Function: Sized + Send + Sync + 'static {
-    /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for
-    /// `prepare_executor`. May infer the schema from the data, e.g. from the header of a file that it reads from an
-    /// external source or over HTTP.
-    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>> + Send;
+/// A table function with any number of inputs. Scalar functions are a [`ScalarFunction`].
+pub trait Function: 'static {
+    /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for the
+    /// execution. May infer the schema from the data, e.g. from the header of a file that it reads from an external source
+    /// or over HTTP.
+    fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
-    /// The executor state. Load here what every step needs, e.g. a model over HTTP. `Metadata::plan_data` holds what
+    /// Executes one call. It is done when this function and all tasks are. [`Metadata::plan`] returns what
     /// `describe_call` left for the execution.
-    fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>> + Send;
-
-    /// The step that consumes a table input, numbered from 0. Pipelined inputs start when every breaking input and its
-    /// tail are done. The step shares with the function what it needs or leaves behind, e.g. an `Arc<OnceLock<_>>`.
-    fn input_step(&self, input: u32) -> Result<BoxedInputStep, Error> {
-        Err(Error::new(format!("this function has no input {input}")))
-    }
-
-    /// Called once, when every input step and its tail are done; without table inputs, right after `prepare_executor`.
-    /// Returns the first work step, or none; the `finish` of each step returns the next one. No input step uses the
-    /// function anymore, so it can move into the step.
-    fn begin_work(self, _cx: &HostContext) -> impl Future<Output = Result<Option<BoxedWorkStep>, Error>> + Send {
-        async { Ok(None) }
-    }
+    ///
+    /// Breaking inputs come first: the function reads each to its end before it reads a pipelined one or emits.
+    fn run(metadata: &Metadata, cx: &mut Context) -> impl Future<Output = Result<(), Error>>;
 }
 
-/// What every asynchronous operation can ask of the host: HTTP, external sources and yielding. `describe_call`, the
-/// prepare operations, `begin_work` and the `finish` of a step get only this: they neither emit nor report.
+/// What every operation can ask of the host: HTTP, external sources and yielding. `describe_call` gets only this: it
+/// neither emits nor reports.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostContext(());
 
@@ -140,7 +154,7 @@ impl HostContext {
     }
 
     /// Sends an HTTP request and returns when the body of the response begins. For large bodies: the heap of the
-    /// runtime is small, and the bodies of every morsel in flight are in it.
+    /// runtime is small, and the bodies of everything in flight are in it.
     pub async fn http_stream(&self, request: Request) -> Result<ResponseStream, Error> {
         http::open(request).await
     }
@@ -163,7 +177,8 @@ impl HostContext {
     }
 }
 
-/// What a morsel reports and how it reaches the host: output, and the rest through [`HostContext`].
+/// What the execution reports, and the rest through [`HostContext`]. The host gets the reports with the next batch, input or
+/// output, or with [`Context::report`].
 #[derive(Debug, Default)]
 pub struct Reporter {
     host: HostContext,
@@ -174,18 +189,18 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// The same access to the host, which does not borrow the morsel's. For what goes on while the morsel emits or
-    /// reports, e.g. requests that are sent ahead.
+    /// The same access to the host, which does not borrow this one. For what goes on while the function emits or reports,
+    /// e.g. requests that are sent ahead.
     pub fn host(&self) -> HostContext {
         self.host
     }
 
-    /// Adds work done, in the step's unit.
+    /// Adds work done, in the unit of the description.
     pub fn progress(&mut self, delta: u64) {
         self.progress += delta;
     }
 
-    /// Revises the step's estimated total.
+    /// Sets or revises the estimated total of the progress.
     pub fn estimate(&mut self, total: u64) {
         self.estimated_total = Some(total);
     }
@@ -206,18 +221,28 @@ impl Reporter {
         }
     }
 
+    /// Says what the function does now, for the user.
     pub fn status(&mut self, status: impl Into<String>) {
         self.status = Some(status.into());
     }
 
-    fn report(self) -> wit::Report {
-        let metrics = self.metrics.into_iter();
-        wit::Report {
-            progress: self.progress,
-            estimated_total: self.estimated_total,
+    /// Takes what there is to report; None if it is nothing.
+    fn take(&mut self) -> Option<wit::Report> {
+        let Self {
+            host: _,
+            progress,
+            estimated_total,
+            metrics,
+            status,
+        } = mem::take(self);
+        let nothing = progress == 0 && estimated_total.is_none() && metrics.is_empty() && status.is_none();
+        let metrics = metrics.into_iter();
+        (!nothing).then(|| wit::Report {
+            progress,
+            estimated_total,
             metrics: metrics.map(|(id, value)| wit::Metric { id, value }).collect(),
-            status: self.status,
-        }
+            status,
+        })
     }
 }
 
@@ -229,21 +254,141 @@ impl Deref for Reporter {
     }
 }
 
-/// A [`Reporter`] that can also emit.
+/// What `run` and tasks can do besides a [`Reporter`]: read inputs, emit and spawn tasks.
+///
+/// What the host did not finish yet belongs to the context, not to the future that waits for it. So dropping such a
+/// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
 #[derive(Debug, Default)]
 pub struct Context {
     reporter: Reporter,
+    /// Output that the host did not take yet
+    offered: Option<Vec<u8>>,
+    /// Whether the host did not take the last report yet
+    reporting: bool,
+    /// The inputs whose next batch is not here yet
+    asked: Vec<u32>,
 }
 
 impl Context {
-    /// Offers one output stream and waits until the host has taken it.
-    pub async fn emit(&mut self, stream: Vec<u8>) -> Result<(), Error> {
-        task::offer(stream).await
+    /// The next batch of an input, numbered from 0; None if there are no more for this reader. Every batch goes to one of
+    /// the readers: `run` and any number of tasks.
+    pub async fn next_batch(&mut self, input: u32) -> Result<Option<RecordBatch>, Error> {
+        self.start_report();
+        let mut state = match self.asked.contains(&input) {
+            true => execution::produce_batch_resume(input),
+            false => {
+                self.asked.push(input);
+                execution::produce_batch(input)
+            }
+        };
+        loop {
+            match state {
+                BatchState::Pending => {
+                    let mut waits = vec![Wait::Input(input)];
+                    waits.extend(self.reporting.then_some(Wait::Metrics));
+                    task::wait(waits).await;
+                    self.resume_report();
+                    state = execution::produce_batch_resume(input);
+                }
+                BatchState::Ready(stream) => {
+                    self.asked.retain(|asked| *asked != input);
+                    return model::decode_batch(memory::take(stream)?).map(Some);
+                }
+                BatchState::End => {
+                    self.asked.retain(|asked| *asked != input);
+                    return Ok(None);
+                }
+            }
+        }
     }
 
-    /// Offers one record batch and waits until the host has taken it.
+    /// Emits one output stream; returns when the host has taken it.
+    pub async fn emit(&mut self, stream: Vec<u8>) -> Result<(), Error> {
+        if stream.is_empty() {
+            return Err(Error::new("output must not be empty"));
+        }
+        self.settle().await;
+        self.start_report();
+        if !execution::consume_batch(task::buffer(&stream)?) {
+            self.offered = Some(stream);
+        }
+        self.settle().await;
+        Ok(())
+    }
+
+    /// Emits one record batch; returns when the host has taken it.
     pub async fn emit_batch(&mut self, batch: &RecordBatch) -> Result<(), Error> {
         self.emit(model::write_stream(&batch.schema(), Some(batch))?).await
+    }
+
+    /// Sends what was reported. For long computations: otherwise it goes with the next batch.
+    pub async fn report(&mut self) {
+        self.settle().await;
+        self.start_report();
+        self.settle().await;
+    }
+
+    /// Runs a function as a task, at the same time as this one if the host has a thread for it. `.await` on the [`Task`] returns its result.
+    pub fn spawn<A, R, F>(&self, function: F, argument: A) -> Result<Task<R>, Error>
+    where
+        A: Transfer,
+        R: Transfer,
+        F: AsyncFn(A, &mut Context) -> Result<R, Error> + Copy + 'static,
+    {
+        tasks::spawn(function, argument)
+    }
+
+    /// Shares a value with tasks, which get the [`Shared`] in their argument and [load](Self::load) it. For what is too
+    /// large to be in every argument. The host keeps a serialized copy until the call ends.
+    pub fn share<T: Transfer>(&self, value: &T) -> Result<Shared<T>, Error> {
+        tasks::share(value)
+    }
+
+    /// Returns a shared value. Every instance deserializes it once, and its tasks use the same one.
+    pub async fn load<T: Transfer>(&self, shared: Shared<T>) -> Result<Rc<T>, Error> {
+        tasks::load(shared).await
+    }
+
+    /// Waits until every task is finished that was spawned here, and those that they spawned.
+    pub async fn join_tasks(&self) {
+        while !host_tasks::finished() {
+            task::wait(vec![Wait::AllTasks]).await;
+        }
+    }
+
+    /// How many tasks are worth spawning to use all threads, e.g. to read an input. The host may run fewer at a time.
+    pub fn parallelism(&self) -> u32 {
+        host_tasks::parallelism()
+    }
+
+    fn start_report(&mut self) {
+        if !self.reporting
+            && let Some(report) = self.reporter.take()
+        {
+            self.reporting = !execution::report_metrics(&report);
+        }
+    }
+
+    fn resume_report(&mut self) {
+        self.reporting = self.reporting && !execution::report_metrics_resume();
+    }
+
+    /// Waits until the host took the output and the report.
+    async fn settle(&mut self) {
+        while self.offered.is_some() || self.reporting {
+            let output = self.offered.is_some().then_some(Wait::Output);
+            let metrics = self.reporting.then_some(Wait::Metrics);
+            task::wait(output.into_iter().chain(metrics).collect()).await;
+            if self.offered.is_some() && execution::consume_batch_resume() {
+                self.offered = None;
+            }
+            self.resume_report();
+        }
+    }
+
+    /// The end of `run` or a task on the success path.
+    async fn finish(mut self) {
+        self.report().await;
     }
 }
 
@@ -267,31 +412,43 @@ pub struct Registration {
     /// Which of the interfaces it has
     scalar: bool,
     describe_call: fn(Metadata) -> Operation<Description>,
-    prepare_executor: fn(Metadata) -> Operation<Arc<dyn AnyExecutor>>,
+    run: fn(Metadata) -> Operation<()>,
 }
 
 impl Registration {
     /// A table function.
     pub const fn table<F: Function>(name: &'static str) -> Self {
-        Self::new::<F>(name, false)
+        Self {
+            name,
+            scalar: false,
+            describe_call: |metadata| {
+                Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
+            },
+            run: |metadata| {
+                Box::pin(async move {
+                    let mut cx = Context::default();
+                    F::run(&metadata, &mut cx).await?;
+                    cx.finish().await;
+                    Ok(())
+                })
+            },
+        }
     }
 
     /// A scalar function.
     pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
-        Self::new::<Scalar<S>>(name, true)
-    }
-
-    const fn new<F: Function>(name: &'static str, scalar: bool) -> Self {
         Self {
             name,
-            scalar,
+            scalar: true,
             describe_call: |metadata| {
-                Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
+                Box::pin(async move { S::describe_call(&metadata, &HostContext::default()).await })
             },
-            prepare_executor: |metadata| {
+            run: |metadata| {
                 Box::pin(async move {
-                    let function = F::prepare_executor(&metadata, &HostContext::default()).await?;
-                    Ok(Arc::new(Executor::new(function)) as Arc<dyn AnyExecutor>)
+                    let mut cx = Context::default();
+                    scalar::run::<S>(&metadata, &mut cx).await?;
+                    cx.finish().await;
+                    Ok(())
                 })
             },
         }

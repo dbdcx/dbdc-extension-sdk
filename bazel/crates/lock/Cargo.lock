@@ -593,6 +593,8 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "js-sys",
+ "serde",
+ "serde_json",
  "tokio",
  "ureq",
  "wasm-bindgen",

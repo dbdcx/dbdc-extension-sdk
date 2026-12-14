@@ -39,7 +39,7 @@ rust_shared_library(
         "-Cstrip=symbols",
         "-Cdebug-assertions=off",
         "-Coverflow-checks=off",
-        # A host has a trampoline per local: it needs little memory
+        # A host has a trampoline per task: it needs little memory
         "-Clink-arg=-zstack-size=16384",
     ],
     target_compatible_with = ["@platforms//cpu:wasm32"],

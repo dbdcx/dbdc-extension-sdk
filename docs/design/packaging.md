@@ -11,7 +11,7 @@ in custom sections, which engines ignore:
 
 ```
 xlsx.wasm                         a core module: the extension
-├── imports                       the shared memory `env.memory`, HTTP, secrets, external sources, WASI threads
+├── imports                       the shared memory `env.memory`, tasks, inputs and output, HTTP, …, WASI threads
 ├── exports                       the functions of the WIT interfaces, the thread attach
 ├── code, data, …
 ├── section "dbdcx-manifest"      a FlatBuffer: name, version, capabilities, settings, secret types
@@ -26,9 +26,9 @@ The module is complete without the trampoline. A host that calls the exports of 
 
 ## Why There Are Two Parts
 
-An extension runs on several threads at once, so it needs several instances on one shared memory. A component cannot do
-this: it cannot import a memory, and its typed functions do not work with a shared one. So the extension is a core
-module.
+An extension runs on several threads at once, so today it needs several instances on one shared memory. A component
+cannot do this: it cannot import a memory, and its typed functions do not work with a shared one. And browsers do not
+run components at all. So the extension is a core module.
 
 But a core module has no types. Its functions take and return numbers and addresses, and the host has to read records,
 variants and strings from the heap and keep the handles of resources. Engines with a component API generate typed
@@ -39,13 +39,13 @@ it exports ([`spec/trampoline/trampoline.wit`](../../spec/trampoline/trampoline.
 
 ```wit
 world trampoline {
+    import dbdcx:runtime/task-execution@0.1.0;
     import dbdcx:functions/scalar-function@0.1.0;
     import dbdcx:functions/table-function@0.1.0;
-    import transfer;
 
+    export dbdcx:runtime/task-execution@0.1.0;
     export dbdcx:functions/scalar-function@0.1.0;
     export dbdcx:functions/table-function@0.1.0;
-    export transfer;
 }
 ```
 
@@ -115,27 +115,24 @@ A native host can call the exports directly, too. With the trampoline it has typ
    trampoline are compiled independently, each once.
 6. **Implement its imports.** For hosts in Rust, `spec/bindgen trampoline-host` generates this from the WIT: every
    function calls the export of the module with the same name and reads the result from the heap.
-7. **Instantiate the trampoline** once for an executor and its steps, and once for every local.
+7. **Instantiate the trampoline** once for every executor and every task.
 
 The module and the trampoline are never linked to each other. They meet in the host:
 
 ```
-host ── work() ──► trampoline ── work() ──► generated code ── work() ──► instance of the module
-                   a component               of the host                  of this thread, on the heap
+host ── run() ──► trampoline ── run() ──► generated code ── run() ──► instance of the module
+                  a component              of the host                 that the task stays on
 ```
 
 Arrow batches and documents do not take this path. The functions pass their addresses, and the host reads and writes
 them in the heap.
 
-### One trampoline per local
+### One trampoline per coroutine
 
-An instance of a component runs one call at a time, like a local does. So every local has a trampoline of its own, in a
-`Store` of its own, and locals run in parallel. A trampoline is bound to no thread: for every call, the host chooses the
-instance of the module that runs it. When a local waited for HTTP, it continues on whichever thread is free. Its
-trampoline goes with it, and its state is in the heap anyway.
-
-A step creates its locals in the trampoline of the step. `transfer` moves them: `detach-work-step-local` there returns
-the address of the local in the heap, and `attach-work-step-local` in the new trampoline makes a resource of it.
+An instance of a component runs one call at a time, like an executor or a task does. So each of them has a trampoline of
+its own, in a `Store` of its own, and several run in parallel. The trampoline is bound to no thread, but its resource
+stays on its instance of the module. `tests/trampoline.rs` of `dbdcx-test-native` has a scheduler with a thread per
+instance as an example.
 
 ### Handles
 

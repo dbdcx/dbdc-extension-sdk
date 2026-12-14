@@ -11,11 +11,10 @@ export interface RunSummary {
     values: (number | null)[][];
     progress: number;
     metrics: Record<string, number>;
-    calls: number;
+    tasks: number;
     httpWaits: number;
     externalSourceWaits: number;
     yields: number;
-    migrations: number;
     maxWaiting: number;
     maxRunning: number;
     liveRequests: number;

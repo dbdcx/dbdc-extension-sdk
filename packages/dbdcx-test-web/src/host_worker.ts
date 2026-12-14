@@ -20,7 +20,7 @@ interface ExtensionArgs {
     base: string;
     instances: number;
     gateRequests?: number;
-    yieldOnDispatch?: boolean;
+    yieldWhenRunning?: number;
 }
 
 interface CallSiteArgs extends ExtensionArgs {
@@ -28,7 +28,8 @@ interface CallSiteArgs extends ExtensionArgs {
     /// A scalar function; a table function otherwise
     scalar?: boolean;
     settings: Record<string, number>;
-    locals: number;
+    /// The most tasks at a time
+    parallelism: number;
     inputs?: number[][][];
 }
 
@@ -37,7 +38,8 @@ interface TableCallArgs extends ExtensionArgs {
     arguments: TableArgument[];
     settings: Record<string, string>;
     secrets: Record<string, Secret>;
-    locals: number;
+    /// The most tasks at a time
+    parallelism: number;
 }
 
 async function withEngine<T>(args: ExtensionArgs, run: (engine: Engine) => Promise<T>): Promise<T> {
@@ -62,7 +64,7 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
                 args.name,
                 args.scalar ?? false,
                 args.settings,
-                args.locals,
+                args.parallelism,
                 args.inputs ?? [],
             );
             return { ...summary, gateOpened: engine.gateOpened };
@@ -72,17 +74,13 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
     /// A table function with strings or external sources as arguments, string settings and secrets; returns the rows as text.
     runTableCall(args: TableCallArgs) {
         return withEngine(args, async engine => {
-            const { name, arguments: values, settings, secrets, locals } = args;
-            return await host.runTableCall(engine, name, values, settings, secrets, locals);
+            const { name, arguments: values, settings, secrets, parallelism } = args;
+            return await host.runTableCall(engine, name, values, settings, secrets, parallelism);
         });
     },
 
     cancelHttpWait(args: ExtensionArgs) {
         return withEngine(args, engine => host.cancelHttpWait(engine));
-    },
-
-    resumeOnAnotherInstance(args: ExtensionArgs) {
-        return withEngine(args, engine => host.resumeOnAnotherInstance(engine));
     },
 };
 

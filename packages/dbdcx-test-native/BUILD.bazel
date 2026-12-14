@@ -4,6 +4,7 @@ load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 # The extensions (packages/dbdcx-test-extensions) that each test loads, from the paths in DBDCX_<EXTENSION>_WASM
 EXTENSIONS = {
     "cancellation": [
+        "inputs",
         "lifecycle",
         "scheduler",
     ],

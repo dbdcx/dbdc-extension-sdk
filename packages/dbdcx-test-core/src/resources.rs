@@ -6,8 +6,7 @@
 
 use std::marker::PhantomData;
 
-use crate::canonical::{Layout, Lift};
-use crate::{Error, Heap, Result};
+use crate::{Error, Result};
 
 /// A type of resource.
 pub trait ResourceType: 'static {
@@ -64,17 +63,6 @@ impl<R> Eq for Resource<R> {}
 impl<R: ResourceType> std::fmt::Debug for Resource<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", R::NAME, self.handle)
-    }
-}
-
-impl<R> Layout for Resource<R> {
-    const SIZE: u32 = 4;
-    const ALIGN: u32 = 4;
-}
-
-impl<R> Lift for Resource<R> {
-    fn lift(heap: &dyn Heap, address: u32) -> Result<Self> {
-        u32::lift(heap, address).map(Self::new)
     }
 }
 
@@ -143,11 +131,11 @@ mod tests {
     #[test]
     fn handles_have_a_type_and_an_end() {
         let mut table = ResourceTable::default();
-        let (executor, step) = (table.insert("executor", 64), table.insert("work-step", 128));
-        assert_eq!(table.address("work-step", step), Ok(128));
+        let (executor, task) = (table.insert("executor", 64), table.insert("task", 128));
+        assert_eq!(table.address("task", task), Ok(128));
         assert!(
             table
-                .address("work-step", executor)
+                .address("task", executor)
                 .unwrap_err()
                 .0
                 .contains("of type executor")

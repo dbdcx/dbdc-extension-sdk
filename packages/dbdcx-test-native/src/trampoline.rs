@@ -92,10 +92,6 @@ impl Bytes {
         u32::from_le_bytes(self.array(at))
     }
 
-    fn u64(&self, at: usize) -> u64 {
-        u64::from_le_bytes(self.array(at))
-    }
-
     fn string(&self, at: usize) -> Result<String> {
         let bytes = self.heap.read(self.u32(at), self.u32(at + 4))?;
         String::from_utf8(bytes).context("a string of the extension is not UTF-8")
@@ -119,10 +115,6 @@ impl Bytes {
 
 fn i32(value: u32) -> Val {
     Val::I32(value as i32)
-}
-
-fn i64(value: u64) -> Val {
-    Val::I64(value as i64)
 }
 
 /// An extension that is called through its trampoline.
@@ -180,7 +172,7 @@ impl Trampoline {
         call: impl FnOnce(&bindings::Trampoline, &mut Store<Shared>) -> Result<T>,
     ) -> Result<T> {
         let current = instance.take().context("the instance is in use")?;
-        current.yield_flag.store(false, Ordering::Relaxed);
+        current.store.data().yield_flag.store(false, Ordering::Relaxed);
         self.store.data_mut().instance = Some(current);
         let result = call(&self.component, &mut self.store);
         *instance = self.store.data_mut().instance.take();

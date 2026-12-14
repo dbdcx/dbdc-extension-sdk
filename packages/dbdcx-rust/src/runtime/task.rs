@@ -1,37 +1,30 @@
-//! Calls that may wait. What such a function does is a stackless task, a future in the shared heap. The call polls it
-//! until it is pending. Leaf futures record why they are; the call returns their reasons and leaves the task in its
-//! state. The function's `-resume` wakes them all and polls the same task again, on whichever instance the host chose.
+//! Calls that may wait. What such a function does is a stackless coroutine, a future in the memory. The call polls it
+//! until it is pending. Leaf futures record why they are; the call returns their reasons and leaves the future in its
+//! resource. The function's `-resume` wakes them all and polls the same future again.
 //!
-//! So a task can wait for several things at once, with the usual combinators, e.g. `join` and `buffer_unordered`.
+//! So a call can wait for several things at once, with the usual combinators, e.g. `join` and `buffer_unordered`.
 
 use std::cell::RefCell;
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
 use super::Error;
 use crate::bindings::dbdcx::runtime::scheduler;
 use crate::bindings::dbdcx::runtime::types::{Buffer, Wait};
 
-/// Why a leaf future is pending.
-#[derive(Clone, Copy)]
-enum Suspend {
-    Output(Buffer),
-    Wait(Wait),
-}
-
 /// A leaf future that is pending.
 struct Suspended {
     id: u64,
-    reason: Suspend,
+    reasons: Vec<Wait>,
     waker: Waker,
 }
 
 thread_local! {
-    /// The leaf futures that are pending in the current call; only used by this call, on the same instance.
+    /// The leaf futures that are pending in the current call.
     static SUSPENDED: RefCell<Vec<Suspended>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -40,17 +33,11 @@ pub fn should_yield() -> bool {
     scheduler::should_yield()
 }
 
-/// A leaf future that suspends with a reason and completes when the host resumed the call.
+/// A leaf future that suspends with its reasons and completes when the host resumed the call.
 struct Suspension {
-    reason: Suspend,
-    /// Unique in the heap; None until the first poll
+    reasons: Vec<Wait>,
+    /// Unique in the memory; None until the first poll
     id: Option<u64>,
-}
-
-impl Suspension {
-    fn new(reason: Suspend) -> Self {
-        Self { reason, id: None }
-    }
 }
 
 impl Future for Suspension {
@@ -61,12 +48,12 @@ impl Future for Suspension {
         let waker = cx.waker().clone();
         let Some(id) = self.id else {
             let id = LAST_ID.fetch_add(1, Ordering::Relaxed);
-            let reason = self.reason;
+            let reasons = mem::take(&mut self.reasons);
             self.id = Some(id);
-            SUSPENDED.with_borrow_mut(|suspended| suspended.push(Suspended { id, reason, waker }));
+            SUSPENDED.with_borrow_mut(|suspended| suspended.push(Suspended { id, reasons, waker }));
             return Poll::Pending;
         };
-        // Still there if the task polls it again before the call returns: the host does not know of it yet
+        // Still there if the call polls it again before it returns: the host does not know of it yet
         let replaced = SUSPENDED.with_borrow_mut(|suspended| {
             let this = suspended.iter_mut().find(|suspended| suspended.id == id)?;
             Some(mem::replace(&mut this.waker, waker))
@@ -79,7 +66,7 @@ impl Future for Suspension {
 }
 
 impl Drop for Suspension {
-    /// The task does not wait for it anymore, e.g. because something else was faster. Its output is freed.
+    /// The call does not wait for it anymore, e.g. because something else was faster.
     fn drop(&mut self) {
         let Some(id) = self.id else { return };
         let removed = SUSPENDED.with_borrow_mut(|suspended| {
@@ -91,7 +78,7 @@ impl Drop for Suspension {
     }
 }
 
-/// The waker of a task: whether it has to be polled again, e.g. because one of its futures got something from another.
+/// The waker of a call: whether it has to be polled again, e.g. because one of its futures got something from another.
 struct Woken(AtomicBool);
 
 impl Wake for Woken {
@@ -100,29 +87,24 @@ impl Wake for Woken {
     }
 }
 
-/// Hands the instance back to the host, which resumes the call when it schedules it again.
+/// Waits until the host resumed the call, for one of these reasons or another one of the call.
+pub(crate) async fn wait(reasons: Vec<Wait>) {
+    Suspension { reasons, id: None }.await
+}
+
+/// Hands the thread back to the host, which resumes the call when it schedules it again.
 pub async fn yield_now() {
-    Suspension::new(Suspend::Wait(Wait::Turn)).await
+    wait(vec![Wait::Turn]).await
 }
 
 /// Waits until something happened to an HTTP request.
 pub(crate) async fn wait_for_http(request: u32) {
-    Suspension::new(Suspend::Wait(Wait::Http(request))).await
+    wait(vec![Wait::Http(request)]).await
 }
 
 /// Waits until something happened to a resource of the host for external sources.
 pub(crate) async fn wait_for_external_source(handle: u32) {
-    Suspension::new(Suspend::Wait(Wait::ExternalSource(handle))).await
-}
-
-/// Offers output and waits until the host has taken it. The bytes stay unchanged until then.
-pub(crate) async fn offer(bytes: Vec<u8>) -> Result<(), Error> {
-    if bytes.is_empty() {
-        return Err(Error::new("output must not be empty"));
-    }
-    Suspension::new(Suspend::Output(buffer(&bytes)?)).await;
-    drop(bytes);
-    Ok(())
+    wait(vec![Wait::ExternalSource(handle)]).await
 }
 
 /// The range of these bytes, for the host.
@@ -141,95 +123,75 @@ pub(crate) fn buffer_mut(bytes: &mut [u8]) -> Result<Buffer, Error> {
     })
 }
 
-/// What a function does. It may go on in another instance and so on another thread, hence `Send`: the compiler rejects
-/// functions that keep e.g. an `Rc` or the guard of a lock across an await.
-pub(crate) type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
+/// What a function does. It stays on its instance, so it can keep anything across an await.
+pub(crate) type Operation<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
 
 /// What a call returns.
 pub(crate) enum Progress<T> {
     Done(T),
-    Output(Buffer),
     /// For one of these
     Waiting(Vec<Wait>),
     Failed(String),
 }
 
 impl<T> Progress<T> {
-    pub(crate) fn failed(message: impl Into<String>) -> Self {
+    fn failed(message: &str) -> Self {
         Self::Failed(message.into())
     }
 }
 
-/// What a call returns while these are pending; None if there are none. Output comes first: the host resumes the call
-/// when it took it, and then the call waits for the others. There is only one output, because `emit` borrows the
-/// context.
-fn suspend<T>(suspended: &[Suspended]) -> Option<Progress<T>> {
-    let mut waits = Vec::with_capacity(suspended.len());
-    for suspended in suspended {
-        match suspended.reason {
-            Suspend::Output(buffer) => return Some(Progress::Output(buffer)),
-            Suspend::Wait(wait) => waits.push(wait),
-        }
-    }
-    (!waits.is_empty()).then_some(Progress::Waiting(waits))
+/// The call of a resource: it has one function, which is called once and may wait. Dropped with the resource, which
+/// cancels it: the future releases what it owns, e.g. HTTP requests and reads.
+pub(crate) struct Call<T>(RefCell<State<T>>);
+
+enum State<T> {
+    New,
+    /// While it is polled, too
+    Ended,
+    Waiting {
+        operation: Operation<T>,
+        /// Those of the leaf futures that are pending
+        wakers: Vec<Waker>,
+    },
 }
 
-/// Whether a state has a call in flight, running or waiting: it has at most one.
-#[derive(Default)]
-pub(crate) struct InFlight(AtomicBool);
-
-/// The waiting call of one function of a state. Dropped with the state, which cancels it: the future releases what it
-/// owns, e.g. output, HTTP requests and reads.
-pub(crate) struct Task<T>(Mutex<Option<Waiting<T>>>);
-
-struct Waiting<T> {
-    operation: Operation<T>,
-    /// Those of the leaf futures that are pending
-    wakers: Vec<Waker>,
-}
-
-impl<T> Default for Task<T> {
+impl<T> Default for Call<T> {
     fn default() -> Self {
-        Self(Mutex::new(None))
+        Self(RefCell::new(State::New))
     }
 }
 
-impl<T> Task<T> {
-    fn lock(&self) -> MutexGuard<'_, Option<Waiting<T>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Calls the function, unless its arguments are invalid or the state has a call in flight.
-    pub(crate) fn start(
-        &self,
-        in_flight: &InFlight,
-        operation: impl FnOnce() -> Result<Operation<T>, Error>,
-    ) -> Progress<T> {
-        if in_flight.0.swap(true, Ordering::AcqRel) {
-            return Progress::failed("another call is in flight");
-        }
-        match operation() {
-            Ok(operation) => self.poll(in_flight, operation),
-            Err(Error(message)) => {
-                in_flight.0.store(false, Ordering::Release);
-                Progress::Failed(message)
+impl<T> Call<T> {
+    /// Calls the function, unless its arguments are invalid.
+    pub(crate) fn start(&self, operation: impl FnOnce() -> Result<Operation<T>, Error>) -> Progress<T> {
+        match self.0.replace(State::Ended) {
+            State::New => match operation() {
+                Ok(operation) => self.poll(operation),
+                Err(Error(message)) => Progress::Failed(message),
+            },
+            state => {
+                self.0.replace(state);
+                Progress::failed("the function was called already")
             }
         }
     }
 
     /// Continues the call that waits.
-    pub(crate) fn resume(&self, in_flight: &InFlight) -> Progress<T> {
-        // Taken: a second resume at the same time finds nothing
-        let waiting = self.lock().take();
-        let Some(Waiting { operation, wakers }) = waiting else {
-            return Progress::failed("there is no call to resume");
-        };
-        // The host does not say what happened, so every leaf future looks for itself
-        wakers.into_iter().for_each(Waker::wake);
-        self.poll(in_flight, operation)
+    pub(crate) fn resume(&self) -> Progress<T> {
+        match self.0.replace(State::Ended) {
+            State::Waiting { operation, wakers } => {
+                // The host does not say what happened, so every leaf future looks for itself
+                wakers.into_iter().for_each(Waker::wake);
+                self.poll(operation)
+            }
+            state => {
+                self.0.replace(state);
+                Progress::failed("there is no call to resume")
+            }
+        }
     }
 
-    fn poll(&self, in_flight: &InFlight, mut operation: Operation<T>) -> Progress<T> {
+    fn poll(&self, mut operation: Operation<T>) -> Progress<T> {
         SUSPENDED.take();
         let woken = Arc::new(Woken(AtomicBool::new(true)));
         let waker = Waker::from(woken.clone());
@@ -237,23 +199,22 @@ impl<T> Task<T> {
         while polled.is_pending() && woken.0.swap(false, Ordering::Acquire) {
             polled = operation.as_mut().poll(&mut Context::from_waker(&waker));
         }
-        if polled.is_pending() {
-            let suspended = SUSPENDED.take();
-            if let Some(progress) = suspend(&suspended) {
-                let wakers = suspended.into_iter().map(|suspended| suspended.waker).collect();
-                *self.lock() = Some(Waiting { operation, wakers });
-                return progress;
-            }
-        }
-        let progress = match polled {
-            Poll::Pending => Progress::failed("a call is pending without a reason"),
+        match polled {
             Poll::Ready(Ok(value)) => Progress::Done(value),
             Poll::Ready(Err(Error(message))) => Progress::Failed(message),
-        };
-        // Before the next call: it releases what it used
-        drop(operation);
-        in_flight.0.store(false, Ordering::Release);
-        progress
+            Poll::Pending => {
+                let (mut waits, mut wakers) = (Vec::new(), Vec::new());
+                for suspended in SUSPENDED.take() {
+                    waits.extend(suspended.reasons);
+                    wakers.push(suspended.waker);
+                }
+                if waits.is_empty() {
+                    return Progress::failed("a call is pending without a reason");
+                }
+                self.0.replace(State::Waiting { operation, wakers });
+                Progress::Waiting(waits)
+            }
+        }
     }
 }
 
@@ -261,6 +222,7 @@ impl<T> Task<T> {
 mod tests {
     use std::future::{pending, ready};
     use std::pin::pin;
+    use std::sync::Mutex;
 
     use futures::channel::oneshot;
     use futures::future::{Either, join, select};
@@ -276,31 +238,26 @@ mod tests {
     }
 
     #[test]
-    fn a_state_has_one_call_in_flight() {
-        let (in_flight, a, b) = (InFlight::default(), Task::default(), Task::default());
-        assert!(matches!(a.resume(&in_flight), Progress::Failed(_)), "nothing waits");
-        let started = a.start(&in_flight, || yields_once(1));
+    fn a_function_is_called_once() {
+        let call = Call::default();
+        assert!(matches!(call.resume(), Progress::Failed(_)), "nothing waits");
+        let started = call.start(|| yields_once(1));
         assert!(matches!(started, Progress::Waiting(waits) if matches!(waits[..], [Wait::Turn])));
-        let other = b.start(&in_flight, || yields_once(2));
-        assert!(matches!(other, Progress::Failed(_)), "the other function waits");
+        assert!(matches!(call.start(|| yields_once(2)), Progress::Failed(_)), "it waits");
+        assert!(matches!(call.resume(), Progress::Done(1)));
+        assert!(matches!(call.resume(), Progress::Failed(_)), "it is done");
         assert!(
-            matches!(b.resume(&in_flight), Progress::Failed(_)),
-            "another function waits"
+            matches!(call.start(|| yields_once(2)), Progress::Failed(_)),
+            "it is done"
         );
-        assert!(matches!(a.resume(&in_flight), Progress::Done(1)));
-        assert!(matches!(a.resume(&in_flight), Progress::Failed(_)), "it is done");
-        assert!(matches!(b.start(&in_flight, || yields_once(2)), Progress::Waiting(_)));
     }
 
     #[test]
-    fn invalid_arguments_leave_no_call() {
-        let (in_flight, task) = (InFlight::default(), Task::default());
-        let failed = task.start(&in_flight, || Err(Error::new("invalid")));
+    fn invalid_arguments_end_the_call() {
+        let call = Call::<u32>::default();
+        let failed = call.start(|| Err(Error::new("invalid")));
         assert!(matches!(failed, Progress::Failed(message) if message == "invalid"));
-        assert!(matches!(
-            task.start(&in_flight, || yields_once(1)),
-            Progress::Waiting(_)
-        ));
+        assert!(matches!(call.resume(), Progress::Failed(_)));
     }
 
     /// Requests of a host that answers them only when a test says so.
@@ -321,22 +278,10 @@ mod tests {
         }
     }
 
-    /// A call that goes on until a test ends it, and what it returned.
-    struct Call<T> {
-        in_flight: InFlight,
-        task: Task<T>,
-    }
-
-    impl<T> Call<T> {
-        fn start(operation: impl Future<Output = Result<T, Error>> + Send + 'static) -> (Self, Progress<T>) {
-            let (in_flight, task) = (InFlight::default(), Task::default());
-            let started = task.start(&in_flight, || Ok(Box::pin(operation)));
-            (Self { in_flight, task }, started)
-        }
-
-        fn resume(&self) -> Progress<T> {
-            self.task.resume(&self.in_flight)
-        }
+    fn start<T>(operation: impl Future<Output = Result<T, Error>> + 'static) -> (Call<T>, Progress<T>) {
+        let call = Call::default();
+        let started = call.start(|| Ok(Box::pin(operation)));
+        (call, started)
     }
 
     /// The requests for one of which a call waits.
@@ -367,7 +312,7 @@ mod tests {
     fn a_call_waits_for_everything_that_is_joined() {
         let host = Arc::new(Requests::default());
         let requested = host.clone();
-        let (call, started) = Call::start(async move { Ok(join(requested.get(1), requested.get(2)).await) });
+        let (call, started) = start(async move { Ok(join(requested.get(1), requested.get(2)).await) });
         assert_eq!(requests(started), [1, 2]);
         assert_eq!(requests(call.resume()), [1, 2], "resumed early, it waits again");
         host.answer(1);
@@ -381,7 +326,7 @@ mod tests {
         for (ordered, expected) in [(false, [2, 1, 4, 3]), (true, [1, 2, 3, 4])] {
             let host = Arc::new(Requests::default());
             let requested = host.clone();
-            let (call, started) = Call::start(async move {
+            let (call, started) = start(async move {
                 let pages = stream::iter(1..=4).map(|page| requested.get(page));
                 Ok(match ordered {
                     true => pages.buffered(3).collect::<Vec<_>>().await,
@@ -403,30 +348,33 @@ mod tests {
     }
 
     #[test]
-    fn output_comes_before_waits() {
-        let host = Arc::new(Requests::default());
-        let requested = host.clone();
-        let (call, started) = Call::start(async move {
-            let (emitted, page) = join(offer(vec![7]), requested.get(1)).await;
-            emitted.map(|()| page)
+    fn a_future_can_wait_for_several_reasons() {
+        let (call, started) = start(async {
+            join(wait(vec![Wait::Output, Wait::Metrics]), yield_now()).await;
+            Ok(())
         });
-        assert!(matches!(started, Progress::Output(Buffer { length: 1, .. })));
-        assert_eq!(requests(call.resume()), [1]);
-        host.answer(1);
-        assert_eq!(done(call.resume()), 1);
+        let Progress::Waiting(waits) = started else {
+            panic!("expected a wait")
+        };
+        assert!(
+            matches!(waits[..], [Wait::Output, Wait::Metrics, Wait::Turn]),
+            "{waits:?}"
+        );
+        done(call.resume());
     }
 
     #[test]
-    fn output_is_offered_until_the_host_took_it() {
-        let (call, started) = Call::start(async {
-            // Polls the output without waiting for it, then waits for it in the same call
-            let output = pin!(offer(vec![7]));
-            let Either::Right((_, output)) = select(output, ready(())).await else {
-                return Err(Error::new("the host did not take the output yet"));
+    fn a_future_waits_until_the_host_resumed_the_call() {
+        let (call, started) = start(async {
+            // Polls the wait without waiting for it, then waits for it in the same call
+            let turn = pin!(yield_now());
+            let Either::Right((_, turn)) = select(turn, ready(())).await else {
+                return Err(Error::new("the host did not resume the call yet"));
             };
-            output.await
+            turn.await;
+            Ok(())
         });
-        assert!(matches!(started, Progress::Output(_)));
+        assert!(matches!(started, Progress::Waiting(_)));
         done(call.resume());
     }
 
@@ -434,9 +382,8 @@ mod tests {
     fn a_call_does_not_wait_for_what_it_dropped() {
         let host = Arc::new(Requests::default());
         let requested = host.clone();
-        let (call, started) = Call::start(async move {
-            // The output and request 1 lose against what is ready, request 2 against request 3
-            select(pin!(offer(vec![7])), ready(())).await;
+        let (call, started) = start(async move {
+            // Request 1 loses against what is ready, request 2 against request 3
             select(pin!(requested.get(1)), ready(())).await;
             select(pin!(requested.get(2)), pin!(requested.get(3))).await;
             Ok(requested.get(4).await)
@@ -451,7 +398,7 @@ mod tests {
     #[test]
     fn futures_of_a_call_wake_each_other() {
         // The receiver is polled before the sender sends, and nothing else resumes the call
-        let (call, started) = Call::start(async {
+        let (call, started) = start(async {
             let (sender, receiver) = oneshot::channel();
             let send = async {
                 yield_now().await;
@@ -467,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_call_must_wait_for_the_host() {
-        let (_, started) = Call::start(pending::<Result<(), Error>>());
+        let (_, started) = start(pending::<Result<(), Error>>());
         assert!(matches!(started, Progress::Failed(_)), "nothing would resume it");
     }
 }
