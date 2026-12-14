@@ -125,9 +125,9 @@ Each SDK implements the guest side of the contracts:
   the resource. It stays on its instance, so it can keep anything across an await, but no lock. This is inside the SDK:
   other languages can use a state machine.
 - **Tasks.** A task is the address of a function and the bytes of its argument; every instance has the same functions.
-  In Rust, `spawn` takes a function that captures nothing. Arguments, results and shared state are serialized with
-  serde, as JSON for now. The format is up to each SDK: the host sees only bytes. An instance keeps the shared values
-  that it loaded until it ends.
+  In Rust, `spawn` takes a function that captures nothing. Arguments, results, shared state and plan data are bytes, for
+  the SDK as well as for the host: the format is up to the extension. The SDK keeps the shared state that an instance
+  loaded until the instance ends.
 - **Yielding.** The context exposes `should_yield()`, which asks the host, and `yield_now()`. Extensions check it in
   their long loops; the SDK has none.
 - **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/*/*.fbs`, generated with a pinned
@@ -153,15 +153,13 @@ A scalar function and a table function without inputs (`Result<T>` stands for `R
 struct Double;
 
 impl ScalarFunction for Double {
-    type LocalState = ();
-
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_executor(_: &Metadata, _: &HostContext) -> Result<Self> { Ok(Self) }
+    async fn prepare_evaluator(_: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self> { Ok(Self) }
 
-    async fn evaluate(&self, _: &mut (), batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef> {
+    async fn evaluate(&mut self, batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef> {
         let values = batch.column(0).as_primitive::<Int64Type>();
         Ok(Arc::new(values.iter().map(|v| v.map(|v| 2 * v)).collect::<Int64Array>()))
     }
@@ -173,19 +171,19 @@ impl Function for Integers {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description> { /* one BigInt column */ }
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<()> {
-        let count = /* read `count` */;
-        cx.estimate(count as u64);
-        for first in (0..count).step_by(1024) {
-            cx.spawn(emit_integers, (first, count.min(first + 1024)))?;
+        let batches = /* read `batches` */;
+        for number in 0..batches {
+            cx.spawn(emit_integers, &number.to_le_bytes())?;
         }
         Ok(())
     }
 }
 
-async fn emit_integers((first, end): (i64, i64), cx: &mut Context) -> Result<()> {
-    cx.emit_batch(&batch_of(first..end)?).await?;
-    cx.progress((end - first) as u64);
-    Ok(())
+async fn emit_integers(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>> {
+    let number = i64::from_le_bytes(argument.try_into().map_err(|_| "the argument is no number")?);
+    cx.emit_batch(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
+    cx.progress(1024);
+    Ok(Vec::new())
 }
 
 dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
@@ -198,31 +196,31 @@ A function that does not need tasks has none: it emits from `run`. What it can n
 | Read an input | `next_batch(input)`, in `run` or in any number of tasks |
 | Run something at the same time | `spawn(function, argument)`; `.await` on the `Task` returns its result |
 | Find work while working | `spawn` in a task |
-| State that many tasks read | `share(&value)` returns a `Shared<T>` for their arguments, `load` the value, once per instance |
+| State that many tasks read | `share(bytes)` returns a number for their arguments, `load` the bytes, which the tasks of an instance have in common |
+| The settings or external sources in a task | `share(metadata.bytes())`, and `Metadata::parse` in the task |
 | As many readers or parts as the host has threads | `parallelism()` |
 | Wait for all tasks, e.g. before the next phase | `join_tasks()` |
 | At most n at once | The combinators of `futures` on the tasks, e.g. `try_for_each_concurrent` |
 
 Scalar functions have a trait of their own because their shape is fixed: every batch becomes one column. The SDK runs
-them like a table function: it creates `Self` with `prepare_executor`, shares it, and spawns as many evaluators as the
-host wants. So `Self` is serialized; what cannot be belongs to the local state. Each has a `LocalState`, e.g. a parser
-or a scratch buffer, and evaluates one batch at a time. It can be `()`, and `prepare_local_state` is then left out; with
-another type, leaving it out does not compile. The host decides how many evaluators there are and which batches they
-get, so results must not depend on the local state. If the host wants only one, or the function is serial, `run`
-evaluates the batches itself, without tasks.
+them like a table function: it spawns as many evaluators as the host wants, or is the only one itself if the host wants
+one or the function is serial. `Self` is an evaluator: `prepare_evaluator` creates it, and it evaluates one batch at a
+time, so it can keep a parser or a scratch buffer. The host decides how many evaluators there are and which batches they
+get, so results must not depend on them. What is expensive and the same for all, e.g. a model that is downloaded, is
+prepared once by `prepare_call`. The evaluators get its bytes, which are shared.
 
-What the compiler checks:
+A task is a function or a closure that captures nothing, which the compiler checks. What it needs is in its argument.
 
-- A task is a function or a closure that captures nothing. What it needs is its argument.
-- Arguments, results and shared values implement `Serialize` and `DeserializeOwned` of the serde that `dbdcx`
-  re-exports. Types of an extension derive them with `#[serde(crate = "dbdcx::serde")]`. Like with Arrow, another copy
-  of serde, e.g. from the crate universe of an extension, has other traits.
+The SDK has no serialization, only bytes in and out, so it does not choose a format for extensions or bring crates for
+it. A few numbers need none, e.g. `to_le_bytes`. JSON or another format of serde fits structures. Large state is best
+flat, e.g. a sorted array or Arrow IPC: `load` returns an aligned `Buffer`, which can be read in place, while everything
+else is deserialized by every task.
 
 Batches are Arrow record batches: `next_batch` decodes them without a copy, `emit_batch` encodes an output. `evaluate`
 gets a `Reporter`, so it can wait on HTTP and report, but not emit; the SDK emits the column and checks that it has one
 value per row. `describe_call` gets a `HostContext` (HTTP, external sources and yielding), so reading, emitting or
-spawning while planning does not compile. It may infer the schema over HTTP and leave what it found with `Description::with_plan`, which `run` reads with
-`Metadata::plan`.
+spawning while planning does not compile. It may infer the schema over HTTP and leave what it found as `plan_data` in
+the description, which `run` reads with `Metadata::plan_data`.
 
 External sources are arguments that the host reads. `Metadata::external_sources` returns those of an argument, and the
 `HostContext` opens them:
@@ -237,8 +235,8 @@ let mut stream = cx.stream_external_source(&sources[0]).await?; // also without 
 while let Some(piece) = stream.next().await? { /* … */ }
 ```
 
-An `ExternalSource` can be in the argument of a task, e.g. with the number of a row group. Each task opens it for
-itself.
+A task gets the metadata and the number of the source, e.g. with the number of a row group. Each task opens the source
+for itself.
 
 C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines and
 `DBDCX_TABLE("integers", Integers)`.

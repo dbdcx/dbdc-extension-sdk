@@ -26,32 +26,28 @@
 //!
 //! What can run at the same time is a task, [`Context::spawn`]. The host decides where tasks run and how many at a time.
 //! A task is a function, not a closure: it gets an argument and returns a result. They go to another instance and back, so
-//! they are serialized with serde. State that many tasks read is [shared](Context::share) instead, and
-//! [loaded](Context::load) once per instance:
+//! they are bytes, in whatever format the extension chooses. State that many tasks read is [shared](Context::share)
+//! instead, and [loaded](Context::load) by each of them:
 //!
 //! ```
 //! # use dbdcx::Error;
-//! # use dbdcx::functions::{Context, Shared};
-//! use dbdcx::serde::{Deserialize, Serialize};
-//!
-//! #[derive(Serialize, Deserialize)]
-//! #[serde(crate = "dbdcx::serde")]
-//! struct Weights {
-//!     factors: Vec<f64>,
+//! # use dbdcx::functions::Context;
+//! /// How often the byte is in the shared text.
+//! async fn count(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+//!     let (byte, text) = argument.split_first().ok_or("the argument is empty")?;
+//!     let text = u32::from_le_bytes(text.try_into().map_err(|_| "the argument has no shared state")?);
+//!     let text = cx.load(text).await?;
+//!     let count = text.iter().filter(|other| *other == byte).count() as u64;
+//!     Ok(count.to_le_bytes().to_vec())
 //! }
 //!
-//! async fn weigh((weights, part): (Shared<Weights>, f64), cx: &mut Context) -> Result<f64, Error> {
-//!     let weights = cx.load(weights).await?;
-//!     Ok(weights.factors.iter().map(|factor| factor * part).sum())
-//! }
-//!
-//! async fn total(weights: &Weights, parts: &[f64], cx: &mut Context) -> Result<f64, Error> {
-//!     let weights = cx.share(weights)?;
-//!     let tasks = parts.iter().map(|part| cx.spawn(weigh, (weights, *part)));
-//!     let tasks: Vec<_> = tasks.collect::<Result<_, _>>()?;
-//!     let mut total = 0.0;
+//! async fn count_vowels(text: &str, cx: &mut Context) -> Result<u64, Error> {
+//!     let text = cx.share(text.as_bytes())?.to_le_bytes();
+//!     let tasks = b"aeiou".map(|vowel| cx.spawn(count, &[&[vowel], &text[..]].concat()));
+//!     let mut total = 0;
 //!     for task in tasks {
-//!         total += task.await?;
+//!         let count = task?.await?;
+//!         total += u64::from_le_bytes(count.as_slice().try_into().map_err(|_| "a task returned no count")?);
 //!     }
 //!     Ok(total)
 //! }
@@ -63,10 +59,10 @@
 //! # use dbdcx::Error;
 //! # use dbdcx::functions::Context;
 //! fn start(cx: &Context, captured: i64) -> Result<(), Error> {
-//!     cx.spawn(move |_: (), _: &mut Context| async move { Ok(captured) }, ())?;
+//!     cx.spawn(async move |_: &[u8], _: &mut Context| Ok(captured.to_le_bytes().to_vec()), &[])?;
 //!     Ok(())
 //! }
-//! # let _ = start(&Context::default(), 1);
+//! # let _ = start as fn(&Context, i64) -> Result<(), Error>;
 //! ```
 //!
 //! # Waiting
@@ -94,19 +90,17 @@ mod interfaces;
 mod model;
 mod scalar;
 mod tasks;
-mod transfer;
 
 use std::future::Future;
 use std::mem;
 use std::ops::{Deref, DerefMut};
-use std::rc::Rc;
 
 use arrow_array::RecordBatch;
+use arrow_buffer::Buffer;
 
 pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind, Unit, read_batch};
 pub use scalar::ScalarFunction;
-pub use tasks::{Shared, Task};
-pub use transfer::Transfer;
+pub use tasks::Task;
 
 use crate::bindings::dbdcx::functions::execution::{self, BatchState};
 use crate::bindings::dbdcx::functions::types as wit;
@@ -124,7 +118,7 @@ pub trait Function: 'static {
     /// or over HTTP.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
-    /// Executes one call. It is done when this function and all tasks are. [`Metadata::plan`] returns what
+    /// Executes one call. It is done when this function and all tasks are. [`Metadata::plan_data`] is what
     /// `describe_call` left for the execution.
     ///
     /// Breaking inputs come first: the function reads each to its end before it reads a pipelined one or emits.
@@ -328,25 +322,25 @@ impl Context {
         self.settle().await;
     }
 
-    /// Runs a function as a task, at the same time as this one if the host has a thread for it. `.await` on the [`Task`] returns its result.
-    pub fn spawn<A, R, F>(&self, function: F, argument: A) -> Result<Task<R>, Error>
+    /// Runs a function as a task, at the same time as this one if the host has a thread for it. The host copies the
+    /// argument. `.await` on the [`Task`] returns its result.
+    pub fn spawn<F>(&self, function: F, argument: &[u8]) -> Result<Task, Error>
     where
-        A: Transfer,
-        R: Transfer,
-        F: AsyncFn(A, &mut Context) -> Result<R, Error> + Copy + 'static,
+        F: AsyncFn(&[u8], &mut Context) -> Result<Vec<u8>, Error> + Copy + 'static,
     {
         tasks::spawn(function, argument)
     }
 
-    /// Shares a value with tasks, which get the [`Shared`] in their argument and [load](Self::load) it. For what is too
-    /// large to be in every argument. The host keeps a serialized copy until the call ends.
-    pub fn share<T: Transfer>(&self, value: &T) -> Result<Shared<T>, Error> {
-        tasks::share(value)
+    /// Shares bytes with tasks: for what is too large to be in every argument. Returns their number, which tasks get in
+    /// their argument and [load](Self::load). The host keeps a copy until the call ends.
+    pub fn share(&self, state: &[u8]) -> Result<u32, Error> {
+        tasks::share(state)
     }
 
-    /// Returns a shared value. Every instance deserializes it once, and its tasks use the same one.
-    pub async fn load<T: Transfer>(&self, shared: Shared<T>) -> Result<Rc<T>, Error> {
-        tasks::load(shared).await
+    /// Returns shared bytes. An instance gets them once, aligned to 16 bytes, and its tasks use the same ones. So flat
+    /// formats like Arrow IPC can be read in place.
+    pub async fn load(&self, state: u32) -> Result<Buffer, Error> {
+        tasks::load(state).await
     }
 
     /// Waits until every task is finished that was spawned here, and those that they spawned.

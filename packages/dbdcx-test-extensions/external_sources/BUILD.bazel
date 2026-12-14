@@ -8,6 +8,7 @@ dbdcx_rust(
     crate_name = "dbdcx_external_sources",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/dbdcx-test-extensions/common",
         "@crates//:arrow-array",
         "@crates//:arrow-schema",
     ],

@@ -25,18 +25,21 @@ impl Function for Integers {
     }
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let count = metadata.setting_i64("count").ok_or("set count")?;
-        for first in (0..count).step_by(1024) {
-            cx.spawn(emit_integers, (first, count.min(first + 1024)))?;
+        let batches = metadata.setting_i64("batches").ok_or("set batches")?;
+        for number in 0..batches {
+            cx.spawn(emit_integers, &number.to_le_bytes())?;
         }
         Ok(())
     }
 }
 
-async fn emit_integers((first, end): (i64, i64), cx: &mut Context) -> Result<(), Error> {
-    let values = Arc::new(Int64Array::from_iter_values(first..end)) as ArrayRef;
+/// A task. Its argument and its result are bytes, because it may run on another instance.
+async fn emit_integers(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let number = i64::from_le_bytes(argument.try_into().map_err(|_| "the argument is no number")?);
+    let values = Arc::new(Int64Array::from_iter_values(number * 1024..(number + 1) * 1024)) as ArrayRef;
     let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
-    cx.emit_batch(&batch).await
+    cx.emit_batch(&batch).await?;
+    Ok(Vec::new())
 }
 
 dbdcx::export! { table "integers" => Integers }
@@ -79,9 +82,9 @@ async def probe(table, cx):
 
 ## Build And Test
 
-The repository builds with [Bazel](https://bazel.build), which downloads the toolchains and the browsers. On Linux it also
-needs an installed clang and lld, and the [libraries of WebKit](.github/actions/install-webkit-libraries) for the browser
-tests.
+The repository builds with [Bazel](https://bazel.build), which downloads the toolchains and the browsers. On Linux it
+also needs an installed clang and lld, and the [libraries of WebKit](.github/actions/install-webkit-libraries) for the
+browser tests.
 
 ```
 bazel test //...                                    # natively, and in Chromium, Firefox and WebKit

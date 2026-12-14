@@ -4,25 +4,14 @@ use std::collections::BTreeSet;
 
 use arrow_array::{Int64Array, RecordBatch};
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, HostContext, InputDescriptor, Metadata, Shared};
-use dbdcx::serde::{Deserialize, Serialize};
-use dbdcx_test_extension_common::{fetch_page, no_columns, setting};
+use dbdcx::functions::{Context, Description, Function, HostContext, InputDescriptor, Metadata};
+use dbdcx_test_extension_common::{fetch_page, from_bytes, no_columns, numbers, setting, to_bytes};
 
 /// The values of an input batch.
 fn values(batch: &RecordBatch) -> Result<&[i64], Error> {
     let column = batch.columns().first();
     let column = column.and_then(|column| column.as_any().downcast_ref::<Int64Array>());
     Ok(column.ok_or("the input has no BigInt column")?.values())
-}
-
-/// What sum_rows adds up, per reader and then in total.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(crate = "dbdcx::serde")]
-struct Totals {
-    sum: i64,
-    rows: u64,
-    batches: u64,
-    readers: u64,
 }
 
 /// Adds up its breaking input, with as many readers as the host wants, and emits
@@ -46,47 +35,41 @@ impl Function for SumRows {
         if setting(metadata, "emit_early")? == 1 {
             cx.emit(b"too early".to_vec()).await?;
         }
-        let mut totals = Totals::default();
+        // The sum, and the numbers of rows, batches and readers
+        let mut totals = [0u64; 4];
         if setting(metadata, "serial")? == 1 {
-            totals = sum_input((), cx).await?;
+            totals = from_bytes(&sum_input(&[], cx).await?)?;
         } else {
             let readers: Vec<_> = (0..cx.parallelism())
-                .map(|_| cx.spawn(sum_input, ()))
+                .map(|_| cx.spawn(sum_input, &[]))
                 .collect::<Result<_, _>>()?;
             for reader in readers {
-                let part = reader.await?;
-                totals.sum += part.sum;
-                totals.rows += part.rows;
-                totals.batches += part.batches;
-                totals.readers += part.readers;
+                let part: [u64; 4] = from_bytes(&reader.await?)?;
+                for (total, part) in totals.iter_mut().zip(part) {
+                    *total = total.wrapping_add(part);
+                }
             }
         }
-        let Totals {
-            sum,
-            rows,
-            batches,
-            readers,
-        } = totals;
+        let [sum, rows, batches, readers] = totals;
+        let sum = sum as i64;
         let output = format!("sum {sum}, {rows} rows, {batches} batches, {readers} readers");
         cx.emit(output.into_bytes()).await
     }
 }
 
-async fn sum_input((): (), cx: &mut Context) -> Result<Totals, Error> {
-    let mut totals = Totals {
-        readers: 1,
-        ..Totals::default()
-    };
+/// The totals of one reader. The sum can be negative: it wraps around like that of signed numbers.
+async fn sum_input(_: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let (mut sum, mut rows, mut batches) = (0i64, 0, 0);
     while let Some(batch) = cx.next_batch(0).await? {
-        totals.sum += values(&batch)?.iter().sum::<i64>();
-        totals.rows += batch.num_rows() as u64;
-        totals.batches += 1;
+        sum += values(&batch)?.iter().sum::<i64>();
+        rows += batch.num_rows() as u64;
+        batches += 1;
         cx.progress(batch.num_rows() as u64);
     }
-    Ok(totals)
+    Ok(to_bytes([sum as u64, rows, batches, 1]))
 }
 
-/// A build and a probe side: collects the breaking input 1 in tasks, builds the set of its values, shares it, and emits
+/// A build and a probe side: collects the breaking input 1 in tasks, shares the set of its values, sorted, and emits
 /// every value of the pipelined input 0 that is in the set. Setting: `probe_first`, 1 to read input 0 before the end of
 /// input 1, which is a mistake.
 pub struct EnrichRows;
@@ -104,36 +87,43 @@ impl Function for EnrichRows {
             cx.next_batch(0).await?;
         }
         let builds: Vec<_> = (0..cx.parallelism())
-            .map(|_| cx.spawn(collect, 1))
+            .map(|_| cx.spawn(collect, &to_bytes([1])))
             .collect::<Result<_, _>>()?;
         let mut set = BTreeSet::new();
         for build in builds {
-            set.extend(build.await?);
+            set.extend(numbers(&build.await?)?);
         }
-        let set = cx.share(&set)?;
+        let set = cx.share(&set.into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
         for _ in 0..cx.parallelism() {
-            cx.spawn(probe, set)?;
+            cx.spawn(probe, &to_bytes([set.into()]))?;
         }
         Ok(())
     }
 }
 
-async fn collect(input: u32, cx: &mut Context) -> Result<Vec<i64>, Error> {
+/// The values of an input, as the bits of signed numbers.
+async fn collect(input: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [input] = from_bytes(input)?;
     let mut collected = Vec::new();
-    while let Some(batch) = cx.next_batch(input).await? {
-        collected.extend(values(&batch)?);
+    while let Some(batch) = cx.next_batch(input as u32).await? {
+        collected.extend(values(&batch)?.iter().flat_map(|value| value.to_le_bytes()));
     }
     Ok(collected)
 }
 
-async fn probe(set: Shared<BTreeSet<i64>>, cx: &mut Context) -> Result<(), Error> {
-    let set = cx.load(set).await?;
+/// Searches the shared set in place: it is a sorted array.
+async fn probe(set: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [set] = from_bytes(set)?;
+    let set = cx.load(set as u32).await?;
+    let set = set.typed_data::<u64>();
     while let Some(batch) = cx.next_batch(0).await? {
-        for value in values(&batch)?.iter().filter(|value| set.contains(value)) {
-            cx.emit(value.to_string().into_bytes()).await?;
+        for value in values(&batch)? {
+            if set.binary_search(&(*value as u64)).is_ok() {
+                cx.emit(value.to_string().into_bytes()).await?;
+            }
         }
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Pipelined: fetches `http://mock/pages/<value>` for every value and emits `<value>: <body>`.
@@ -149,13 +139,13 @@ impl Function for FetchRows {
 
     async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
         for _ in 0..cx.parallelism() {
-            cx.spawn(fetch_rows, ())?;
+            cx.spawn(fetch_rows, &[])?;
         }
         Ok(())
     }
 }
 
-async fn fetch_rows((): (), cx: &mut Context) -> Result<(), Error> {
+async fn fetch_rows(_: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
     while let Some(batch) = cx.next_batch(0).await? {
         for value in values(&batch)? {
             let page = u32::try_from(*value).map_err(|_| Error::new(format!("there is no page {value}")))?;
@@ -164,7 +154,7 @@ async fn fetch_rows((): (), cx: &mut Context) -> Result<(), Error> {
         }
         cx.progress(batch.num_rows() as u64);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.

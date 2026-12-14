@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use super::{Error, task};
 use crate::bindings::dbdcx::runtime::external_sources::{
     self as wit, NextState, OpenState, ReadState, SizeState, SkipState, SourceError,
@@ -16,8 +14,7 @@ const CHUNK: usize = 65_536;
 pub const MAX_READ: u32 = 8 << 20;
 
 /// An external source of the call site, from [`Metadata::external_sources`](crate::functions::Metadata::external_sources).
-/// Tasks can get it in their argument.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalSource {
     pub(crate) binding: u32,
     pub(crate) index: u32,

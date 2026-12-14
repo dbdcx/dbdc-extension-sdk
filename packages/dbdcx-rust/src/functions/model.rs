@@ -8,7 +8,6 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx_schemas::{functions as fb, runtime};
 use flatbuffers::FlatBufferBuilder;
 
-use super::transfer::{Transfer, decode, encode};
 use crate::runtime::Error;
 use crate::runtime::external_sources::ExternalSource;
 
@@ -91,7 +90,9 @@ pub struct Description {
     pub metrics: Vec<MetricDescriptor>,
     /// What the progress counts that the function reports
     pub progress: Unit,
-    /// From [`with_plan`](Self::with_plan)
+    /// What the execution needs of planning, for [`Metadata::plan_data`], e.g. the columns that were inferred. The format
+    /// is up to the extension. It may be cached with the plan and used in other runtimes of the same extension version: no
+    /// handles, bindings or secret values.
     pub plan_data: Option<Vec<u8>>,
 }
 
@@ -108,13 +109,6 @@ impl Description {
     /// JSON, use [`from_schema`](Self::from_schema) with one column named `result`.
     pub fn scalar(result: DataType) -> Result<Self, Error> {
         Self::from_schema(&Schema::new(vec![Field::new(RESULT, result, true)]))
-    }
-
-    /// Adds what the execution needs of planning, for [`Metadata::plan`], e.g. the columns that were inferred. It may be
-    /// cached with the plan and used in other runtimes of the same extension version: no handles, bindings or secret values.
-    pub fn with_plan(mut self, plan: &impl Transfer) -> Result<Self, Error> {
-        self.plan_data = Some(encode(plan)?);
-        Ok(self)
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -184,7 +178,8 @@ pub struct Metadata {
 }
 
 impl Metadata {
-    pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
+    /// The metadata with these [bytes](Self::bytes), e.g. in a task that needs the settings or the external sources.
+    pub fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
         fb::root_as_metadata(&bytes).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
         Ok(Self { bytes })
     }
@@ -194,6 +189,7 @@ impl Metadata {
         fb::root_as_metadata(&self.bytes).expect("parse verified the metadata")
     }
 
+    /// For tasks, see [`parse`](Self::parse).
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -203,10 +199,9 @@ impl Metadata {
         self.root().name().unwrap_or_default()
     }
 
-    /// In the execution: what `describe_call` left with [`Description::with_plan`]; an error if it left nothing.
-    pub fn plan<T: Transfer>(&self) -> Result<T, Error> {
-        let plan = self.root().plan_data();
-        decode(plan.ok_or("the call has no plan data")?.bytes())
+    /// In the execution: the plan data of the description; None if it has none.
+    pub fn plan_data(&self) -> Option<&[u8]> {
+        self.root().plan_data().map(|data| data.bytes())
     }
 
     /// The settings in effect for the call site: one row, one column per setting.

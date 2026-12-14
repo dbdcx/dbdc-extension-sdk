@@ -5,8 +5,10 @@
 //! reports.
 
 use dbdcx::Error;
-use dbdcx::functions::{Context, Description, Function, HostContext, Metadata, Shared, Unit};
-use dbdcx_test_extension_common::{fetch_page, no_columns, setting, small_setting, spin_until_yield_requested};
+use dbdcx::functions::{Context, Description, Function, HostContext, Metadata, Unit};
+use dbdcx_test_extension_common::{
+    fetch_page, from_bytes, no_columns, setting, small_setting, spin_until_yield_requested, to_bytes,
+};
 use futures::stream::{self, TryStreamExt};
 
 /// Metric of wait_for_yield_request: how often it yielded.
@@ -27,17 +29,18 @@ impl Function for FetchPages {
         let pages = small_setting(metadata, "pages")?;
         cx.estimate(pages.into());
         for page in 0..pages {
-            cx.spawn(emit_page, page)?;
+            cx.spawn(emit_page, &to_bytes([page.into()]))?;
         }
         Ok(())
     }
 }
 
-async fn emit_page(page: u32, cx: &mut Context) -> Result<(), Error> {
-    let page = fetch_page(cx, page).await?;
+async fn emit_page(page: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [page] = from_bytes(page)?;
+    let page = fetch_page(cx, page as u32).await?;
     cx.emit(page.into_bytes()).await?;
     cx.progress(1);
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Like `fetch_pages`, but without tasks: fetches `ahead` pages at the same time and emits each when it is there.
@@ -74,20 +77,21 @@ impl Function for WaitForYieldRequest {
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
         let tasks = small_setting(metadata, "tasks")?;
         if tasks == 0 {
-            return wait_for_yield_request((), cx).await;
+            return wait_for_yield_request(&[], cx).await.map(drop);
         }
         for _ in 0..tasks {
-            cx.spawn(wait_for_yield_request, ())?;
+            cx.spawn(wait_for_yield_request, &[])?;
         }
         Ok(())
     }
 }
 
-async fn wait_for_yield_request((): (), cx: &mut Context) -> Result<(), Error> {
+async fn wait_for_yield_request(_: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
     spin_until_yield_requested(cx);
     cx.add_metric(YIELDS, 1);
     cx.yield_now().await;
-    cx.emit(b"yielded".to_vec()).await
+    cx.emit(b"yielded".to_vec()).await?;
+    Ok(Vec::new())
 }
 
 /// Work that is found while working: a binary tree of tasks, each of which emits its path, e.g. `0/1`, and spawns its
@@ -100,19 +104,24 @@ impl Function for WalkTree {
     }
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        cx.spawn(visit, (setting(metadata, "depth")?, "0".to_owned()))?;
+        cx.spawn(visit, format!("{} 0", setting(metadata, "depth")?).as_bytes())?;
         cx.join_tasks().await;
         cx.emit(b"done".to_vec()).await
     }
 }
 
-async fn visit((depth, path): (u64, String), cx: &mut Context) -> Result<(), Error> {
+/// The argument is `<depth> <path>`.
+async fn visit(node: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let node = str::from_utf8(node).ok().and_then(|node| node.split_once(' '));
+    let (depth, path) = node.ok_or("the argument is no node")?;
+    let depth: u64 = depth.parse().map_err(|_| "the depth is no number")?;
     if depth > 0 {
         for child in 0..2 {
-            cx.spawn(visit, (depth - 1, format!("{path}/{child}")))?;
+            cx.spawn(visit, format!("{} {path}/{child}", depth - 1).as_bytes())?;
         }
     }
-    cx.emit(path.into_bytes()).await
+    cx.emit(path.as_bytes().to_vec()).await?;
+    Ok(Vec::new())
 }
 
 /// Shares the numbers from 0, adds them up in tasks and emits the sum of their results. Settings: `numbers`, `parts`.
@@ -125,21 +134,24 @@ impl Function for SumShared {
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
         let (numbers, parts) = (setting(metadata, "numbers")?, small_setting(metadata, "parts")?);
-        let numbers = cx.share(&(0..numbers).collect::<Vec<_>>())?;
+        let numbers = cx.share(&(0..numbers).flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
         let tasks: Vec<_> = (0..parts)
-            .map(|part| cx.spawn(sum_part, (numbers, part, parts)))
+            .map(|part| cx.spawn(sum_part, &to_bytes([numbers, part, parts].map(u64::from))))
             .collect::<Result<_, _>>()?;
         let mut sum = 0;
         for task in tasks {
-            sum += task.await?;
+            let [part] = from_bytes(&task.await?)?;
+            sum += part;
         }
         cx.emit(sum.to_string().into_bytes()).await
     }
 }
 
-async fn sum_part((numbers, part, parts): (Shared<Vec<u64>>, u32, u32), cx: &mut Context) -> Result<u64, Error> {
-    let numbers = cx.load(numbers).await?;
-    Ok(numbers.iter().skip(part as usize).step_by(parts as usize).sum())
+async fn sum_part(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [numbers, part, parts] = from_bytes(argument)?;
+    let numbers = cx.load(numbers as u32).await?;
+    let numbers = numbers.typed_data::<u64>().iter();
+    Ok(to_bytes([numbers.skip(part as usize).step_by(parts as usize).sum()]))
 }
 
 /// The last of three tasks fails, after the others waited for a page.
@@ -152,17 +164,18 @@ impl Function for FailInTask {
 
     async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
         for task in 0..3 {
-            cx.spawn(fail_third, task)?;
+            cx.spawn(fail_third, &to_bytes([task]))?;
         }
         Ok(())
     }
 }
 
-async fn fail_third(task: u32, cx: &mut Context) -> Result<(), Error> {
-    fetch_page(cx, task).await?;
+async fn fail_third(task: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [task] = from_bytes(task)?;
+    fetch_page(cx, task as u32).await?;
     match task {
         2 => Err(Error::new("the third task fails")),
-        _ => Ok(()),
+        _ => Ok(Vec::new()),
     }
 }
 

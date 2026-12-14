@@ -1,4 +1,5 @@
-//! Shared by the test extensions: settings, descriptions without columns, pages of the mock server and spinning.
+//! Shared by the test extensions: settings, descriptions without columns, the bytes that tasks
+//! exchange, pages of the mock server and spinning.
 
 use std::hint::spin_loop;
 
@@ -23,6 +24,25 @@ pub fn setting(metadata: &Metadata, name: &str) -> Result<u64, Error> {
 /// The same as a smaller number.
 pub fn small_setting(metadata: &Metadata, name: &str) -> Result<u32, Error> {
     u32::try_from(setting(metadata, name)?).map_err(|_| Error::new(format!("setting {name} is too large")))
+}
+
+/// Numbers as the argument or the result of a task.
+pub fn to_bytes<const N: usize>(numbers: [u64; N]) -> Vec<u8> {
+    numbers.map(u64::to_le_bytes).concat()
+}
+
+/// All numbers in these bytes.
+pub fn numbers(bytes: &[u8]) -> Result<Vec<u64>, Error> {
+    match bytes.as_chunks() {
+        (numbers, []) => Ok(numbers.iter().copied().map(u64::from_le_bytes).collect()),
+        _ => Err(Error::new("the bytes are no numbers")),
+    }
+}
+
+/// The same if there must be this many.
+pub fn from_bytes<const N: usize>(bytes: &[u8]) -> Result<[u64; N], Error> {
+    let numbers = numbers(bytes)?.try_into();
+    numbers.map_err(|_| Error::new(format!("the bytes are not {N} numbers")))
 }
 
 /// Spins until the host wants its thread back.

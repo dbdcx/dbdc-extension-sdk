@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{Context, Description, Function, HostContext, Metadata};
-use dbdcx_test_extension_common::{fetch_page, no_columns, small_setting};
+use dbdcx_test_extension_common::{fetch_page, from_bytes, no_columns, small_setting, to_bytes};
 
 /// Runs `phases` phases one after the other. Each has two tasks, which emit `phase <number>`; the next one begins when
 /// both are finished. Setting: `phases`.
@@ -19,7 +19,8 @@ impl Function for Phases {
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
         for phase in 1..=small_setting(metadata, "phases")? {
-            let tasks = [cx.spawn(emit_phase, phase)?, cx.spawn(emit_phase, phase)?];
+            let phase = to_bytes([phase.into()]);
+            let tasks = [cx.spawn(emit_phase, &phase)?, cx.spawn(emit_phase, &phase)?];
             for task in tasks {
                 task.await?;
             }
@@ -28,8 +29,10 @@ impl Function for Phases {
     }
 }
 
-async fn emit_phase(phase: u32, cx: &mut Context) -> Result<(), Error> {
-    cx.emit(format!("phase {phase}").into_bytes()).await
+async fn emit_phase(phase: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [phase] = from_bytes(phase)?;
+    cx.emit(format!("phase {phase}").into_bytes()).await?;
+    Ok(Vec::new())
 }
 
 /// Waits on HTTP before a task, in the task and after it, and emits the pages in this order.
@@ -42,15 +45,17 @@ impl Function for FetchAroundTask {
 
     async fn run(_: &Metadata, cx: &mut Context) -> Result<(), Error> {
         let before = fetch_page(cx, 0).await?;
-        let during = cx.spawn(fetch, 1)?.await?;
+        let during = cx.spawn(fetch, &to_bytes([1]))?.await?;
+        let during = String::from_utf8_lossy(&during);
         cx.yield_now().await;
         let after = fetch_page(cx, 2).await?;
         cx.emit(format!("{before}, {during}, {after}").into_bytes()).await
     }
 }
 
-async fn fetch(page: u32, cx: &mut Context) -> Result<String, Error> {
-    fetch_page(cx, page).await
+async fn fetch(page: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [page] = from_bytes(page)?;
+    fetch_page(cx, page as u32).await.map(String::into_bytes)
 }
 
 /// Infers its schema: `describe_call` fetches page 0, yields, names the output column after the page and leaves the
@@ -62,12 +67,15 @@ impl Function for InferSchema {
         let page = fetch_page(cx, 0).await?;
         cx.yield_now().await;
         let schema = Schema::new(vec![Field::new(&page, DataType::Utf8, false)]);
-        Description::from_schema(&schema)?.with_plan(&page)
+        Ok(Description {
+            plan_data: Some(page.into_bytes()),
+            ..Description::from_schema(&schema)?
+        })
     }
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let page: String = metadata.plan()?;
-        cx.emit(format!("planned {page}").into_bytes()).await
+        let page = metadata.plan_data().ok_or("the plan data is missing")?;
+        cx.emit([b"planned ", page].concat()).await
     }
 }
 

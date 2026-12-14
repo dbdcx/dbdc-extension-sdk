@@ -38,13 +38,14 @@ memories of their own.
 ## What Tasks Share
 
 The argument and the result of a task are bytes, which go through the host. State that many tasks read does too: `share`
-gives the host its bytes, and every instance gets them once and deserializes them once. So nothing depends on where a
-task runs, and every instance can have a memory of its own.
+gives the host its bytes, and every instance gets them once. So nothing depends on where a task runs, and every instance
+can have a memory of its own.
 
 The alternative was to share the whole memory of `run` with its tasks, as a copy or a copy-on-write mapping for every
 instance. Pointers stay valid then, and nothing is serialized. But the host needs snapshots, what tasks write into the
-state is lost silently, and browsers copy the whole heap for every worker. What explicit state costs: it is
-deserialized in every instance, which has a copy of it. Flat layouts help, e.g. sorted arrays instead of trees.
+state is lost silently, and browsers copy the whole heap for every worker. What explicit state costs: every instance has
+a copy of it, and deserializes it. Flat layouts avoid the latter, e.g. sorted arrays instead of trees: tasks read them
+in place.
 
 Today every instance of a runtime still uses the same memory. The contract does not rely on it, because shared memories
 are the weakest part of Wasmtime: they have [known gaps](https://github.com/bytecodealliance/wasmtime/issues/4245),

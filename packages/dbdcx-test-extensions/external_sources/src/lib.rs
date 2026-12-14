@@ -7,6 +7,7 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::functions::{Context, Description, Function, HostContext, Metadata, Unit};
 use dbdcx::runtime::external_sources::ExternalSource;
+use dbdcx_test_extension_common::{from_bytes, to_bytes};
 
 /// The bytes of a read of read_external_sources: no divisor of the sizes in the tests.
 const PIECE: u32 = 30_011;
@@ -60,34 +61,39 @@ impl Function for ReadExternalSources {
         };
         let line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
         let column = String::from_utf8_lossy(line).into_owned();
-        let description = Description {
+        Ok(Description {
+            plan_data: Some(column.clone().into_bytes()),
             progress: Unit::Items,
             ..Description::from_schema(&Schema::new(vec![Field::new(&column, DataType::Utf8, false)]))?
-        };
-        description.with_plan(&column)
+        })
     }
 
     async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let column: String = metadata.plan()?;
-        let sources = metadata.external_sources(0)?;
-        cx.estimate(sources.len() as u64);
-        for source in sources {
-            cx.spawn(read_source, (source, column.clone()))?;
+        let sources = metadata.external_sources(0)?.len() as u32;
+        cx.estimate(sources.into());
+        let metadata = cx.share(metadata.bytes())?;
+        for source in 0..sources {
+            cx.spawn(read_source, &to_bytes([metadata, source].map(u64::from)))?;
         }
         Ok(())
     }
 }
 
-async fn read_source((source, column): (ExternalSource, String), cx: &mut Context) -> Result<(), Error> {
-    let source = &source;
+/// Gets the metadata of the call, which are shared, and the number of the source.
+async fn read_source(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let [metadata, source] = from_bytes(argument)?;
+    let metadata = Metadata::parse(cx.load(metadata as u32).await?.to_vec())?;
+    let column = metadata.plan_data().ok_or("the plan data is missing")?;
+    let sources = metadata.external_sources(0)?;
+    let source = sources.get(source as usize).ok_or("there is no such source")?;
     let content = read_stream(cx, source).await?;
     if source.random_access && read_pieces(cx, source).await? != content {
         return Err(Error::new("the reader and the stream return different bytes"));
     }
     let row = format!("{}: {}", source.path, String::from_utf8_lossy(&content));
-    emit_row(cx, &column, &row).await?;
+    emit_row(cx, &String::from_utf8_lossy(column), &row).await?;
     cx.progress(1);
-    Ok(())
+    Ok(Vec::new())
 }
 
 async fn emit_row(cx: &mut Context, column: &str, value: &str) -> Result<(), Error> {

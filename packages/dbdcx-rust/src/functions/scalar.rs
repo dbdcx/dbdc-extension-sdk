@@ -3,97 +3,84 @@
 use std::future::Future;
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_buffer::Buffer;
 use arrow_schema::{Field, Schema};
-use std::any::Any;
 use std::sync::Arc;
 
 use super::model::{Description, Metadata, RESULT};
-use super::{Context, HostContext, Reporter, Shared, Transfer};
+use super::{Context, HostContext, Reporter};
 use crate::runtime::Error;
 
-/// A scalar function: one value per row. `Self` is what every evaluation needs, e.g. a model. Registered with
-/// `scalar "name" => Type` in [`export!`](crate::export).
+/// A scalar function: one value per row. `Self` is an evaluator, which evaluates one batch at a time and can keep what it
+/// needs between them, e.g. a parser or a scratch buffer. Registered with `scalar "name" => Type` in
+/// [`export!`](crate::export).
 ///
-/// The host evaluates several batches at the same time, unless the function is serial. Then `Self` is created once and
-/// [shared](Context::share), so it is serialized. What cannot be belongs to the `LocalState`.
-pub trait ScalarFunction: Transfer {
-    /// What is kept between the batches of one evaluator, e.g. a parser or a scratch buffer; `()` for none. An evaluator
-    /// evaluates one batch at a time. The host chooses how many there are and their batches, so results must not depend
-    /// on them.
-    type LocalState: 'static;
-
+/// The host chooses how many evaluators there are and their batches, so results must not depend on them. A serial function
+/// has one.
+pub trait ScalarFunction: Sized + 'static {
     /// Planning one call, like `Function::describe_call`: [`Description::scalar`] with the type of the result. Its
     /// `inputs` can have one descriptor, `InputDescriptor::pipelined().serial()`, to evaluate one batch at a time.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
-    /// Creates what every evaluation needs. Called once per call.
-    fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Self, Error>>;
-
-    /// The state of a new evaluator. Can be left out if `LocalState` is `()`.
-    fn prepare_local_state(&self, _cx: &HostContext) -> impl Future<Output = Result<Self::LocalState, Error>> {
-        async { no_state() }
+    /// What is expensive and the same for every evaluator, e.g. a model that is downloaded. Called once per call; the
+    /// evaluators get the bytes, which are [shared](Context::share).
+    fn prepare_call(_metadata: &Metadata, _cx: &HostContext) -> impl Future<Output = Result<Vec<u8>, Error>> {
+        async { Ok(Vec::new()) }
     }
+
+    /// Creates an evaluator. `prepared` is from `prepare_call`, aligned to 16 bytes.
+    fn prepare_evaluator(
+        metadata: &Metadata,
+        prepared: &Buffer,
+        cx: &HostContext,
+    ) -> impl Future<Output = Result<Self, Error>>;
 
     /// The results for a batch of the argument columns: an array of the result type with one value per row. A batch
     /// without columns still has rows.
-    fn evaluate(
-        &self,
-        local: &mut Self::LocalState,
-        batch: &RecordBatch,
-        cx: &mut Reporter,
-    ) -> impl Future<Output = Result<ArrayRef, Error>>;
+    fn evaluate(&mut self, batch: &RecordBatch, cx: &mut Reporter) -> impl Future<Output = Result<ArrayRef, Error>>;
 
     /// There are no more batches for the evaluator, e.g. to report what it counted.
-    fn finish_local_state(
-        &self,
-        _local: &mut Self::LocalState,
-        _cx: &mut Reporter,
-    ) -> impl Future<Output = Result<(), Error>> {
+    fn finish_evaluator(&mut self, _cx: &mut Reporter) -> impl Future<Output = Result<(), Error>> {
         async { Ok(()) }
     }
 }
 
-/// The state if a function leaves out the hook that prepares it: only `()`. Another type does not compile, unless it has
-/// no size; then it is an error at runtime.
-fn no_state<T: 'static>() -> Result<T, Error> {
-    const {
-        assert!(
-            size_of::<T>() == 0,
-            "this state is not (): implement the hook that prepares it"
-        )
-    }
-    (Box::new(()) as Box<dyn Any>)
-        .downcast::<T>()
-        .map(|state| *state)
-        .map_err(|_| Error::new("a state is not (), but the hook that prepares it is missing"))
-}
-
 /// Runs a scalar function: as many evaluators as the host wants.
 pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-    let function = S::prepare_executor(metadata, cx).await?;
+    let prepared = S::prepare_call(metadata, cx).await?;
     // Also if the function is serial
     if cx.parallelism() <= 1 {
-        return evaluate_input(&function, cx).await;
+        return evaluate_input::<S>(metadata, &Buffer::from(prepared.as_slice()), cx).await;
     }
-    let function = cx.share(&function)?;
+    let shared = [cx.share(metadata.bytes())?, cx.share(&prepared)?];
+    let argument = shared.map(u32::to_le_bytes).concat();
     for _ in 0..cx.parallelism() {
-        cx.spawn(evaluate_shared::<S>, function)?;
+        cx.spawn(evaluate_shared::<S>, &argument)?;
     }
     Ok(())
 }
 
-async fn evaluate_shared<S: ScalarFunction>(function: Shared<S>, cx: &mut Context) -> Result<(), Error> {
-    let function = cx.load(function).await?;
-    evaluate_input(&*function, cx).await
+async fn evaluate_shared<S: ScalarFunction>(argument: &[u8], cx: &mut Context) -> Result<Vec<u8>, Error> {
+    let ([metadata, prepared], []) = argument.as_chunks() else {
+        return Err(Error::new("the argument of an evaluator is not two numbers"));
+    };
+    let metadata = cx.load(u32::from_le_bytes(*metadata)).await?;
+    let prepared = cx.load(u32::from_le_bytes(*prepared)).await?;
+    evaluate_input::<S>(&Metadata::parse(metadata.to_vec())?, &prepared, cx).await?;
+    Ok(Vec::new())
 }
 
-async fn evaluate_input<S: ScalarFunction>(function: &S, cx: &mut Context) -> Result<(), Error> {
-    let mut local = function.prepare_local_state(cx).await?;
+async fn evaluate_input<S: ScalarFunction>(
+    metadata: &Metadata,
+    prepared: &Buffer,
+    cx: &mut Context,
+) -> Result<(), Error> {
+    let mut evaluator = S::prepare_evaluator(metadata, prepared, cx).await?;
     while let Some(batch) = cx.next_batch(0).await? {
-        let column = function.evaluate(&mut local, &batch, cx).await?;
+        let column = evaluator.evaluate(&batch, cx).await?;
         cx.emit_batch(&one_column(column, batch.num_rows())?).await?;
     }
-    function.finish_local_state(&mut local, cx).await
+    evaluator.finish_evaluator(cx).await
 }
 
 /// The results for a batch of this many rows.
