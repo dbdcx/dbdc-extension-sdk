@@ -1,22 +1,21 @@
-load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":browser_test.bzl", "browser_runtime")
 
-# Firefox and WebKit of Playwright as one folder each; their launchers find the browser next to them (browser_test.bzl)
-copy_to_directory(
-    name = "playwright_firefox",
-    srcs = ["@playwright_firefox//:runtime"],
-    include_external_repositories = ["*playwright_firefox"],
-    out = "playwright_firefox",
-    visibility = ["//visibility:public"],
-)
+# A disk-cache restore can drop the empty Frameworks directory that a macOS WebKit symlink points to.
+_WEBKIT_EXTRACTION_REQUIREMENTS = select({
+    "@platforms//os:macos": {"no-cache": "1", "no-remote-exec": "1"},
+    "//conditions:default": {},
+})
 
-copy_to_directory(
-    name = "playwright_webkit",
-    srcs = ["@playwright_webkit//:runtime"],
-    include_external_repositories = ["*playwright_webkit"],
-    out = "playwright_webkit",
-    visibility = ["//visibility:public"],
-)
+[
+    browser_runtime(
+        name = "playwright_" + browser,
+        archive = "@playwright_{}//:browser.zip".format(browser),
+        execution_requirements = _WEBKIT_EXTRACTION_REQUIREMENTS if browser == "webkit" else {},
+        visibility = ["//visibility:public"],
+    )
+    for browser in ["chromium", "firefox", "webkit"]
+]
 
 exports_files([
     "browser_test.sh",

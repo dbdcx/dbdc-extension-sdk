@@ -4,6 +4,14 @@ dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar and table fun
 later. An extension is a core Wasm module with a manifest, run on a shared heap; functions are made of steps that
 are worked on in parallel morsels.
 
+## Getting Started
+
+With Node.js and Bazel installed, run these steps from the repository root.
+
+1. Install pnpm with `npm install --global pnpm` or `brew install pnpm`.
+2. Install the JavaScript dependencies with `pnpm install`.
+3. Build the SDK packages with `bazel build //packages/...`.
+
 ## How A Table Function Runs
 
 The host drives a function through typed resources, which are WIT interfaces

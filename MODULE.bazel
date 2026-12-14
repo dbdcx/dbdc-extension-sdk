@@ -87,7 +87,8 @@ register_toolchains("@nodejs_toolchains//:all")
 
 bazel_lib_toolchains = use_extension("@aspect_bazel_lib//lib:extensions.bzl", "toolchains")
 bazel_lib_toolchains.copy_to_directory()
-use_repo(bazel_lib_toolchains, "copy_to_directory_toolchains")
+bazel_lib_toolchains.tar()
+use_repo(bazel_lib_toolchains, "bsd_tar_toolchains", "copy_to_directory_toolchains")
 
 register_toolchains("@copy_to_directory_toolchains//:all")
 
