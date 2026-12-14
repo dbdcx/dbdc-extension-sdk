@@ -91,7 +91,7 @@ sequenceDiagram
 ## Instances
 
 The owner initializes the heap once; every further instance attaches to a thread reserved by the owner and gets its
-own stack, TLS and yield flag. Any instance can then run any call.
+own stack and TLS. Any instance can then run any call.
 
 ```mermaid
 sequenceDiagram
@@ -105,7 +105,6 @@ sequenceDiagram
     H->>N: instantiate on the shared memory (data initialized once, not again)
     H->>N: dbdcx_thread_attach(start_argument)
     Note over N: stack pointer and TLS of the reserved thread
-    H->>N: heap: yield-flag()
     Note over H,N: ... calls ...
     H->>N: wasi_thread_start(thread id, start_argument)
     H->>O: dbdcx_thread_join(thread handle)
@@ -160,7 +159,7 @@ stateDiagram-v2
     Running --> Output: output(buffer)
     Running --> Http: waiting(http)
     Running --> Source: waiting(external-source)
-    Running --> Yielded: waiting(turn), after the yield flag
+    Running --> Yielded: waiting(turn)
     Output --> Running: host took the output → work-resume (any instance)
     Http --> Running: request ready → work-resume (any instance)
     Source --> Running: bytes there → work-resume (any instance)
@@ -181,7 +180,7 @@ A call that never returns is handled in three levels (runtime contract, Scheduli
 stateDiagram-v2
     [*] --> Running
     Running --> Soft: time slice over
-    Soft --> Waiting: guest checks the yield flag → waiting(turn)
+    Soft --> Waiting: guest asks should-yield → waiting(turn)
     Soft --> Hard: grace period over
     Hard --> Parked: epoch tick parks the call (same instance)
     Parked --> Running: resumed before new calls start

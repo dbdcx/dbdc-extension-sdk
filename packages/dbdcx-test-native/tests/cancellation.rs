@@ -52,7 +52,7 @@ fn a_morsel_is_canceled_wherever_it_waits() {
     // For its turn; the morsel spins until the setter asks for it
     let wait = metadata("wait_for_yield_request", &[]);
     let site = owner.call_site(&wait).unwrap();
-    let setter = YieldSetter::start(runtime.heap(), vec![owner.yield_flag()]);
+    let setter = YieldSetter::start(vec![owner.yield_flag()]);
     let status = owner.start(work, site.local, &[]).unwrap();
     assert_eq!(status.wait(), Some(Wait::Turn));
     drop(setter);

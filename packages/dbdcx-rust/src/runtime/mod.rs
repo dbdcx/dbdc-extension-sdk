@@ -2,7 +2,7 @@
 //! sources.
 //!
 //! All state lives in the shared heap (statics are in linear memory), so every attached instance sees it. Only the
-//! yield flag, the reason of the current wait and the area for returned records are per instance (TLS).
+//! reason of the current wait and the area for returned records are per instance (TLS).
 
 mod error;
 pub mod external_sources;

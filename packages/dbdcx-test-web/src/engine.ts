@@ -2,7 +2,14 @@
 // shared WebAssembly.Memory. Calls are promises, so calls on different instances run in parallel. The functions of the
 // host that the extension imports arrive here as messages and go into the host module.
 
-import { CHANNEL_BYTES, type CoreValue, type FromInstance, type HostArgument, type ToInstance } from './protocol';
+import {
+    CHANNEL_BYTES,
+    type CoreValue,
+    type FromInstance,
+    type HostArgument,
+    type ToInstance,
+    YIELD_FLAG,
+} from './protocol';
 
 const STACK_BYTES = 256 * 1024;
 
@@ -22,7 +29,6 @@ const liveWorkers = new Set<InstanceWorker>();
 class InstanceWorker {
     readonly worker = new Worker(new URL('./instance_worker.ts', import.meta.url), { type: 'module' });
     readonly channel = new SharedArrayBuffer(CHANNEL_BYTES);
-    yieldFlag = 0;
     private readonly pending = new Map<number, Pending>();
     private ready: Pending | null = null;
     private lastId = 0;
@@ -51,7 +57,6 @@ class InstanceWorker {
             return;
         }
         if (message.type === 'ready') {
-            this.yieldFlag = message.yieldFlag;
             this.ready?.resolve(message);
             return;
         }
@@ -83,7 +88,13 @@ class InstanceWorker {
         });
     }
 
+    /// Asks for the instance back (true), or resets the yield flag.
+    setYieldFlag(value: boolean): void {
+        Atomics.store(new Int32Array(this.channel), YIELD_FLAG, value ? 1 : 0);
+    }
+
     async call(name: string, args: CoreValue[]): Promise<number> {
+        this.setYieldFlag(false);
         const message = await this.request({ type: 'call', name, args });
         return message.type === 'done' ? message.value : 0;
     }
@@ -164,18 +175,12 @@ export class Engine {
         return this.workers.length;
     }
 
-    yieldFlag(instance: number): number {
-        return this.workers[instance].yieldFlag;
-    }
-
     /// Calls an export of the extension; resolves with its result, or 0.
     async call(instance: number, name: string, args: CoreValue[]): Promise<number> {
         const worker = this.workers[instance];
         const done = worker.call(name, args);
-        // The host core reset the flag before this call: set again, the call finds the request when it checks
-        if (this.yieldOnDispatch) {
-            Atomics.store(new Int32Array(this.memory.buffer), worker.yieldFlag >>> 2, 1);
-        }
+        // The call just reset the flag: set again, the extension finds the request when it checks
+        if (this.yieldOnDispatch) worker.setYieldFlag(true);
         return (await done) >>> 0;
     }
 

@@ -256,6 +256,7 @@ interface table-function {
 }
 
 world extension {
+    import dbdcx:runtime/scheduler@0.1.0;
     import dbdcx:runtime/http@0.1.0;
     import dbdcx:runtime/secrets@0.1.0;
     import dbdcx:runtime/external-sources@0.1.0;

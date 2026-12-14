@@ -20,7 +20,7 @@ pub fn setting(metadata: &Metadata, name: &str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| Error::new(format!("setting {name} is negative")))
 }
 
-/// Spins until the host sets this instance's yield flag.
+/// Spins until the host wants its thread back.
 pub fn spin_until_yield_requested(cx: &Context) {
     while !cx.should_yield() {
         spin_loop();

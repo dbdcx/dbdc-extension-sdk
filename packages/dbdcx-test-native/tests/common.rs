@@ -18,7 +18,7 @@ use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::{Kind, batch};
 use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
-use dbdcx_test_native::{Heap, Runtime, RuntimeOptions};
+use dbdcx_test_native::{Runtime, RuntimeOptions, YieldFlag};
 use tokio::sync::watch;
 
 /// A runtime of a test extension (packages/dbdcx-test-extensions), the same module that the browser tests load. The test
@@ -125,13 +125,13 @@ fn run_kind(
 pub struct YieldSetter(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
 
 impl YieldSetter {
-    pub fn start(heap: &Heap, flags: Vec<u32>) -> Self {
-        let (stop, heap) = (Arc::new(AtomicBool::new(false)), heap.clone());
+    pub fn start(flags: Vec<YieldFlag>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 for flag in &flags {
-                    heap.write_u32(*flag, 1).unwrap();
+                    flag.store(true, Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }

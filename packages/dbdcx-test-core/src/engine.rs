@@ -29,14 +29,12 @@ impl From<u32> for Value {
     }
 }
 
-/// The instances of a runtime. Instance 0 is the owner; every instance has its own yield flag.
+/// The instances of a runtime. Instance 0 is the owner.
 pub trait Engine {
     fn heap(&self) -> &dyn Heap;
     fn instances(&self) -> usize;
     /// The resources of the runtime, which its instances share.
     fn resources(&self) -> &Mutex<ResourceTable>;
-    /// The address of the yield flag of an instance.
-    fn yield_flag(&self, instance: usize) -> u32;
     /// Calls an export of the extension on an idle instance; resolves with its result, or 0 if it has none.
     fn call(&self, instance: usize, export: &str, arguments: &[Value]) -> Call<'_, u32>;
 }
@@ -194,7 +192,6 @@ pub trait EngineExt: Engine {
     }
 
     async fn outcome<T: Outcome>(&self, instance: usize, export: &str, arguments: &[Value]) -> Result<Status<T::Done>> {
-        self.heap().write_u32(self.yield_flag(instance), 0)?;
         let address = self.call(instance, export, arguments).await?;
         let status = T::lift(self.heap(), address).and_then(|outcome| outcome.status(self.heap()));
         if <T as Layout>::OWNS {

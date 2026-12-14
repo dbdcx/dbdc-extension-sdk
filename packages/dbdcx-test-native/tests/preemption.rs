@@ -64,7 +64,7 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
 
     // Another thread releases the call; a task on the call's thread counts its turns
-    let _setter = YieldSetter::start(runtime.heap(), vec![owner.yield_flag()]);
+    let _setter = YieldSetter::start(vec![owner.yield_flag()]);
     let turns = Arc::new(AtomicUsize::new(0));
     let (status, seen) = tokio.block_on(async {
         let counter = turns.clone();
@@ -95,11 +95,11 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
 
     // Only a task on the call's own thread releases the call: it can run only if the call is parked
-    let (heap, flag) = (runtime.heap().clone(), owner.yield_flag());
+    let flag = owner.yield_flag();
     let status = tokio.block_on(async {
         let release = tokio::spawn(async move {
             loop {
-                heap.write_u32(flag, 1).unwrap();
+                flag.store(true, Ordering::Relaxed);
                 tokio::task::yield_now().await;
             }
         });
@@ -176,7 +176,7 @@ fn a_parked_lock_holder_is_resumed_while_another_instance_waits() {
         let status = waiter.start(work_step_local::WORK, waiter_local, &[]).unwrap();
         (waiter, status)
     });
-    let _release = YieldSetter::start(runtime.heap(), vec![holder_flag]);
+    let _release = YieldSetter::start(vec![holder_flag]);
     let (waiter, touched) = waiting.join().unwrap();
     let (mut owner, held_value) = tokio.block_on(holder).unwrap();
 

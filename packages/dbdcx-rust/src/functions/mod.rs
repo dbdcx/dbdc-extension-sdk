@@ -123,7 +123,8 @@ pub trait Function: Sized + Send + Sync + 'static {
 pub struct HostContext(());
 
 impl HostContext {
-    /// Whether the host wants this instance back; check it in long computations.
+    /// Whether the host wants its thread back. Long computations check it now and then, and call `yield_now`. It asks
+    /// the host: in a loop over rows, not for each of them.
     pub fn should_yield(&self) -> bool {
         task::should_yield()
     }

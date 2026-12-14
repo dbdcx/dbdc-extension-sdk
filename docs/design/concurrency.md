@@ -38,8 +38,8 @@ function exit:   __stack_pointer += 64
 ```
 
 Thread-locals work the same way: `thread_local!` values and the per-thread state of the C library (thread id,
-`errno`, lock owners) live in a block of linear memory found through the global `__tls_base`. In the Rust SDK the yield
-flag of an instance, the reason of the current wait and the area for returned records are such thread-locals.
+`errno`, lock owners) live in a block of linear memory found through the global `__tls_base`. In the Rust SDK the reason
+of the current wait and the area for returned records are such thread-locals.
 
 ## Why New Instances Need The Attach
 
@@ -52,7 +52,7 @@ instance A: __stack_pointer = 1 MiB, __tls_base = 2048
 instance B: __stack_pointer = 1 MiB, __tls_base = 2048     the same stack and the same thread-locals
 ```
 
-Both put their locals at the same addresses and overwrite each other; both read and write one yield flag. The result
+Both put their locals at the same addresses and overwrite each other; both return their records in one area. The result
 is corruption that shows only under parallelism.
 
 So every instance besides the owner gets a stack area and a TLS block of its own, allocated in the heap, and its two
@@ -131,7 +131,7 @@ Preemption changes that. A native host may park a call that never returns (with 
 yields the call's fiber). A parked call may hold a lock, and the threads waiting for it are blocked. If every host
 thread ends up waiting, nothing resumes the holder: a deadlock. Hence the three levels of the runtime contract:
 
-1. **Soft**: set the instance's yield flag; a cooperating call returns `waiting(turn)`, nothing is parked.
+1. **Soft**: answer `should-yield` with true; a cooperating call returns `waiting(turn)`, nothing is parked.
 2. **Hard**: park the call, but resume parked ones before starting new ones, and run fewer instances than threads,
    so a thread is always free to resume a lock holder.
 3. **Kill**: trap at a deadline and discard the runtime with its memory; the heap may be inconsistent.
@@ -155,7 +155,7 @@ The browser test host maps the same model onto Web Workers:
 - Both kinds of workers compile and instantiate modules synchronously, which is allowed in workers. WebKit can fail to
   wake an idle worker when `WebAssembly.compile` is done; the worker then sleeps until another event arrives.
 - Shared memory needs cross-origin isolation (COOP and COEP headers).
-- There is no preemption: the yield flag and short calls are all a browser host has. Browsers also throttle timers
+- There is no preemption: `should-yield` and short calls are all a browser host has. Browsers also throttle timers
   in workers (WebKit heavily), so nothing may depend on them.
 
 ## Isolation

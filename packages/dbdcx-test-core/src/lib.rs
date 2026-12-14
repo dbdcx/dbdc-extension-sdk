@@ -8,7 +8,8 @@
 //! - [`HttpTable`]: the host side of `dbdcx:runtime/http`, independent of how requests are sent.
 //! - [`SecretTable`]: the host side of `dbdcx:runtime/secrets`.
 //! - [`ExternalSourceTable`]: the host side of `dbdcx:runtime/external-sources`, on files in memory.
-//! - [`Imports`]: the functions of these three interfaces by their names, on their tables.
+//! - [`Imports`]: the functions of these three interfaces by their names, on their tables. `dbdcx:runtime/scheduler`
+//!   is up to the engine, which knows its instances.
 //! - [`Host`]: runs a call outside the morsels to its end, through waits and yields.
 //! - [`coroutine`]: a scheduler of morsels as one coroutine: it keeps every instance busy with a call, runs HTTP
 //!   requests concurrently as futures, and resumes a morsel that waited on whichever instance is idle.

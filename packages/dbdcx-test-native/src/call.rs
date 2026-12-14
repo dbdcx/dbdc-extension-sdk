@@ -1,6 +1,8 @@
 //! Calls of the functions of resources on a wasmtime instance: synchronous and, for preemption, async. The layout
 //! of their results is the host core's (`dbdcx_test_core::canonical`).
 
+use std::sync::atomic::Ordering;
+
 use dbdcx_test_core::canonical::Lift;
 use dbdcx_test_core::functions::Outcome;
 use dbdcx_test_core::interfaces::runtime::heap;
@@ -24,7 +26,9 @@ fn result(results: &[Val]) -> u32 {
 }
 
 impl Instance {
+    /// Prepares the call of an export: looks it up and resets the yield flag.
     fn export(&mut self, name: &str) -> Result<(Func, Vec<Val>)> {
+        self.yield_flag.store(false, Ordering::Relaxed);
         let function = self
             .instance
             .get_func(&mut self.store, name)
@@ -69,7 +73,6 @@ impl Instance {
     }
 
     fn outcome<T: Outcome>(&mut self, export: &str, arguments: &[Value]) -> Result<Status<T::Done>> {
-        self.heap.write_u32(self.yield_flag, 0)?;
         let address = self.call_export(export, arguments)?;
         let status = self.lift::<T>(address);
         if T::OWNS {
@@ -79,7 +82,6 @@ impl Instance {
     }
 
     async fn outcome_async<T: Outcome>(&mut self, export: &str, arguments: &[Value]) -> Result<Status<T::Done>> {
-        self.heap.write_u32(self.yield_flag, 0)?;
         let address = self.call_export_async(export, arguments).await?;
         let status = self.lift::<T>(address);
         if T::OWNS {

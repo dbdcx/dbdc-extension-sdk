@@ -1,4 +1,4 @@
-//! Functions that do not cooperate: they spin and hold locks until the host sets their yield flag, without suspending.
+//! Functions that do not cooperate: they spin and hold locks until the host wants its thread back, without suspending.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -9,7 +9,7 @@ use dbdcx::functions::{
 };
 use dbdcx_test_extension_common::{no_columns, spin_until_yield_requested};
 
-/// One morsel that ignores cooperation: it spins until the host sets its yield flag, without ever suspending, then
+/// One morsel that ignores cooperation: it spins until the host wants its thread back, without ever suspending, then
 /// emits `released`. Only preemption lets anything else run on its thread meanwhile.
 #[derive(Default)]
 pub struct SpinUntilFlag {
@@ -53,7 +53,7 @@ static LOCK: Mutex<u64> = Mutex::new(0);
 static HELD: AtomicU32 = AtomicU32::new(0);
 
 /// One morsel that first emits the address of HELD (4 bytes, little-endian), then takes LOCK, sets HELD and keeps the
-/// lock until the host sets its yield flag, without suspending; then it emits the value it left in LOCK.
+/// lock until the host wants its thread back, without suspending; then it emits the value it left in LOCK.
 #[derive(Default)]
 pub struct LockHold {
     claimed: AtomicBool,

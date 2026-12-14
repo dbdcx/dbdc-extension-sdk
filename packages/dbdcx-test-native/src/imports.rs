@@ -1,17 +1,19 @@
-//! The functions of `dbdcx:runtime` on wasmtime: all of them are the host core's `Imports`.
+//! The functions of `dbdcx:runtime` on wasmtime: the host core's `Imports`, except those of the scheduler.
 
 use std::sync::Arc;
 
+use dbdcx_test_core::interfaces::runtime::scheduler;
 use dbdcx_test_core::{Imports, Value};
 use wasmtime::{ExternType, Linker, Module, Result, Val, bail};
 
 use crate::Heap;
 
-/// Defines what the module imports of `dbdcx:runtime`.
+/// Defines what the module imports of `dbdcx:runtime`, except the scheduler: every instance has its own
+/// (`Runtime::instantiate`).
 pub(crate) fn define(linker: &mut Linker<()>, module: &Module, heap: &Heap, imports: &Arc<Imports>) -> Result<()> {
     for import in module.imports() {
         let ExternType::Func(ty) = import.ty() else { continue };
-        if !import.module().starts_with("dbdcx:runtime/") {
+        if !import.module().starts_with("dbdcx:runtime/") || import.module() == scheduler::INTERFACE {
             continue;
         }
         let (heap, imports) = (heap.clone(), imports.clone());

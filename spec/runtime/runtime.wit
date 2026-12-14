@@ -26,10 +26,13 @@ interface heap {
 
     /// Frees memory of `alloc`. Other addresses are ignored.
     free: func(address: u32);
+}
 
-    /// Returns the address of the yield flag of the instance that is called: the host sets it when it wants its thread
-    /// back, and resets it before every call.
-    yield-flag: func() -> u32;
+/// Implemented by the host.
+interface scheduler {
+    /// Returns whether the host wants its thread back. Then the call should return `waiting(turn)` soon. For long
+    /// computations, which ask now and then, but not for every row: it is a call of the host.
+    should-yield: func() -> bool;
 }
 
 /// Implemented by the host. Nothing waits: while something is `pending`, the extension waits for `http(id)`.

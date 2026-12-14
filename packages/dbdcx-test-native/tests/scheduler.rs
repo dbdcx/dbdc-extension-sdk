@@ -175,7 +175,7 @@ fn a_call_resumes_on_another_instance() {
 fn the_yield_flag_hands_the_instance_back() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
-    let setter = YieldSetter::start(runtime.heap(), pool.yield_flags());
+    let setter = YieldSetter::start(pool.yield_flags());
     let run = run(&pool, &GatedPages::new(0), &metadata("wait_for_yield_request", &[]), 1);
     drop(setter);
 

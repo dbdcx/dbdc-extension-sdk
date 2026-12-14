@@ -9,15 +9,15 @@ use dbdcx_test_core::functions::Description;
 use dbdcx_test_core::{Call, Engine, Error, Host, ResourceTable, Transport, Value};
 use wasmtime::Result;
 
-use crate::{Instance, ReservedThread, Runtime};
+use crate::{Instance, ReservedThread, Runtime, YieldFlag};
 
 /// The owner (instance 0) and the attached instances of a runtime.
 pub struct Pool<'w> {
     runtime: &'w Runtime,
     instances: Vec<Arc<Mutex<Instance>>>,
     threads: Vec<ReservedThread>,
-    /// By instance, fixed after preparing them
-    yield_flags: Vec<u32>,
+    /// By instance
+    yield_flags: Vec<YieldFlag>,
 }
 
 impl<'w> Pool<'w> {
@@ -45,7 +45,7 @@ impl<'w> Pool<'w> {
     }
 
     /// The yield flags of every instance, for a host thread that sets them.
-    pub fn yield_flags(&self) -> Vec<u32> {
+    pub fn yield_flags(&self) -> Vec<YieldFlag> {
         self.yield_flags.clone()
     }
 
@@ -121,10 +121,6 @@ impl Engine for Pool<'_> {
 
     fn resources(&self) -> &Mutex<ResourceTable> {
         self.runtime.resources()
-    }
-
-    fn yield_flag(&self, instance: usize) -> u32 {
-        self.yield_flags.get(instance).copied().unwrap_or(0)
     }
 
     fn call(&self, instance: usize, export: &str, arguments: &[Value]) -> Call<'_, u32> {

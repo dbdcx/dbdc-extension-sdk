@@ -8,11 +8,12 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
 use super::Error;
+use crate::bindings::dbdcx::runtime::scheduler;
 use crate::bindings::dbdcx::runtime::types::{Buffer, Wait};
 
 /// Why a leaf future is pending.
@@ -32,17 +33,11 @@ struct Suspended {
 thread_local! {
     /// The leaf futures that are pending in the current call; only used by this call, on the same instance.
     static SUSPENDED: RefCell<Vec<Suspended>> = const { RefCell::new(Vec::new()) };
-    /// This instance's yield flag, set by the host.
-    static YIELD_FLAG: AtomicU32 = const { AtomicU32::new(0) };
 }
 
-pub(crate) fn yield_flag_address() -> u32 {
-    YIELD_FLAG.with(|flag| flag as *const AtomicU32 as usize as u32)
-}
-
-/// Whether the host asked this instance to yield: one atomic load, no host call.
+/// Whether the host wants its thread back. Asks the host: in a loop over rows, not for each of them.
 pub fn should_yield() -> bool {
-    YIELD_FLAG.with(|flag| flag.load(Ordering::Relaxed) != 0)
+    scheduler::should_yield()
 }
 
 /// A leaf future that suspends with a reason and completes when the host resumed the call.

@@ -7,6 +7,8 @@
 #[rustfmt::skip]
 mod shared_module;
 
+use std::sync::atomic::Ordering;
+
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::error::Context;
 use wasmtime::{Config, Engine, Func, Result, Store, Val};
@@ -178,7 +180,7 @@ impl Trampoline {
         call: impl FnOnce(&bindings::Trampoline, &mut Store<Shared>) -> Result<T>,
     ) -> Result<T> {
         let current = instance.take().context("the instance is in use")?;
-        current.heap.write_u32(current.yield_flag, 0)?;
+        current.yield_flag.store(false, Ordering::Relaxed);
         self.store.data_mut().instance = Some(current);
         let result = call(&self.component, &mut self.store);
         *instance = self.store.data_mut().instance.take();

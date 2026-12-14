@@ -5,6 +5,7 @@
 //! Every instance has its own store, so instances can run on different OS threads. Calls are plain synchronous calls
 //! (`Instance::start`, `Instance::resume`) or, for preemption with epoch interruption, async calls.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,7 @@ pub mod pool;
 mod resources;
 pub mod trampoline;
 
-use dbdcx_test_core::interfaces::runtime::heap::YIELD_FLAG;
+use dbdcx_test_core::interfaces::runtime::scheduler;
 use dbdcx_test_core::{ExternalSourceTable, HttpTable, Imports, ResourceTable, SecretTable};
 pub use dbdcx_test_core::{Report, Status, Wait};
 pub use heap::Heap;
@@ -62,14 +63,16 @@ pub struct Runtime {
     options: RuntimeOptions,
 }
 
+/// Whether the host wants the thread of an instance back: the answer of `should-yield`. Every call resets it.
+pub type YieldFlag = Arc<AtomicBool>;
+
 /// One instance of a runtime in its own store.
 pub struct Instance {
     store: Store<()>,
     instance: wasmtime::Instance,
     heap: Heap,
     resources: Arc<Mutex<ResourceTable>>,
-    /// The address of the yield flag of this instance
-    yield_flag: u32,
+    yield_flag: YieldFlag,
     /// The exports that trampolines called, with the number of their results (`trampoline`)
     exports: Vec<Option<(wasmtime::Func, usize)>>,
 }
@@ -170,6 +173,11 @@ impl Runtime {
             "memory",
             Extern::SharedMemory(self.heap.memory().clone()),
         )?;
+        let yield_flag = YieldFlag::default();
+        let flag = yield_flag.clone();
+        linker.func_wrap(scheduler::INTERFACE, "should-yield", move || -> u32 {
+            flag.load(Ordering::Relaxed).into()
+        })?;
         if self.options.epoch_interruption {
             store.set_epoch_deadline(DISTANT_DEADLINE);
         }
@@ -179,7 +187,7 @@ impl Runtime {
             instance,
             heap: self.heap.clone(),
             resources: self.resources.clone(),
-            yield_flag: 0,
+            yield_flag,
             exports: Vec::new(),
         })
     }
@@ -188,7 +196,6 @@ impl Runtime {
     pub fn owner(&self) -> Result<Instance> {
         let mut owner = self.instantiate()?;
         owner.call::<(), ()>("_initialize", ())?;
-        owner.prepare()?;
         Ok(owner)
     }
 
@@ -215,7 +222,6 @@ impl Runtime {
     pub fn attach(&self, thread: &ReservedThread) -> Result<Instance> {
         let mut instance = self.instantiate()?;
         instance.call::<u32, ()>("dbdcx_thread_attach", thread.start_argument)?;
-        instance.prepare()?;
         Ok(instance)
     }
 
@@ -249,16 +255,9 @@ impl Instance {
         &mut self.store
     }
 
-    /// Looks up this instance's yield flag.
-    fn prepare(&mut self) -> Result<()> {
-        self.yield_flag = self.call_export(YIELD_FLAG, &[])?;
-        ensure!(self.yield_flag != 0, "the instance has no yield flag");
-        Ok(())
-    }
-
-    /// The address of the yield flag, for a host thread that sets it.
-    pub fn yield_flag(&self) -> u32 {
-        self.yield_flag
+    /// The yield flag, for a host thread that sets it.
+    pub fn yield_flag(&self) -> YieldFlag {
+        self.yield_flag.clone()
     }
 }
 

@@ -88,7 +88,7 @@ describe('the host module', () => {
         assertEqual(result, { output: 'page 0' }, 'instance 1 read the response that instance 0 asked for');
     });
 
-    it('asks a spinning instance worker to yield through the yield flag', async () => {
+    it('asks a spinning instance worker to yield through should-yield', async () => {
         // The host sets the flag of an instance whenever it hands it a call; the morsel spins until it sees the
         // flag
         const run = await host.run<RunSummary>('runCallSite', {

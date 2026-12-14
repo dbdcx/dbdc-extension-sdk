@@ -4,7 +4,14 @@
 
 import { errorText } from './errors';
 import { preview1 } from './preview1';
-import type { CoreValue, FromInstance, HostArgument, ToInstance, WorkerScope } from './protocol';
+import {
+    type CoreValue,
+    type FromInstance,
+    type HostArgument,
+    type ToInstance,
+    type WorkerScope,
+    YIELD_FLAG,
+} from './protocol';
 
 const scope = self as unknown as WorkerScope<ToInstance, FromInstance>;
 
@@ -60,6 +67,7 @@ function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembl
         },
         wasi_snapshot_preview1: preview1(message.module, message.memory),
         ...hostFunctions,
+        'dbdcx:runtime/scheduler@0.1.0': { 'should-yield': () => Atomics.load(signal, YIELD_FLAG) },
     };
     // Synchronously, like the compilation in engine.ts
     return new WebAssembly.Instance(message.module, imports as unknown as WebAssembly.Imports);
@@ -72,8 +80,7 @@ async function handle(message: ToInstance): Promise<void> {
             exports = instance.exports as unknown as Record<string, Export>;
             if (message.role === 'owner') exports._initialize();
             else exports.dbdcx_thread_attach(message.startArgument);
-            const yieldFlag = (exports['dbdcx:runtime/heap@0.1.0#yield-flag']() ?? 0) >>> 0;
-            scope.postMessage({ type: 'ready', yieldFlag });
+            scope.postMessage({ type: 'ready' });
             return;
         }
         case 'call':

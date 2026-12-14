@@ -42,9 +42,6 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn instances(this: &JsEngine) -> u32;
 
-    #[wasm_bindgen(method, js_name = yieldFlag)]
-    fn yield_flag(this: &JsEngine, instance: u32) -> u32;
-
     /// Calls an export of the extension with numbers and, for 64 bits, bigints; resolves with its result, or 0.
     #[wasm_bindgen(method)]
     fn call(this: &JsEngine, instance: u32, name: &str, arguments: Array) -> Promise;
@@ -128,10 +125,6 @@ impl Engine for WebEngine {
 
     fn resources(&self) -> &Mutex<ResourceTable> {
         &self.extension.resources
-    }
-
-    fn yield_flag(&self, instance: usize) -> u32 {
-        self.js.yield_flag(instance as u32)
     }
 
     fn call(&self, instance: usize, export: &str, arguments: &[Value]) -> Call<'_, u32> {

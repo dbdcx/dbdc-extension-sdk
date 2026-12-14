@@ -95,7 +95,7 @@ thread, and, compiled to wasm32, in browsers, each instance in a Web Worker. Bot
 
 The wasmtime test host runs Wasmtime synchronously: a call is short and runs on one of its threads, a function that
 waits returns from it, and what it keeps is in the shared heap. Native I/O (HTTP) runs on an async runtime; the host
-resumes the calls whose requests are ready. Preemption follows the three levels of the runtime contract (yield flag,
+resumes the calls whose requests are ready. Preemption follows the three levels of the runtime contract (`should-yield`,
 parking with epoch interruption, deadline).
 
 ## The Guest Side Of The SDKs
@@ -122,8 +122,8 @@ Each SDK implements the guest side of the contracts:
   nothing. The call returns the reason, and the task stays in its resource until `-resume` polls it again or the host
   drops the resource. Tasks hold no stack or TLS references and no locks across awaits (in Rust they are `Send`), so
   they can resume on any instance. This is inside the SDK: other languages can use a state machine.
-- **Yielding.** The context exposes `should_yield()`, an atomic load of the instance's yield flag, and
-  `yield_now()`; the SDK's loops and iteration helpers check the flag.
+- **Yielding.** The context exposes `should_yield()`, which asks the host, and `yield_now()`. Extensions check it in
+  their long loops; the SDK has none.
 - **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/*/*.fbs`, generated with a pinned
   `flatc` per language: they grow with new versions, and tables can gain fields. The records of the WIT cannot, so a new
   version of an interface adds functions, or is another interface. The FlatBuffers runtime is needed for Arrow IPC
@@ -268,11 +268,11 @@ C++ follows the same shapes with `dbdcx::functions::Task<Result<T>>` coroutines 
   HTTP. Cases in `tests/conformance/` are language neutral; each language builds the reference extensions in
   `examples/` and the runner checks them all.
 - **No timing.** Tests wait for conditions, not durations (see `AGENTS.md`): the test extensions in
-  `dbdcx-test-extensions` spin until their yield flag is set or until their partners arrive, the mock HTTP of both test
-  hosts holds responses until enough requests are in flight.
+  `dbdcx-test-extensions` spin until the host wants its thread back or until their partners arrive, the mock HTTP of
+  both test hosts holds responses until enough requests are in flight.
 - **Validation.** `dbdcx validate` and `wasm-tools validate` on every packed example.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the thread handshake, the scheduler of
-  `dbdcx-test-core` with instances in parallel and HTTP on tokio, the yield flag, preemption with epoch interruption,
+  `dbdcx-test-core` with instances in parallel and HTTP on tokio, `should-yield`, preemption with epoch interruption,
   deadlines, a parked lock holder, scalar functions, table inputs, HTTP waits around the morsels, and cancellation.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled
   to wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
@@ -296,9 +296,9 @@ publish the crates, the CLI binaries and the C++ package.
 
 1. Spikes, written up in `docs/reports/`: a raw Rust module with the exact imports and exports and the thread
    attach on wasi-libc (done); TinyGo feasibility.
-2. The interfaces on the guest side of the Rust SDK (resources, calls that wait, yield flag) and the async host
-   tests (native I/O on tokio, resumption on other instances, yield flag, preemption, deadlines, a parked lock holder,
-   cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
+2. The interfaces on the guest side of the Rust SDK (resources, calls that wait, `should-yield`) and the async host
+   tests (native I/O on tokio, resumption on other instances, `should-yield`, preemption, deadlines, a parked lock
+   holder, cancellation): done, see `packages/dbdcx-test-native/tests/`; browser tests of the same host core in Chromium,
    Firefox and WebKit, one Web Worker per instance: done, see `packages/dbdcx-test-web/`. Table inputs in both: done.
    Scalar functions (`double`) with Arrow batches: done. Next: `dbdcx-cli` (pack, validate).
 3. Rust authoring API, Arrow and metadata, multiple instances and migration, all step shapes, reports.
