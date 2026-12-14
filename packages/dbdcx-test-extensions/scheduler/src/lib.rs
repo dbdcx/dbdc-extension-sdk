@@ -41,7 +41,7 @@ async fn emit_pages(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     while let Some(page) = worker.next_morsel().await? {
         let [page] = from_bytes(&page)?;
         let page = fetch_page(worker, page as u32).await?;
-        worker.emit(page.into_bytes()).await?;
+        worker.consume_output(page.into_bytes()).await?;
         worker.progress(1);
     }
     Ok(Vec::new())
@@ -70,7 +70,7 @@ async fn prefetch_pages(settings: &Buffer, worker: &mut Worker) -> Result<Vec<u8
     let requests = stream::iter((0..pages as u32).map(|page| Ok(fetch_page(&host, page))));
     let mut pages = requests.try_buffer_unordered(ahead as usize);
     while let Some(page) = pages.try_next().await? {
-        worker.emit(page.into_bytes()).await?;
+        worker.consume_output(page.into_bytes()).await?;
         worker.progress(1);
     }
     Ok(Vec::new())
@@ -107,7 +107,7 @@ async fn wait_for_yield_request(_: &Buffer, worker: &mut Worker) -> Result<Vec<u
         spin_until_yield_requested(worker);
         worker.add_metric(YIELDS, 1);
         worker.yield_now().await;
-        worker.emit(b"yielded".to_vec()).await?;
+        worker.consume_output(b"yielded".to_vec()).await?;
     }
     Ok(Vec::new())
 }
@@ -145,7 +145,7 @@ async fn visit(depth: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
         if path.iter().filter(|byte| **byte == b'/').count() < depth as usize {
             children.extend([&path[..], b"/0 ", &path[..], b"/1 "].concat());
         }
-        worker.emit(path.to_vec()).await?;
+        worker.consume_output(path.to_vec()).await?;
     }
     Ok(children)
 }

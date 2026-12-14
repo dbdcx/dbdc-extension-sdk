@@ -59,9 +59,11 @@ pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, scheduler: &mut 
 async fn evaluate<S: ScalarFunction>(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let (metadata, prepared) = split(state).ok_or("the state of an evaluator is invalid")?;
     let mut evaluator = S::prepare_evaluator(&Metadata::parse(metadata)?, &prepared, worker).await?;
-    while let Some(batch) = worker.next_batch().await? {
+    while let Some(batch) = worker.produce_input_batch().await? {
         let column = evaluator.evaluate(&batch, worker).await?;
-        worker.emit_batch(&one_column(column, batch.num_rows())?).await?;
+        worker
+            .consume_output_batch(&one_column(column, batch.num_rows())?)
+            .await?;
     }
     evaluator.finish_evaluator(worker).await?;
     Ok(Vec::new())

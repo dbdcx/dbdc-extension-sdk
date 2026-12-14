@@ -66,8 +66,8 @@ impl Task {
         self
     }
 
-    /// The workers read this table input, numbered from 0, with [`Worker::next_batch`]. A task reads it to its end. If the
-    /// description says that the input is serial, there is one worker.
+    /// The workers read this table input, numbered from 0, with [`Worker::produce_input_batch`]. A task reads it to its
+    /// end. If the description says that the input is serial, there is one worker.
     pub fn input(mut self, input: u32) -> Self {
         self.work = Work::Input(input);
         self

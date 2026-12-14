@@ -20,8 +20,8 @@
 //! }
 //!
 //! async fn echo(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-//!     while let Some(batch) = worker.next_batch().await? {
-//!         worker.emit_batch(&batch).await?;
+//!     while let Some(batch) = worker.produce_input_batch().await? {
+//!         worker.consume_output_batch(&batch).await?;
 //!     }
 //!     Ok(Vec::new())
 //! }
@@ -71,8 +71,8 @@
 //! # Waiting
 //!
 //! A worker can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests in
-//! flight and emits each response when it is there. [`Reporter::host`] sends them, because `emit` needs the worker for
-//! itself:
+//! flight and emits each response when it is there. [`Reporter::host`] sends them, because `consume_output` needs
+//! the worker for itself:
 //!
 //! ```
 //! # use dbdcx::{Error, functions::Worker, runtime::http::Request};
@@ -83,7 +83,7 @@
 //! let requests = stream::iter(urls).map(|url| host.http(Request::get(url)));
 //! let mut responses = requests.buffer_unordered(8);
 //! while let Some(response) = responses.next().await {
-//!     worker.emit(response?.body).await?;
+//!     worker.consume_output(response?.body).await?;
 //! }
 //! # Ok(())
 //! # }
@@ -251,7 +251,8 @@ impl Deref for Reporter {
     }
 }
 
-/// What the workers of a task can do besides a [`Reporter`]: get work and emit.
+/// What the workers of a task can do besides a [`Reporter`]: get work and emit. The methods are named by what the host
+/// does, like in the contract: it produces the batches of an input and consumes those of the output.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
 /// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
@@ -280,9 +281,9 @@ impl Worker {
         }
     }
 
-    /// The next batch of the input that the task reads; None if there are no more for this worker. It has to work until
-    /// then, because others may have left already.
-    pub async fn next_batch(&mut self) -> Result<Option<RecordBatch>, Error> {
+    /// The host produces the next batch of the input that the task reads; None if there are no more for this worker.
+    /// It has to work until then, because others may have left already.
+    pub async fn produce_input_batch(&mut self) -> Result<Option<RecordBatch>, Error> {
         self.start_report();
         let mut state = match mem::replace(&mut self.asked, true) {
             true => execution::produce_batch_resume(),
@@ -299,8 +300,8 @@ impl Worker {
         }
     }
 
-    /// Emits one output stream; returns when the host has taken it.
-    pub async fn emit(&mut self, stream: Vec<u8>) -> Result<(), Error> {
+    /// The host consumes one output stream; returns when it has taken it.
+    pub async fn consume_output(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {
             return Err(Error::new("output must not be empty"));
         }
@@ -313,9 +314,10 @@ impl Worker {
         Ok(())
     }
 
-    /// Emits one record batch; returns when the host has taken it.
-    pub async fn emit_batch(&mut self, batch: &RecordBatch) -> Result<(), Error> {
-        self.emit(model::write_stream(&batch.schema(), Some(batch))?).await
+    /// The host consumes one record batch; returns when it has taken it.
+    pub async fn consume_output_batch(&mut self, batch: &RecordBatch) -> Result<(), Error> {
+        self.consume_output(model::write_stream(&batch.schema(), Some(batch))?)
+            .await
     }
 
     /// Sends what was reported. For long computations: otherwise it goes with the next batch.

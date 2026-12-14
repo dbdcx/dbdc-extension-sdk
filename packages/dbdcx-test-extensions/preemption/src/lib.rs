@@ -21,7 +21,7 @@ impl Function for SpinUntilFlag {
 
 async fn spin(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     spin_until_yield_requested(worker);
-    worker.emit(b"released".to_vec()).await?;
+    worker.consume_output(b"released".to_vec()).await?;
     Ok(Vec::new())
 }
 

@@ -54,10 +54,10 @@ impl Function for SumRows {
 /// The totals of one reader. The sum can be negative: it wraps around like that of signed numbers.
 async fn sum_input(emit_early: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     if from_bytes(emit_early)? == [1] {
-        worker.emit(b"too early".to_vec()).await?;
+        worker.consume_output(b"too early".to_vec()).await?;
     }
     let (mut sum, mut rows, mut batches) = (0i64, 0, 0);
-    while let Some(batch) = worker.next_batch().await? {
+    while let Some(batch) = worker.produce_input_batch().await? {
         sum += values(&batch)?.iter().sum::<i64>();
         rows += batch.num_rows() as u64;
         batches += 1;
@@ -97,7 +97,7 @@ impl Function for EnrichRows {
 /// The values of an input, as the bits of signed numbers.
 async fn collect(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let mut collected = Vec::new();
-    while let Some(batch) = worker.next_batch().await? {
+    while let Some(batch) = worker.produce_input_batch().await? {
         collected.extend(values(&batch)?.iter().flat_map(|value| value.to_le_bytes()));
     }
     Ok(collected)
@@ -106,10 +106,10 @@ async fn collect(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 /// Searches the set in place: it is a sorted array.
 async fn probe(set: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let set = set.typed_data::<u64>();
-    while let Some(batch) = worker.next_batch().await? {
+    while let Some(batch) = worker.produce_input_batch().await? {
         for value in values(&batch)? {
             if set.binary_search(&(*value as u64)).is_ok() {
-                worker.emit(value.to_string().into_bytes()).await?;
+                worker.consume_output(value.to_string().into_bytes()).await?;
             }
         }
     }
@@ -133,11 +133,11 @@ impl Function for FetchRows {
 }
 
 async fn fetch_rows(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(batch) = worker.next_batch().await? {
+    while let Some(batch) = worker.produce_input_batch().await? {
         for value in values(&batch)? {
             let page = u32::try_from(*value).map_err(|_| Error::new(format!("there is no page {value}")))?;
             let page = fetch_page(worker, page).await?;
-            worker.emit(format!("{value}: {page}").into_bytes()).await?;
+            worker.consume_output(format!("{value}: {page}").into_bytes()).await?;
         }
         worker.progress(batch.num_rows() as u64);
     }

@@ -39,7 +39,7 @@ async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error
         let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
         let values = Arc::new(Int64Array::from_iter_values(number * 1024..(number + 1) * 1024)) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
-        worker.emit_batch(&batch).await?;
+        worker.consume_output_batch(&batch).await?;
     }
     Ok(Vec::new())
 }
@@ -64,13 +64,13 @@ def run(metadata):
 
 async def collect(state, worker):
     rows = []
-    while batch := await worker.next_batch():            # every batch goes to one worker
+    while batch := await worker.produce_input_batch():   # every batch goes to one worker
         rows.extend(batch)
     return rows                                          # as bytes, through the host
 
 async def probe(table, worker):
-    while batch := await worker.next_batch():
-        await worker.emit(table.join(batch))             # rows for the query
+    while batch := await worker.produce_input_batch():
+        await worker.consume_output(table.join(batch))   # rows for the query
 ```
 
 - **Nothing blocks.** What waits, e.g. for HTTP or a batch, returns to the host, which resumes it later. Until then it

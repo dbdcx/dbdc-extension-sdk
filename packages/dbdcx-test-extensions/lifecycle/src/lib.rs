@@ -31,7 +31,7 @@ impl Function for Phases {
 async fn emit_phase(phase: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [phase] = from_bytes(phase)?;
     while worker.next_morsel().await?.is_some() {
-        worker.emit(format!("phase {phase}").into_bytes()).await?;
+        worker.consume_output(format!("phase {phase}").into_bytes()).await?;
     }
     Ok(Vec::new())
 }
@@ -118,7 +118,7 @@ impl Function for LiveCalls {
 async fn count_live(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let _counted = Counted::new();
     let live = LIVE.load(Ordering::Relaxed).to_string();
-    worker.emit(live.into_bytes()).await?;
+    worker.consume_output(live.into_bytes()).await?;
     Ok(Vec::new())
 }
 

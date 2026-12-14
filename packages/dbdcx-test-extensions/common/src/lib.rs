@@ -29,7 +29,7 @@ pub fn small_setting(metadata: &Metadata, name: &str) -> Result<u32, Error> {
 
 /// For the only worker of a task: emits the state of the task as it is.
 pub async fn emit_state(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    worker.emit(state.to_vec()).await?;
+    worker.consume_output(state.to_vec()).await?;
     Ok(Vec::new())
 }
 
