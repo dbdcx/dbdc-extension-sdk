@@ -72,18 +72,18 @@ sequenceDiagram
     Note over H: the task has morsels 1, 2 and 3
     H->>A: heap: alloc(n), write the state
     H->>A: worker: constructor(body, state), run
-    A->>H: tasks.next-morsel → pending
+    A->>H: tasks.take-morsel → pending
     A-->>H: waiting(morsel)
     H->>A: heap: alloc(n), write morsel 1
     H->>A: worker: run-resume
-    A->>H: tasks.next-morsel → ready(morsel 1)
+    A->>H: tasks.take-morsel → ready(morsel 1)
     Note over H: a thread is free: another worker joins
     H->>B: the same with morsel 2
-    A->>H: tasks.next-morsel, like above → ready(morsel 3)
-    B->>H: tasks.next-morsel, like above → end
+    A->>H: tasks.take-morsel, like above → ready(morsel 3)
+    B->>H: tasks.take-morsel, like above → end
     B-->>H: done(result)
     Note over H: copies the result, drops the worker
-    A->>H: tasks.next-morsel, like above → end
+    A->>H: tasks.take-morsel, like above → end
     A-->>H: done(result)
     Note over H: no work and no workers are left: the task is finished
 ```

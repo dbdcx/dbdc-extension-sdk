@@ -346,7 +346,7 @@ impl ExecutionTable {
     /// Only workers get work and emit, and only of the kind that their task has.
     fn check_worker(&self, caller: Caller, name: &str) -> Result<()> {
         let fits = |task: &RunningTask| match name {
-            "next-morsel" => matches!(task.left, Left::Morsels(_)),
+            "take-morsel" => matches!(task.left, Left::Morsels(_)),
             "produce-batch" => matches!(task.left, Left::Input(_)),
             _ => true,
         };
@@ -369,7 +369,7 @@ impl ExecutionTable {
     /// Calls a function of `tasks`; returns its result, or 0 if it is in the memory.
     pub fn call_tasks(&mut self, heap: &dyn Heap, caller: Caller, name: &str, arguments: &[Value]) -> Result<u32> {
         match (name, arguments) {
-            ("next-morsel", &[I32(result)]) => {
+            ("take-morsel", &[I32(result)]) => {
                 self.check_worker(caller, name)?;
                 self.state(caller).asked.get_or_insert(None);
                 let state = match self.take_work(caller) {
@@ -559,7 +559,7 @@ mod tests {
         /// Asks for a batch or a morsel like a correct extension; returns whether there is one.
         fn work(&mut self, worker: Caller, morsels: bool, most: Option<usize>) -> Result<bool> {
             match morsels {
-                true => self.tasks(worker, "next-morsel")?,
+                true => self.tasks(worker, "take-morsel")?,
                 false => self.execution(worker, "produce-batch", &[RESULT])?,
             };
             assert_eq!(self.case(), 0, "pending");
@@ -568,7 +568,7 @@ mod tests {
             };
             self.table.deliver_work(worker, work.map(|_| SOMEWHERE));
             match morsels {
-                true => self.tasks(worker, "next-morsel")?,
+                true => self.tasks(worker, "take-morsel")?,
                 false => self.execution(worker, "produce-batch-resume", &[RESULT])?,
             };
             Ok(self.case() == 1)
@@ -673,7 +673,7 @@ mod tests {
         host.schedule(Work::Once, 0).unwrap();
         assert!(message(host.execution(MAIN, "consume-batch", &[40, 2])).contains("only for workers"));
         let worker = host.join();
-        assert!(message(host.tasks(worker, "next-morsel")).contains("does not fit"));
+        assert!(message(host.tasks(worker, "take-morsel")).contains("does not fit"));
         assert!(message(host.execution(worker, "produce-batch", &[RESULT])).contains("does not fit"));
         host.execution(worker, "consume-batch", &[40, 2]).unwrap();
         host.table.leave(worker, None).unwrap();
@@ -725,7 +725,7 @@ mod tests {
     fn planning_neither_works_nor_reports() {
         let mut host = Host::new(false, &[]);
         host.table.begin(Phase::Planning);
-        assert!(message(host.tasks(MAIN, "next-morsel")).contains("only for workers"));
+        assert!(message(host.tasks(MAIN, "take-morsel")).contains("only for workers"));
         assert!(message(host.execution(MAIN, "consume-batch", &[40, 2])).contains("only for workers"));
         let report = [I64(0), I32(0), I64(0), I32(0), I32(0), I32(0), I32(0), I32(0)];
         let reported = host.table.call_execution(&host.heap, MAIN, "report-metrics", &report);

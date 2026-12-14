@@ -12,7 +12,7 @@
 ///
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
-/// What only asks for a state, e.g. `next-morsel`, has no `...-resume`: it is called again.
+/// What only asks for a state, e.g. `take-morsel`, has no `...-resume`: it is called again.
 ///
 /// The host calls `heap.alloc` only while the instance runs no call. So a function of the host that returns a buffer is
 /// `pending` unless the host allocated it before it called the extension.
@@ -30,7 +30,7 @@ interface types {
         http(u32),
         /// The resource of the interface `external-sources` with this handle.
         external-source(u32),
-        /// `tasks.next-morsel`.
+        /// `tasks.take-morsel`.
         morsel,
         /// `execution.produce-batch`.
         input,
@@ -90,8 +90,8 @@ interface tasks {
         end,
     }
 
-    /// For workers: returns the next morsel of the task. Every morsel goes to one worker.
-    next-morsel: func() -> morsel-state;
+    /// For workers: returns a morsel of the task that nobody took yet. Every morsel goes to one worker.
+    take-morsel: func() -> morsel-state;
 
     /// For the one who scheduled the last task: returns the result of one of its workers, in memory of `alloc`. It belongs
     /// to the extension, which frees it. Every result is returned once, in any order, then none.

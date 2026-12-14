@@ -30,7 +30,7 @@ impl Function for Phases {
 
 async fn emit_phase(phase: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [phase] = from_bytes(phase)?;
-    while worker.next_morsel().await?.is_some() {
+    while worker.take_morsel().await?.is_some() {
         worker.consume_output(format!("phase {phase}").into_bytes()).await?;
     }
     Ok(Vec::new())

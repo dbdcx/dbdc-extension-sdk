@@ -60,7 +60,7 @@ impl Task {
         self
     }
 
-    /// Each of these goes to one worker, from [`Worker::next_morsel`].
+    /// Each of these goes to one worker, from [`Worker::take_morsel`].
     pub fn morsels<M: Into<Vec<u8>>>(mut self, morsels: impl IntoIterator<Item = M>) -> Self {
         self.work = Work::Morsels(morsels.into_iter().map(Into::into).collect());
         self

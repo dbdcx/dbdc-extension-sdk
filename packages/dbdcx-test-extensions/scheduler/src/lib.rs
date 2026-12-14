@@ -38,7 +38,7 @@ impl Function for FetchPages {
 }
 
 async fn emit_pages(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(page) = worker.next_morsel().await? {
+    while let Some(page) = worker.take_morsel().await? {
         let [page] = from_bytes(&page)?;
         let page = fetch_page(worker, page as u32).await?;
         worker.consume_output(page.into_bytes()).await?;
@@ -103,7 +103,7 @@ impl Function for WaitForYieldRequest {
 }
 
 async fn wait_for_yield_request(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while worker.next_morsel().await?.is_some() {
+    while worker.take_morsel().await?.is_some() {
         spin_until_yield_requested(worker);
         worker.add_metric(YIELDS, 1);
         worker.yield_now().await;
@@ -141,7 +141,7 @@ impl Function for WalkTree {
 async fn visit(depth: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [depth] = from_bytes(depth)?;
     let mut children = Vec::new();
-    while let Some(path) = worker.next_morsel().await? {
+    while let Some(path) = worker.take_morsel().await? {
         if path.iter().filter(|byte| **byte == b'/').count() < depth as usize {
             children.extend([&path[..], b"/0 ", &path[..], b"/1 "].concat());
         }
@@ -179,7 +179,7 @@ impl Function for SumState {
 async fn sum_parts(numbers: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let numbers = numbers.typed_data::<u64>();
     let mut sum = 0;
-    while let Some(part) = worker.next_morsel().await? {
+    while let Some(part) = worker.take_morsel().await? {
         let [part, parts] = from_bytes(&part)?;
         sum += numbers.iter().skip(part as usize).step_by(parts as usize).sum::<u64>();
     }
@@ -203,7 +203,7 @@ impl Function for FailInTask {
 }
 
 async fn fail_third(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(morsel) = worker.next_morsel().await? {
+    while let Some(morsel) = worker.take_morsel().await? {
         let [morsel] = from_bytes(&morsel)?;
         fetch_page(worker, morsel as u32).await?;
         if morsel == 2 {
@@ -228,7 +228,7 @@ impl Function for LeaveEarly {
 }
 
 async fn take_one(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    worker.next_morsel().await?;
+    worker.take_morsel().await?;
     Ok(Vec::new())
 }
 

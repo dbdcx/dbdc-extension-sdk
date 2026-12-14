@@ -35,7 +35,7 @@ impl Function for Integers {
 
 /// A worker of the task. Each morsel goes to one of them, as bytes, because they may be on different instances.
 async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(number) = worker.next_morsel().await? {
+    while let Some(number) = worker.take_morsel().await? {
         let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
         let values = Arc::new(Int64Array::from_iter_values(number * 1024..(number + 1) * 1024)) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;

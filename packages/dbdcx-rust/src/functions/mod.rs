@@ -40,7 +40,7 @@
 //! /// Adds up how often the bytes that it gets as morsels are in the text.
 //! async fn count(text: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 //!     let mut count = 0u64;
-//!     while let Some(byte) = worker.next_morsel().await? {
+//!     while let Some(byte) = worker.take_morsel().await? {
 //!         count += text.iter().filter(|other| **other == byte[0]).count() as u64;
 //!     }
 //!     Ok(count.to_le_bytes().to_vec())
@@ -251,8 +251,8 @@ impl Deref for Reporter {
     }
 }
 
-/// What the workers of a task can do besides a [`Reporter`]: get work and emit. The methods are named by what the host
-/// does, like in the contract: it produces the batches of an input and consumes those of the output.
+/// What the workers of a task can do besides a [`Reporter`]: get work and emit. Those for batches are named by what the
+/// host does, like in the contract: it produces the batches of an input and consumes those of the output.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
 /// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
@@ -268,12 +268,12 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// The next morsel of the task, aligned to 16 bytes; None if there are no more for this worker. It has to work until
+    /// Takes a morsel of the task, aligned to 16 bytes; None if there are no more for this worker. It has to work until
     /// then, because others may have left already.
-    pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
+    pub async fn take_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.start_report();
         loop {
-            match host_tasks::next_morsel() {
+            match host_tasks::take_morsel() {
                 MorselState::Pending => self.wait(Wait::Morsel).await,
                 MorselState::Ready(morsel) => return memory::take(morsel).map(Some),
                 MorselState::End => return Ok(None),

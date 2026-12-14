@@ -180,7 +180,7 @@ impl Function for Integers {
 }
 
 async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>> {
-    while let Some(number) = worker.next_morsel().await? {
+    while let Some(number) = worker.take_morsel().await? {
         let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
         worker.consume_output_batch(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
         worker.progress(1024);
@@ -202,10 +202,10 @@ dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 | What the workers returned | `task.results()`, after `scheduler.schedule_task(&mut task).await?` |
 | Work that was found while working | The results of the workers, as morsels of the next task |
 
-A worker has `next_morsel` or `produce_input_batch`, and `consume_output` and `consume_output_batch`. Like in the
-contract, the names say what the host does: it produces the input and consumes the output. `run` has none of them, so
-reading or emitting there does not compile. Here the workers of one task read footers, and those of the next one the row
-groups:
+A worker has `take_morsel` or `produce_input_batch`, and `consume_output` and `consume_output_batch`. Like in the
+contract, the names of those for batches say what the host does: it produces the input and consumes the output. `run` has
+none of them, so reading or emitting there does not compile. Here the workers of one task read footers, and those of the
+next one the row groups:
 
 ```rust
 async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {

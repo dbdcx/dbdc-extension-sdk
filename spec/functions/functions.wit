@@ -8,7 +8,7 @@ interface types {
     variant work {
         /// Nothing: the task has one worker.
         once,
-        /// `tasks.next-morsel` gives each of these to one worker.
+        /// `tasks.take-morsel` gives each of these to one worker.
         morsels(list<buffer>),
         /// `execution.produce-batch` gives each batch of this table input to one worker. If the description says that the
         /// input is serial, the task has one worker. A task reads an input to its end, so no other task reads it.
