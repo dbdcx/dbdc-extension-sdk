@@ -4,6 +4,7 @@ load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@npm//:typescript/package_json.bzl", typescript_bin = "bin")
 load("@npm//:vite/package_json.bzl", vite_bin = "bin")
 load("//bazel:browser_test.bzl", "browser_test")
+load("//bazel:jco.bzl", "jco_transpile")
 
 # The browser test host: TypeScript (src/) around the host module (host/), with Mocha tests (test/) in a Vite site
 
@@ -51,11 +52,9 @@ EXTENSIONS = [
 ]
 
 [
-    genrule(
-        name = extension + "_extension",
-        srcs = ["//packages/dbdcx-test-extensions/" + extension],
-        outs = ["public/extensions/%s.wasm" % extension],
-        cmd = "cp $< $@",
+    jco_transpile(
+        name = "public/extensions/" + extension,
+        component = "//packages/dbdcx-test-extensions/" + extension,
     )
     for extension in EXTENSIONS
 ]
@@ -70,6 +69,7 @@ typescript_bin.tsc_test(
     data = [
         ":srcs",
         ":wasm",
+        "//:node_modules/@bytecodealliance/preview2-shim",
         "//:node_modules/@types/mocha",
         "//:node_modules/typescript",
         "//:node_modules/vite",
@@ -84,9 +84,10 @@ vite_bin.vite(
         ":pages",
         ":srcs",
         ":wasm",
+        "//:node_modules/@bytecodealliance/preview2-shim",
         "//:node_modules/mocha",
         "//:node_modules/vite",
-    ] + [":%s_extension" % extension for extension in EXTENSIONS],
+    ] + [":public/extensions/" + extension for extension in EXTENSIONS],
     args = [
         "build",
         "--config",
@@ -105,6 +106,7 @@ vite_bin.vite(
     srcs = [
         ":srcs",
         ":wasm",
+        "//:node_modules/@bytecodealliance/preview2-shim",
         "//:node_modules/mocha",
         "//:node_modules/vite",
     ],
@@ -143,7 +145,16 @@ js_binary(
 ]
 
 # The same tests with the extensions in C++
-CPP_EXTENSIONS = ["//packages/dbdcx-test-extensions/cpp:" + extension for extension in EXTENSIONS]
+# The same extensions in C++, by the same names in another folder
+[
+    jco_transpile(
+        name = "cpp/" + extension,
+        component = "//packages/dbdcx-test-extensions/cpp:" + extension,
+    )
+    for extension in EXTENSIONS
+]
+
+CPP_EXTENSIONS = [":cpp/" + extension for extension in EXTENSIONS]
 
 [
     browser_test(

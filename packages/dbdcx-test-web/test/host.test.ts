@@ -10,7 +10,7 @@ import type { TableArgument } from '../src/protocol';
 
 const base = new URL('./', location.href).href;
 /// The URL of a test extension (packages/dbdcx-test-extensions).
-const extension = (name: string) => new URL(`./extensions/${name}.wasm`, location.href).href;
+const extension = (name: string) => new URL(`./extensions/${name}/`, location.href).href;
 let host: TestHost;
 
 before(() => {
@@ -20,7 +20,7 @@ before(() => {
 after(() => host.terminate());
 
 describe('the browser', () => {
-    it('is cross-origin isolated, so the extension can have a shared memory', async () => {
+    it('is cross-origin isolated, so instance workers can wait for the host', async () => {
         const environment = await host.run<{ crossOriginIsolated: boolean; sharedMemory: boolean }>('environment');
         assert(environment.crossOriginIsolated, 'the host worker is not cross-origin isolated');
         assert(environment.sharedMemory, 'SharedArrayBuffer is missing');

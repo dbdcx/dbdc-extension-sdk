@@ -1,42 +1,87 @@
 // The messages between the workers of the browser test host.
 //
 // The page talks to the host worker (index.ts ↔ host_worker.ts); the host worker talks to one instance worker per
-// instance of the extension (engine.ts ↔ instance_worker.ts). An instance worker calls functions of the host
-// synchronously: it posts `import` and waits on the signal of its channel; the host worker runs the function, which
-// writes its result into the memory of the extension or returns a number, and wakes it. Only `should-yield` needs no
-// message: the instance worker reads the yield flag in the channel.
+// instance of the extension (engine.ts ↔ instance_worker.ts). An instance worker runs the component of the extension,
+// transpiled by jco. It calls the functions of the host synchronously: it posts `import` and waits on the signal of its
+// channel; the host worker runs the function in the host module and writes its outcome into the channel. Only
+// `should-yield` needs no message: the instance worker reads the yield flag in the channel.
 
-/// Three Int32: a signal, which is 0 while the host runs the function, then 1, or 2 if it failed; the result; and the
-/// yield flag, which is 1 if the host wants the instance back.
+/// Three Int32: a signal, which is 0 while the host runs the function, then an `Outcome`; the length of the outcome in
+/// the data of the channel; and the yield flag, which is 1 if the host wants the instance back.
 export const CHANNEL_BYTES = 12;
-/// The index of the yield flag.
+export const LENGTH = 1;
 export const YIELD_FLAG = 2;
+/// The most bytes of an outcome
+export const MAX_DATA_BYTES = 1 << 30;
 
-/// An argument of an import or an export of the extension: a bigint for 64 bits.
-export type CoreValue = number | bigint;
+/// How a function of the host ended: with its value, with the error case of its `result`, or with a trap.
+export const enum Outcome {
+    Ok = 1,
+    Err = 2,
+    Trap = 3,
+}
 
-/// An argument of a function of the host module: names, a number, or the arguments of an import.
-export type HostArgument = string | number | CoreValue[];
+/// A resource of the extension that the host creates.
+export type Create =
+    | { resource: 'planner' | 'executor'; kind: 'scalar' | 'table'; bytes: Uint8Array }
+    | { resource: 'worker' | 'morsel-generator'; body: number; bytes: Uint8Array };
 
 export type ToInstance =
-    | {
-          type: 'init';
-          module: WebAssembly.Module;
-          memory: WebAssembly.Memory;
-          channel: SharedArrayBuffer;
-          role: 'owner' | 'attached';
-          startArgument: number;
-      }
-    | { type: 'call'; id: number; name: string; args: CoreValue[] }
-    | { type: 'reserve'; id: number; stackBytes: number }
-    | { type: 'exit'; id: number; threadId: number; startArgument: number };
+    | { type: 'init'; url: string; channel: SharedArrayBuffer; data: SharedArrayBuffer }
+    | { type: 'create'; id: number; create: Create }
+    | { type: 'call'; id: number; handle: number; resume: boolean }
+    | { type: 'drop'; id: number; handle: number };
 
 export type FromInstance =
     | { type: 'ready' }
-    | { type: 'done'; id: number; value: number }
-    | { type: 'reserved'; id: number; handle: number; threadId: number; startArgument: number }
+    | { type: 'done'; id: number; value: unknown }
     | { type: 'failed'; id: number; error: string }
-    | { type: 'import'; name: string; args: HostArgument[] };
+    | { type: 'import'; name: string; args: unknown[] };
+
+/// Writes a value of the host module into the data of a channel: JSON, and the bytes of its `Uint8Array`s behind it.
+/// Returns its length.
+export function encode(value: unknown, data: SharedArrayBuffer): number {
+    const bytes: Uint8Array[] = [];
+    let offset = 0;
+    const json = JSON.stringify(value, (_key, value: unknown) => {
+        if (value instanceof Uint8Array) {
+            bytes.push(value);
+            offset += value.length;
+            return { $bytes: [offset - value.length, value.length] };
+        }
+        if (typeof value === 'bigint') return { $bigint: value.toString() };
+        return value;
+    });
+    // `undefined` has no JSON
+    const text = new TextEncoder().encode(json ?? 'null');
+    const length = 4 + text.length + offset;
+    if (data.byteLength < length) data.grow(length);
+    const view = new Uint8Array(data);
+    new DataView(data).setUint32(0, text.length, true);
+    view.set(text, 4);
+    let at = 4 + text.length;
+    for (const piece of bytes) {
+        view.set(piece, at);
+        at += piece.length;
+    }
+    return length;
+}
+
+/// Reads what `encode` wrote. `null` becomes `undefined`, which is what jco takes for the cases of options.
+export function decode(data: SharedArrayBuffer, length: number): unknown {
+    const view = new Uint8Array(data, 0, length).slice();
+    const textLength = new DataView(view.buffer).getUint32(0, true);
+    const bytes = view.subarray(4 + textLength);
+    const json = new TextDecoder().decode(view.subarray(4, 4 + textLength));
+    return JSON.parse(json, (_key, value: unknown) => {
+        if (value === null) return undefined;
+        if (typeof value !== 'object') return value;
+        const { $bytes, $bigint } = value as { $bytes?: [number, number]; $bigint?: string };
+        if ($bytes) return bytes.slice($bytes[0], $bytes[0] + $bytes[1]);
+        if ($bigint !== undefined) return BigInt($bigint);
+        return value;
+    });
+}
 
 /// A secret that the extension can read, for URLs that start with the scope.
 export interface Secret {

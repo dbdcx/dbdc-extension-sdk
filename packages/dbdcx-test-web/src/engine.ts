@@ -1,17 +1,18 @@
-// The engine that the host module drives: the extension's instances, each in an instance worker of its own, on one
-// shared WebAssembly.Memory. Calls are promises, so calls on different instances run in parallel. The functions of the
-// host that the extension imports arrive here as messages and go into the host module.
+// The engine that the host module drives: the instances of the component of the extension, each in an instance worker of
+// its own, with a memory of its own. Calls are promises, so calls on different instances run in parallel. The functions
+// of the host that the extension imports arrive here as messages and go into the host module.
 
 import {
     CHANNEL_BYTES,
-    type CoreValue,
+    type Create,
     type FromInstance,
-    type HostArgument,
+    LENGTH,
+    MAX_DATA_BYTES,
+    Outcome,
     type ToInstance,
     YIELD_FLAG,
+    encode,
 } from './protocol';
-
-const STACK_BYTES = 256 * 1024;
 
 /// Asks for the threads of all instances back once this many calls ran at the same time.
 class YieldTrigger {
@@ -34,7 +35,9 @@ class YieldTrigger {
 
 /// The exports of the host module that the engine needs.
 export interface HostModule {
-    memoryLimits(module: Uint8Array): Uint32Array;
+    /// Runs a function of the host for an instance: `<interface>#<function>`. Returns `{ok}`, or `{err}` with the error
+    /// case of its `result`; throws if the extension made a mistake.
+    callImport(instance: number, name: string, args: unknown[]): object;
 }
 
 type Pending = { resolve: (message: FromInstance) => void; reject: (error: Error) => void };
@@ -48,6 +51,7 @@ const liveWorkers = new Set<InstanceWorker>();
 class InstanceWorker {
     readonly worker = new Worker(new URL('./instance_worker.ts', import.meta.url), { type: 'module' });
     readonly channel = new SharedArrayBuffer(CHANNEL_BYTES);
+    readonly data = new SharedArrayBuffer(4, { maxByteLength: MAX_DATA_BYTES });
     private readonly pending = new Map<number, Pending>();
     private ready: Pending | null = null;
     private lastId = 0;
@@ -63,19 +67,19 @@ class InstanceWorker {
 
     private receive(message: FromInstance): void {
         if (message.type === 'import') {
-            // A function of the host, which the extension calls synchronously: it writes its result into the memory, or
-            // returns a number. Wake the instance, also if the function failed
-            const functions = this.host as unknown as Record<string, (...args: HostArgument[]) => number | void>;
+            // A function of the host, which the extension calls synchronously: its outcome goes into the channel. Wake
+            // the instance, also if the function failed
             const signal = new Int32Array(this.channel);
-            let outcome = 1;
+            let outcome: Outcome;
+            let value: unknown;
             try {
-                // Only the functions of an interface ask who calls
-                const args = message.name === 'callImport' ? [this.index, ...message.args] : message.args;
-                signal[1] = functions[message.name](...args) ?? 0;
+                const result = this.host.callImport(this.index, message.name, message.args) as { ok?: unknown; err?: unknown };
+                [outcome, value] = 'err' in result ? [Outcome.Err, result.err] : [Outcome.Ok, result.ok];
             } catch (error) {
                 console.error(`${message.name}:`, error);
-                outcome = 2;
+                [outcome, value] = [Outcome.Trap, String(error)];
             }
+            Atomics.store(signal, LENGTH, encode(value, this.data));
             Atomics.store(signal, 0, outcome);
             Atomics.notify(signal, 0);
             return;
@@ -96,31 +100,26 @@ class InstanceWorker {
         this.pending.clear();
     }
 
-    init(module: WebAssembly.Module, memory: WebAssembly.Memory, role: 'owner' | 'attached', startArgument = 0) {
+    init(url: string) {
         return new Promise<FromInstance>((resolve, reject) => {
             this.ready = { resolve, reject };
-            const message: ToInstance = { type: 'init', module, memory, channel: this.channel, role, startArgument };
+            const message: ToInstance = { type: 'init', url, channel: this.channel, data: this.data };
             this.worker.postMessage(message);
         });
     }
 
-    request(message: Request): Promise<FromInstance> {
+    async request(message: Request): Promise<unknown> {
         const id = ++this.lastId;
-        return new Promise((resolve, reject) => {
+        const answer = await new Promise<FromInstance>((resolve, reject) => {
             this.pending.set(id, { resolve, reject });
             this.worker.postMessage({ ...message, id } as ToInstance);
         });
+        return answer.type === 'done' ? answer.value : undefined;
     }
 
     /// Asks for the instance back (true), or resets the yield flag.
     setYieldFlag(value: boolean): void {
         Atomics.store(new Int32Array(this.channel), YIELD_FLAG, value ? 1 : 0);
-    }
-
-    async call(name: string, args: CoreValue[]): Promise<number> {
-        this.setYieldFlag(false);
-        const message = await this.request({ type: 'call', name, args });
-        return message.type === 'done' ? message.value : 0;
     }
 
     terminate(): void {
@@ -151,65 +150,54 @@ class Gate {
     }
 }
 
-interface Thread {
-    instance: number;
-    handle: number;
-    threadId: number;
-    startArgument: number;
-}
-
 export class Engine {
     private constructor(
-        readonly memory: WebAssembly.Memory,
         private readonly workers: InstanceWorker[],
-        private readonly threads: Thread[],
         private readonly base: string,
         private readonly gate: Gate,
         private readonly trigger: YieldTrigger,
     ) {}
 
-    /// Loads the extension, initializes the owner and attaches `instances - 1` instances to reserved threads.
+    /// Loads the extension: the folder of jco with `extension.js`, in an instance worker for each instance.
     static async create(
         url: string,
         host: HostModule,
         options: { instances: number; base: string; gateRequests?: number; yieldWhenRunning?: number },
     ): Promise<Engine> {
-        const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
-        // Synchronously, which workers may: WebKit can fail to wake an idle worker when WebAssembly.compile is done
-        const module = new WebAssembly.Module(bytes);
-        const [initial, maximum] = host.memoryLimits(bytes);
-        const memory = new WebAssembly.Memory({ initial, maximum, shared: true });
-        const owner = new InstanceWorker(host, 0);
-        await owner.init(module, memory, 'owner');
-        const workers = [owner];
-        const threads: Thread[] = [];
-        for (let instance = 1; instance < options.instances; instance++) {
-            const reserved = await owner.request({ type: 'reserve', stackBytes: STACK_BYTES });
-            if (reserved.type !== 'reserved') throw new Error('reserving a thread failed');
-            const worker = new InstanceWorker(host, instance);
-            await worker.init(module, memory, 'attached', reserved.startArgument);
-            workers.push(worker);
-            threads.push({ instance, ...reserved });
-        }
+        const folder = new URL(url.endsWith('/') ? url : `${url}/`, self.location.href).href;
+        const workers = Array.from({ length: options.instances }, (_, index) => new InstanceWorker(host, index));
+        await Promise.all(workers.map(worker => worker.init(folder)));
         const gate = new Gate(options.gateRequests ?? 0);
         const trigger = new YieldTrigger(options.yieldWhenRunning ?? 0);
-        return new Engine(memory, workers, threads, options.base, gate, trigger);
+        return new Engine(workers, options.base, gate, trigger);
     }
 
     get instances(): number {
         return this.workers.length;
     }
 
-    /// Calls an export of the extension; resolves with its result, or 0.
-    async call(instance: number, name: string, args: CoreValue[]): Promise<number> {
-        const done = this.workers[instance].call(name, args);
+    /// Creates a resource of the extension; resolves with its handle.
+    async create(instance: number, create: Create): Promise<number> {
+        return (await this.workers[instance].request({ type: 'create', create })) as number;
+    }
+
+    /// Calls the function of a resource, or its `-resume`; resolves with what it returned, as jco gives it.
+    async call(instance: number, handle: number, resume: boolean): Promise<unknown> {
+        const worker = this.workers[instance];
+        worker.setYieldFlag(false);
+        const done = worker.request({ type: 'call', handle, resume });
         // The call just reset the flag of its instance: set again, the extension finds the request when it asks
         if (this.trigger.started()) for (const worker of this.workers) worker.setYieldFlag(true);
         try {
-            return (await done) >>> 0;
+            return await done;
         } finally {
             this.trigger.returned();
         }
+    }
+
+    /// Drops a resource, which cancels its call.
+    async drop(instance: number, handle: number): Promise<void> {
+        await this.workers[instance].request({ type: 'drop', handle });
     }
 
     /// Whether the request gate opened because enough requests were sent.
@@ -243,17 +231,8 @@ export class Engine {
         };
     }
 
-    /// Runs the exit path of every reserved thread, joins it and terminates the workers.
-    async release(): Promise<void> {
-        const owner = this.workers[0];
-        for (const thread of this.threads) {
-            await this.workers[thread.instance].request({
-                type: 'exit',
-                threadId: thread.threadId,
-                startArgument: thread.startArgument,
-            });
-            if ((await owner.call('dbdcx_thread_join', [thread.handle])) !== 0) throw new Error('joining failed');
-        }
+    /// Terminates the workers.
+    release(): void {
         for (const worker of this.workers) worker.terminate();
     }
 }

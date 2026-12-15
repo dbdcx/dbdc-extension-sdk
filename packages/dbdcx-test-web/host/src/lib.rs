@@ -1,16 +1,19 @@
 //! The test host in browsers: the host core of `dbdcx-test-core`, compiled to wasm32 with wasm-bindgen.
 //!
-//! It runs in the host worker of the page. The extension's instances run in instance workers on one shared
-//! `WebAssembly.Memory`; `src/engine.ts` passes them in as a [`JsEngine`] whose calls are promises, so calls on
-//! different instances run in parallel. The functions of the host that the extension imports reach [`call_import`]
-//! through the host worker, with one set of tables per run.
+//! It runs in the host worker of the page. The extension is a component that jco transpiled; each of its instances runs
+//! in an instance worker with a memory of its own. `src/engine.ts` passes them in as a [`JsEngine`] whose calls are
+//! promises, so calls on different instances run in parallel. The functions of the host that the extension imports
+//! reach [`call_import`] through the host worker, with one set of tables per run.
 
-use std::cell::RefCell;
+mod convert;
+mod imports;
+
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
@@ -19,15 +22,16 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::execution::Phase;
 use dbdcx_test_core::functions::{self, Kind};
-use dbdcx_test_core::interfaces::functions::table_function::{Executor, executor};
 use dbdcx_test_core::scheduler::{self, Options, Run};
 use dbdcx_test_core::{
-    Call, Engine, EngineExt, Error, ExternalSourceFile, Heap, Host, HttpRequest, HttpResponse, Imports, Resource,
-    ResourceTable, Transport, Value, Wait,
+    Call, Create, Engine, Error, ExternalSourceFile, Handle, Host, HttpRequest, HttpResponse, Imports, Status,
+    Transport, Wait,
 };
-use js_sys::{Array, BigInt, Object, Promise, Reflect, Uint8Array, WebAssembly};
+use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
+
+use crate::convert::{js_error, set};
 
 #[wasm_bindgen]
 extern "C" {
@@ -36,65 +40,22 @@ extern "C" {
     pub type JsEngine;
 
     #[wasm_bindgen(method, getter)]
-    fn memory(this: &JsEngine) -> WebAssembly::Memory;
-
-    #[wasm_bindgen(method, getter)]
     fn instances(this: &JsEngine) -> u32;
 
-    /// Calls an export of the extension with numbers and, for 64 bits, bigints; resolves with its result, or 0.
+    /// Creates a resource, `{resource, kind, bytes}` or `{resource, body, bytes}`; resolves with its handle.
     #[wasm_bindgen(method)]
-    fn call(this: &JsEngine, instance: u32, name: &str, arguments: Array) -> Promise;
+    fn create(this: &JsEngine, instance: u32, create: Object) -> Promise;
+
+    /// Calls the function of a resource, or its `-resume`; resolves with what it returned.
+    #[wasm_bindgen(method)]
+    fn call(this: &JsEngine, instance: u32, handle: u32, resume: bool) -> Promise;
+
+    #[wasm_bindgen(method)]
+    fn drop(this: &JsEngine, instance: u32, handle: u32) -> Promise;
 
     /// Sends a request with `[name, value]` headers: resolves to `{status, headers, body: Uint8Array}`.
     #[wasm_bindgen(method)]
     fn fetch(this: &JsEngine, method: &str, url: &str, headers: Array, body: Uint8Array) -> Promise;
-}
-
-fn js_error(error: JsValue) -> Error {
-    let message = Reflect::get(&error, &"message".into()).ok().and_then(|m| m.as_string());
-    Error::new(
-        message
-            .or_else(|| error.as_string())
-            .unwrap_or_else(|| format!("{error:?}")),
-    )
-}
-
-/// Awaits a promise of an instance call that resolves to a number.
-async fn number(promise: Promise) -> dbdcx_test_core::Result<f64> {
-    let value = JsFuture::from(promise).await.map_err(js_error)?;
-    Ok(value.as_f64().unwrap_or(0.0))
-}
-
-/// The extension's memory, seen through fresh views: the buffer changes when the memory grows.
-struct JsHeap(WebAssembly::Memory);
-
-impl JsHeap {
-    fn view(&self, offset: u32, length: u32) -> dbdcx_test_core::Result<Uint8Array> {
-        let view = Uint8Array::new(&self.0.buffer());
-        let end = offset
-            .checked_add(length)
-            .ok_or_else(|| Error::new("heap range overflows"))?;
-        if end > view.length() {
-            return Err(Error::new(format!(
-                "heap range {offset}+{length} exceeds the heap of {} bytes",
-                view.length()
-            )));
-        }
-        Ok(view.subarray(offset, end))
-    }
-}
-
-impl Heap for JsHeap {
-    fn read(&self, offset: u32, length: u32) -> dbdcx_test_core::Result<Vec<u8>> {
-        let mut bytes = vec![0; length as usize];
-        self.view(offset, length)?.copy_to(&mut bytes);
-        Ok(bytes)
-    }
-
-    fn write(&self, offset: u32, bytes: &[u8]) -> dbdcx_test_core::Result<()> {
-        self.view(offset, bytes.len() as u32)?.copy_from(bytes);
-        Ok(())
-    }
 }
 
 /// The engine of the host core on top of the instance workers.
@@ -111,28 +72,64 @@ impl WebEngine {
             transport,
         }
     }
+
+    async fn status(&self, instance: usize, resource: Handle, resume: bool) -> dbdcx_test_core::Result<Status> {
+        let promise = self.js.call(instance as u32, resource.0, resume);
+        convert::status(&JsFuture::from(promise).await.map_err(js_error)?)
+    }
 }
 
 impl Engine for WebEngine {
-    fn heap(&self) -> &dyn Heap {
-        &self.extension.heap
-    }
-
     fn instances(&self) -> usize {
         self.js.instances() as usize
     }
 
-    fn resources(&self) -> &Mutex<ResourceTable> {
-        &self.extension.resources
+    fn create(&self, instance: usize, create: Create) -> Call<'_, Handle> {
+        let object = Object::new();
+        let kind = |kind| if kind == Kind::Scalar { "scalar" } else { "table" };
+        let (resource, bytes) = match create {
+            Create::Planner(of, metadata) => {
+                set(&object, "kind", kind(of));
+                ("planner", metadata)
+            }
+            Create::Executor(of, metadata) => {
+                set(&object, "kind", kind(of));
+                ("executor", metadata)
+            }
+            Create::Worker(body, state) => {
+                set(&object, "body", body);
+                ("worker", state)
+            }
+            Create::MorselGenerator(body, state) => {
+                set(&object, "body", body);
+                ("morsel-generator", state)
+            }
+        };
+        set(&object, "resource", resource);
+        set(&object, "bytes", Uint8Array::from(bytes.as_slice()));
+        let promise = self.js.create(instance as u32, object);
+        Box::pin(async move {
+            let handle = convert::u32(&JsFuture::from(promise).await.map_err(js_error)?)?;
+            self.extension.live.set(self.extension.live.get() + 1);
+            Ok(Handle(handle))
+        })
     }
 
-    fn call(&self, instance: usize, export: &str, arguments: &[Value]) -> Call<'_, u32> {
-        let arguments = arguments.iter().map(|argument| match argument {
-            Value::I32(value) => JsValue::from(*value),
-            Value::I64(value) => BigInt::from(*value).into(),
-        });
-        let promise = self.js.call(instance as u32, export, arguments.collect());
-        Box::pin(async move { Ok(number(promise).await? as i64 as u32) })
+    fn start(&self, instance: usize, resource: Handle) -> Call<'_, Status> {
+        Box::pin(self.status(instance, resource, false))
+    }
+
+    fn resume(&self, instance: usize, resource: Handle) -> Call<'_, Status> {
+        Box::pin(self.status(instance, resource, true))
+    }
+
+    fn drop(&self, instance: usize, resource: Handle) -> Call<'_, ()> {
+        let promise = self.js.drop(instance as u32, resource.0);
+        Box::pin(async move {
+            JsFuture::from(promise).await.map_err(js_error)?;
+            self.extension.live.set(self.extension.live.get() - 1);
+            Ok(())
+        })
     }
 }
 
@@ -177,11 +174,10 @@ impl Transport for FetchTransport {
     }
 }
 
-/// The extension of a run: its heap, what its imports work on, and its resources.
+/// The extension of a run: what its imports work on, and how many of its resources live.
 struct Extension {
-    heap: JsHeap,
     imports: Imports,
-    resources: Mutex<ResourceTable>,
+    live: Cell<usize>,
 }
 
 thread_local! {
@@ -189,21 +185,11 @@ thread_local! {
     static EXTENSION: RefCell<Option<Rc<Extension>>> = const { RefCell::new(None) };
 }
 
-/// Runs a function that the extension imports.
-fn with_extension<T>(f: impl FnOnce(&Extension) -> dbdcx_test_core::Result<T>) -> Result<T, JsError> {
-    let extension = EXTENSION.with_borrow(|extension| extension.clone());
-    extension
-        .ok_or_else(|| Error::new("no extension runs"))
-        .and_then(|extension| f(&extension))
-        .map_err(|error| JsError::new(&error.0))
-}
-
 /// Prepares a run, with fresh tables.
 fn begin(js: &JsEngine) -> WebEngine {
     let extension = Rc::new(Extension {
-        heap: JsHeap(js.memory()),
         imports: Imports::default(),
-        resources: Mutex::default(),
+        live: Cell::new(0),
     });
     EXTENSION.set(Some(extension.clone()));
     WebEngine {
@@ -212,17 +198,12 @@ fn begin(js: &JsEngine) -> WebEngine {
     }
 }
 
-fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
-    let _ = Reflect::set(object, &key.into(), &value.into());
-}
-
 fn requests(engine: &WebEngine, summary: &Object) {
-    let Extension { imports, resources, .. } = &*engine.extension;
-    let (live, dropped) = imports.http().map(|t| (t.live(), t.dropped())).unwrap_or_default();
-    set(summary, "liveRequests", live as u32);
+    let Extension { imports, live } = &*engine.extension;
+    let (requests, dropped) = imports.http().map(|t| (t.live(), t.dropped())).unwrap_or_default();
+    set(summary, "liveRequests", requests as u32);
     set(summary, "droppedRequests", dropped as u32);
-    let live = resources.lock().map(|t| t.live()).unwrap_or_default();
-    set(summary, "liveResources", live as u32);
+    set(summary, "liveResources", live.get() as u32);
 }
 
 fn summarize(engine: &WebEngine, run: &Run) -> Object {
@@ -291,13 +272,6 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
 
 fn to_js(error: Error) -> JsValue {
     JsError::new(&error.0).into()
-}
-
-/// The memory limits of an extension module: `[minimum, maximum]` pages of its shared `env.memory`.
-#[wasm_bindgen(js_name = memoryLimits)]
-pub fn memory_limits(module: &[u8]) -> Result<Vec<u32>, JsError> {
-    let (minimum, maximum) = dbdcx_test_core::memory_limits(module).map_err(|e| JsError::new(&e.0))?;
-    Ok(vec![minimum, maximum])
 }
 
 /// The batches of every table input from nested arrays: inputs, batches, values.
@@ -502,15 +476,12 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
                 inputs: vec![],
             });
             let metadata = functions::metadata("fetch_around_task", &[])?;
-            let address = engine.put(0, &metadata).await?;
-            let arguments = [address.into(), (metadata.len() as u32).into()];
-            let call: Resource<Executor> = engine.construct(0, &arguments).await?;
-            let status = engine.start(0, executor::RUN, call).await?;
+            let call = engine.create(0, Create::Executor(Kind::Table, metadata)).await?;
+            let status = engine.start(0, call).await?;
             let Some(Wait::Http(_)) = status.wait() else {
                 return Err(Error::new(format!("expected an HTTP wait, got {status:?}")));
             };
-            engine.drop(0, call).await?;
-            engine.free(0, address).await?;
+            Engine::drop(&engine, 0, call).await?;
             let summary = Object::new();
             requests(&engine, &summary);
             Ok(summary)
@@ -519,46 +490,18 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
     })
 }
 
-/// Calls a function that the extension imports, on behalf of an instance worker. The arguments are its core values:
-/// numbers and, for 64 bits, bigints. Returns its result, or 0.
+/// Calls a function that the extension imports, on behalf of an instance worker: `<interface>#<function>` with the
+/// arguments as jco gives them. Returns `{ok}`, or `{err}` with the error case of its `result`; throws if the extension
+/// made a mistake.
 #[wasm_bindgen(js_name = callImport)]
-pub fn call_import(instance: u32, interface: &str, name: &str, arguments: Array) -> Result<u32, JsError> {
-    let argument = |argument: JsValue| match argument.dyn_into::<BigInt>() {
-        Ok(value) => u64::try_from(BigInt::as_uint_n(64.0, &value)).map(Value::I64),
-        Err(value) => Ok(Value::I32(value.as_f64().unwrap_or_default() as i64 as u32)),
-    };
-    let arguments = arguments.iter().map(argument).collect::<Result<Vec<_>, _>>();
-    let arguments = arguments.map_err(|_| JsError::new("an argument has more than 64 bits"))?;
-    with_extension(|extension| {
-        let instance = instance as usize;
-        extension
-            .imports
-            .call(instance, &extension.heap, interface, name, &arguments)
-    })
-}
-
-// The resources of the extension, called by the host worker like the function above. The id is the type of the
-// resource, `resource_id` of the host core.
-
-fn with_resources<T>(f: impl FnOnce(&mut ResourceTable) -> dbdcx_test_core::Result<T>) -> Result<T, JsError> {
-    with_extension(|extension| {
-        let resources = extension.resources.lock();
-        f(&mut *resources.map_err(|_| Error::new("the resources are poisoned"))?)
-    })
-}
-
-#[wasm_bindgen]
-pub fn resource_new(id: &str, address: u32) -> Result<u32, JsError> {
-    with_resources(|resources| Ok(resources.insert(id, address)))
-}
-
-#[wasm_bindgen]
-pub fn resource_rep(id: &str, handle: u32) -> Result<u32, JsError> {
-    with_resources(|resources| resources.address(id, handle))
-}
-
-/// Removes a resource; returns the address for its destructor.
-#[wasm_bindgen]
-pub fn resource_remove(id: &str, handle: u32) -> Result<u32, JsError> {
-    with_resources(|resources| resources.remove(id, handle))
+pub fn call_import(instance: u32, name: &str, args: Array) -> Result<Object, JsError> {
+    let extension = EXTENSION.with_borrow(|extension| extension.clone());
+    let extension = extension.ok_or_else(|| JsError::new("no extension runs"))?;
+    let returned = imports::call(&extension.imports, instance as usize, name, &args).map_err(|e| JsError::new(&e.0))?;
+    let result = Object::new();
+    match returned {
+        Ok(value) => set(&result, "ok", value),
+        Err(error) => set(&result, "err", error),
+    }
+    Ok(result)
 }

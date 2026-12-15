@@ -1,103 +1,168 @@
-// An instance worker: one instance of the extension on the shared memory, in a thread of its own. The owner
-// initializes the heap and reserves threads; an attached instance attaches to one. The host worker then calls its
-// exports, one call at a time.
+// An instance worker: one instance of the component of the extension, transpiled by jco, in a thread of its own. The
+// host worker creates its resources, calls their functions and drops them, one call at a time.
+
+import * as wasi from '@bytecodealliance/preview2-shim';
 
 import { errorText } from './errors';
-import { preview1 } from './preview1';
-import {
-    type CoreValue,
-    type FromInstance,
-    type HostArgument,
-    type ToInstance,
-    type WorkerScope,
-    YIELD_FLAG,
-} from './protocol';
+import { type FromInstance, LENGTH, Outcome, type ToInstance, type WorkerScope, YIELD_FLAG, decode } from './protocol';
 
 const scope = self as unknown as WorkerScope<ToInstance, FromInstance>;
 
-/// A function that the extension imports, whatever its arguments.
-type HostFunction = (...args: never[]) => number | void;
-type Export = (...args: CoreValue[]) => number | undefined;
+/// The symbol of destructors, as jco takes it: not every browser has `Symbol.dispose`
+const dispose: typeof Symbol.dispose = Symbol.dispose ?? Symbol.for('dispose');
 
-let exports: Record<string, Export> = {};
-let reservation: { startArgument: number | null } | null = null;
-let lastThreadId = 0;
+/// A resource of the extension, as jco makes it: its functions are methods, its destructor is `dispose`.
+type Resource = Record<string | symbol, (...args: unknown[]) => unknown>;
+type Constructor = new (...args: unknown[]) => Resource;
+/// The exports of the component by interface, with the classes of their resources.
+type Exports = Record<string, Record<string, Constructor>>;
 
-function instantiate(message: Extract<ToInstance, { type: 'init' }>): WebAssembly.Instance {
-    const signal = new Int32Array(message.channel);
+let exports: Exports = {};
+const resources = new Map<number, Resource>();
+let lastHandle = 0;
+
+/// The functions of the host by interface, as jco calls them, and their names in the WIT.
+const HOST_FUNCTIONS: Record<string, Record<string, string>> = {
+    'dbdcx:runtime/tasks': { produceMorsel: 'produce-morsel', takeResult: 'take-result' },
+    'dbdcx:runtime/http': { start: 'start', getResponse: 'get-response', readBody: 'read-body', close: 'close' },
+    'dbdcx:runtime/secrets': { read: 'read' },
+    'dbdcx:functions/execution': { reportMetrics: 'report-metrics' },
+};
+
+/// The resources of the host, with their methods. Their handles are those of the host.
+const HOST_RESOURCES: Record<string, Record<string, string>> = {
+    RandomReader: { opened: 'opened', size: 'size', startRead: 'start-read' },
+    PendingRead: { get: 'get' },
+    StreamReader: { opened: 'opened', next: 'next', startSkip: 'start-skip' },
+    PendingSkip: { get: 'get' },
+};
+
+/// `random-reader` for `RandomReader`.
+const kebab = (name: string) => name.replace(/[A-Z]/g, (letter, at) => (at > 0 ? '-' : '') + letter.toLowerCase());
+/// `monotonicClock` for `monotonic-clock`.
+const camel = (name: string) => name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+
+function imports(channel: SharedArrayBuffer, data: SharedArrayBuffer): Record<string, unknown> {
+    const signal = new Int32Array(channel);
     // Calls a function of the host synchronously: post it and wait until the host worker has run it
-    const call = (name: string, ...args: HostArgument[]): number => {
+    const call = (name: string, args: unknown[]): unknown => {
         Atomics.store(signal, 0, 0);
         scope.postMessage({ type: 'import', name, args });
         Atomics.wait(signal, 0, 0);
-        if (Atomics.load(signal, 0) !== 1) throw new Error(`${name} failed`);
-        return signal[1];
+        const outcome = Atomics.load(signal, 0) as Outcome;
+        const value = decode(data, Atomics.load(signal, LENGTH));
+        if (outcome === Outcome.Err) throw { payload: value };
+        if (outcome === Outcome.Trap) throw new Error(`${name}: ${String(value)}`);
+        return value;
     };
-    const hostFunctions: Record<string, Record<string, HostFunction>> = {};
-    for (const { module, name } of WebAssembly.Module.imports(message.module)) {
-        // The functions of the host, which finds them by their names
-        if (module.startsWith('dbdcx:')) {
-            const functions = (hostFunctions[module] ??= {});
-            functions[name] = (...args: CoreValue[]) => call('callImport', module, name, args);
-        }
-        if (!module.startsWith('[export]')) continue;
-        // Those for the resources of the extension: `[resource-new]executor` of `[export]<interface>` etc.
-        const [, operation, resource] = /^\[resource-(new|rep|drop)\](.+)$/.exec(name) ?? [];
-        const interfaceName = module.slice('[export]'.length);
-        // The type of the resource in the table of the host: `resource_id` of the host core
-        const id = `${interfaceName}#${resource}`;
-        const functions = (hostFunctions[module] ??= {});
-        if (operation === 'new') functions[name] = (address: number) => call('resource_new', id, address);
-        else if (operation === 'rep') functions[name] = (handle: number) => call('resource_rep', id, handle);
-        else if (operation === 'drop') {
-            // The extension drops a resource that it did not return
-            const destructor = `${interfaceName}#[dtor]${resource}`;
-            functions[name] = (handle: number) => void exports[destructor](call('resource_remove', id, handle));
-        }
+    const interfaces: Record<string, Record<string, unknown>> = {};
+    for (const [name, functions] of Object.entries(HOST_FUNCTIONS)) {
+        interfaces[name] = Object.fromEntries(
+            Object.entries(functions).map(([js, wit]) => [js, (...args: unknown[]) => call(`${name}#${wit}`, args)]),
+        );
     }
-    const imports = {
-        env: { memory: message.memory },
-        wasi: {
-            'thread-spawn': (startArgument: number) => {
-                // Only within a reservation of the owner, and only once
-                if (!reservation || reservation.startArgument !== null || startArgument === 0) return -1;
-                reservation.startArgument = startArgument >>> 0;
-                return ++lastThreadId;
-            },
-        },
-        wasi_snapshot_preview1: preview1(message.module, message.memory),
-        ...hostFunctions,
-        'dbdcx:runtime/scheduler@0.1.0': { 'should-yield': () => Atomics.load(signal, YIELD_FLAG) },
+    // The resources of external sources are handles of the host, which jco wraps
+    const sources = 'dbdcx:runtime/external-sources';
+    type HostClass = new (handle: number) => { handle: number };
+    const classes: Record<string, HostClass> = {};
+    // What starts something returns a resource
+    const started: Record<string, string> = { startRead: 'PendingRead', startSkip: 'PendingSkip' };
+    for (const [className, methods] of Object.entries(HOST_RESOURCES)) {
+        const resource = kebab(className);
+        class HostResource {
+            constructor(readonly handle: number) {}
+            [dispose]() {
+                call(`${sources}#[resource-drop]${resource}`, [this.handle]);
+            }
+        }
+        for (const [js, wit] of Object.entries(methods)) {
+            Object.defineProperty(HostResource.prototype, js, {
+                value(this: HostResource, ...args: unknown[]) {
+                    const value = call(`${sources}#[method]${resource}.${wit}`, [this.handle, ...args]);
+                    return started[js] ? new classes[started[js]](value as number) : value;
+                },
+            });
+        }
+        classes[className] = HostResource;
+    }
+    const open = (className: string, wit: string) => (binding: number, index: number) =>
+        new classes[className](call(`${sources}#${wit}`, [binding, index]) as number);
+    interfaces[sources] = {
+        ...classes,
+        openRandomReader: open('RandomReader', 'open-random-reader'),
+        openStreamReader: open('StreamReader', 'open-stream-reader'),
     };
-    // Synchronously, like the compilation in engine.ts
-    return new WebAssembly.Instance(message.module, imports as unknown as WebAssembly.Imports);
+    interfaces['dbdcx:runtime/scheduler'] = { shouldYield: () => Atomics.load(signal, YIELD_FLAG) === 1 };
+    // WASI: `wasi:cli/environment` is `cli.environment` of the shim
+    const shim = wasi as unknown as Record<string, Record<string, unknown>>;
+    return new Proxy(interfaces, {
+        get(target, key: string) {
+            const [, pkg, name] = /^wasi:([a-z-]+)\/([a-z-]+)/.exec(key) ?? [];
+            return pkg ? shim[pkg]?.[camel(name)] : target[key];
+        },
+    });
+}
+
+async function instantiate(message: Extract<ToInstance, { type: 'init' }>): Promise<Exports> {
+    const { instantiate } = (await import(/* @vite-ignore */ new URL('extension.js', message.url).href)) as {
+        instantiate: (
+            getCoreModule: (name: string) => Promise<WebAssembly.Module>,
+            imports: Record<string, unknown>,
+            instantiateCore: (module: WebAssembly.Module, imports: WebAssembly.Imports) => WebAssembly.Instance,
+        ) => Promise<Exports>;
+    };
+    // Compiled and instantiated synchronously, which workers may: WebKit can fail to wake an idle worker when
+    // WebAssembly.compile is done
+    const getCoreModule = async (name: string) =>
+        new WebAssembly.Module(await (await fetch(new URL(name, message.url))).arrayBuffer());
+    return instantiate(getCoreModule, imports(message.channel, message.data), (module, imports) => {
+        return new WebAssembly.Instance(module, imports);
+    });
+}
+
+function create(message: Extract<ToInstance, { type: 'create' }>): number {
+    const { create } = message;
+    let resource: Resource;
+    if ('kind' in create) {
+        const kind = create.kind === 'scalar' ? exports.scalarFunction : exports.tableFunction;
+        resource = new kind[create.resource === 'planner' ? 'Planner' : 'Executor'](create.bytes);
+    } else {
+        const name = create.resource === 'worker' ? 'Worker' : 'MorselGenerator';
+        resource = new exports.taskExecution[name](create.body, create.bytes);
+    }
+    resources.set(++lastHandle, resource);
+    return lastHandle;
+}
+
+function resource(handle: number): Resource {
+    const found = resources.get(handle);
+    if (!found) throw new Error(`there is no resource ${handle}`);
+    return found;
+}
+
+/// Calls the function of a resource: `describe` of a planner, `run` of the others.
+function call(message: Extract<ToInstance, { type: 'call' }>): unknown {
+    const target = resource(message.handle);
+    const name = 'describe' in target ? 'describe' : 'run';
+    return target[message.resume ? `${name}Resume` : name]();
 }
 
 async function handle(message: ToInstance): Promise<void> {
     switch (message.type) {
-        case 'init': {
-            const instance = instantiate(message);
-            exports = instance.exports as unknown as Record<string, Export>;
-            if (message.role === 'owner') exports._initialize();
-            else exports.dbdcx_thread_attach(message.startArgument);
+        case 'init':
+            exports = await instantiate(message);
             scope.postMessage({ type: 'ready' });
             return;
-        }
+        case 'create':
+            scope.postMessage({ type: 'done', id: message.id, value: create(message) });
+            return;
         case 'call':
-            scope.postMessage({ type: 'done', id: message.id, value: exports[message.name](...message.args) ?? 0 });
+            scope.postMessage({ type: 'done', id: message.id, value: call(message) });
             return;
-        case 'reserve': {
-            reservation = { startArgument: null };
-            const handle = (exports.dbdcx_thread_create(message.stackBytes) ?? 0) >>> 0;
-            const { startArgument } = reservation;
-            reservation = null;
-            if (handle === 0 || startArgument === null) throw new Error('reserving a thread failed');
-            scope.postMessage({ type: 'reserved', id: message.id, handle, threadId: lastThreadId, startArgument });
-            return;
-        }
-        case 'exit':
-            exports.wasi_thread_start(message.threadId, message.startArgument);
-            scope.postMessage({ type: 'done', id: message.id, value: 0 });
+        case 'drop':
+            resource(message.handle)[dispose]();
+            resources.delete(message.handle);
+            scope.postMessage({ type: 'done', id: message.id, value: undefined });
             return;
     }
 }

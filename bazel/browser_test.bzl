@@ -1,6 +1,7 @@
 """The browser tests: a driver of Playwright that runs a site in Chromium, Firefox or WebKit."""
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":jco.bzl", "jco_transpile")
 load(":playwright.bzl", "FIREFOX_EXECUTABLES", "WEBKIT_EXECUTABLE")
 
 # Labels of this repository, also when another one calls the macros
@@ -84,8 +85,11 @@ def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromi
         browsers: The browsers: chromium, firefox, webkit
         tags: The tags of the tests
     """
+    # The component of the extension as the browser runs it
+    transpiled = name + "_jco"
+    jco_transpile(name = transpiled, component = extension, tags = tags)
     paths = {
-        "DBDCX_EXTENSION": "$(rootpath {})".format(extension),
+        "DBDCX_EXTENSION": "$(rootpath :{})".format(transpiled),
         "DBDCX_TESTS": " ".join(["$(rootpath {})".format(src) for src in srcs]),
     }
     if server:
@@ -97,6 +101,6 @@ def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromi
             site = _EXTENSION_TESTS,
             paths = paths,
             env = {"DBDCX_PAGE": "extension_tests.html"},
-            data = [extension] + srcs + ([server] if server else []),
+            data = [":" + transpiled] + srcs + ([server] if server else []),
             tags = tags,
         )
