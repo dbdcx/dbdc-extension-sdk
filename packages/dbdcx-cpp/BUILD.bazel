@@ -15,7 +15,7 @@ genrule(
         "src/bindings.c",
         "src/bindings.h",
     ],
-    cmd = "$(execpath //spec/bindgen) guest-c $(RULEDIR)/src/bindings $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
+    cmd = "$(execpath //spec/bindgen) $(RULEDIR)/src/bindings $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
     tools = ["//spec/bindgen"],
 )
 

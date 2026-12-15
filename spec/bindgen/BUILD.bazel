@@ -1,19 +1,12 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
-# The generator of the code of the interfaces that wit-bindgen has no macro for: for extensions in C
-# (//packages/dbdcx-cpp:bindings), for hosts (//packages/dbdcx-test-core:interfaces), for the trampoline of extensions
-# (//packages/dbdcx-trampoline) and for its imports (//packages/dbdcx-test-native:shared_module)
+# The C bindings of extensions in C++ (//packages/dbdcx-cpp:bindings), by wit-bindgen, which has no macro for C
 rust_binary(
     name = "bindgen",
     srcs = glob(["*.rs"]),
     crate_root = "main.rs",
-    visibility = [
-        "//packages/dbdcx-cpp:__pkg__",
-        "//packages/dbdcx-trampoline:__pkg__",
-        "//packages/dbdcx-test-core:__pkg__",
-        "//packages/dbdcx-test-native:__pkg__",
-    ],
+    visibility = ["//packages/dbdcx-cpp:__pkg__"],
     deps = [
         "@crates//:anyhow",
         "@crates//:wit-bindgen-c",

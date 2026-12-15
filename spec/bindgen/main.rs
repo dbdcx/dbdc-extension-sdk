@@ -1,18 +1,9 @@
-//! Generates the code of the interfaces: `bindgen <side> <output> <wit file>…`, a package before those that use it.
+//! Generates the C bindings of extensions in C++: `bindgen <output> <wit file>…`, a package before those that use it;
+//! it writes `<output>.c` and `<output>.h`. Rust code uses the macro of wit-bindgen, hosts that of their engine.
 //!
-//! - `guest-c`: the bindings for extensions in C++, `<output>.c` and `<output>.h`
-//! - `host`: what a host needs to call an extension without its trampoline
-//! - `trampoline`: the implementation of the trampoline
-//! - `trampoline-host`: the imports of the trampoline, for a host on wasmtime
-//!
-//! Rust code uses the macro of wit-bindgen for its own bindings.
+//! It also checks that every function of the interfaces has a comment.
 
 mod guest_c;
-mod host;
-mod names;
-mod trampoline;
-mod trampoline_host;
-mod types;
 
 use std::path::Path;
 
@@ -20,12 +11,11 @@ use anyhow::{Context, Result, bail, ensure};
 use wit_bindgen_core::wit_parser::Resolve;
 
 const EXTENSION: &str = "dbdcx:functions/extension";
-const TRAMPOLINE: &str = "dbdcx:trampoline/trampoline";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [side, output, interfaces @ ..] = arguments.as_slice() else {
-        bail!("usage: bindgen <side> <output> <wit file>...");
+    let [output, interfaces @ ..] = arguments.as_slice() else {
+        bail!("usage: bindgen <output> <wit file>...");
     };
     let mut resolve = Resolve::default();
     let mut packages = Vec::new();
@@ -39,20 +29,6 @@ fn main() -> Result<()> {
             ensure!(function.docs.contents.is_some(), "{interface}: {name} has no comment");
         }
     }
-    let name = if side.starts_with("trampoline") {
-        TRAMPOLINE
-    } else {
-        EXTENSION
-    };
-    let world = resolve.select_world(&packages, Some(name))?;
-    if side == "guest-c" {
-        return guest_c::generate(&mut resolve, world, Path::new(output));
-    }
-    let code = match side.as_str() {
-        "host" => host::generate(&resolve, world)?,
-        "trampoline" => trampoline::generate(&resolve, world)?,
-        "trampoline-host" => trampoline_host::generate(&resolve, world)?,
-        side => bail!("unknown side {side}"),
-    };
-    std::fs::write(output, code).with_context(|| output.clone())
+    let world = resolve.select_world(&packages, Some(EXTENSION))?;
+    guest_c::generate(&mut resolve, world, Path::new(output))
 }

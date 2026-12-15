@@ -14,10 +14,9 @@ crate.spec(package = "wit-bindgen-c", default_features = False, version = "=0.64
 crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
 crate.spec(package = "anyhow", version = "1")
 
-# The files of extensions (//packages/dbdcx-trampoline:pack); the version that wit-bindgen uses
+# The files of extensions (//packages/dbdcx-pack); the version that wit-bindgen uses
 crate.spec(package = "wit-component", version = "=0.264.0")
 crate.spec(package = "wit-parser", version = "=0.264.0")
-crate.spec(package = "wasm-encoder", version = "=0.264.0")
 
 # Types and values: Arrow IPC streams (settings, arguments, input, output), in extensions and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
@@ -29,9 +28,6 @@ crate.spec(package = "arrow-schema", default_features = False, version = "=60.1.
 
 # The coroutine scheduler of the host core (FuturesUnordered), and functions that wait for several things at once
 crate.spec(package = "futures", default_features = False, features = ["alloc", "async-await"], version = "0.3")
-
-# The memory limits of an extension module, read by hosts that create its memory (the browser host module)
-crate.spec(package = "wasmparser", version = "0.243")
 
 # The browser host module; wasm-bindgen must match the CLI of rules_rust_wasm_bindgen (MODULE.bazel)
 crate.spec(package = "wasm-bindgen", version = "=0.2.121")
@@ -65,9 +61,6 @@ crate.spec(package = "wasmtime-wasi", version = "=51.0.1")
         "wasmtime-internal-cranelift",
     ]
 ]
-
-# random_get of the preview1 shim
-crate.spec(package = "getrandom", version = "0.3")
 
 # Native I/O of the native test host (HTTP of extensions)
 crate.spec(package = "tokio", features = ["rt-multi-thread", "sync", "time", "macros"], version = "1")

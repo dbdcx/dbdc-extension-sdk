@@ -28,7 +28,7 @@ platform(
     ],
 )
 
-# The platform of the trampoline of extensions: wasm32-unknown-unknown, without WASI
+# The platform of the host module of the browser test host: wasm32-unknown-unknown, without WASI
 platform(
     name = "wasm32_unknown_unknown",
     constraint_values = [
