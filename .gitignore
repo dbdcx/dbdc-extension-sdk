@@ -5,7 +5,7 @@
 # rust-analyzer flycheck of editors
 /target
 node_modules/
-# refresh_compile_commands: its output, the link to the external repositories, and the index of clangd
+# //bazel/compile_commands: its output, the link to the external repositories, and the index of clangd
 /compile_commands.json
 /external
 /.cache

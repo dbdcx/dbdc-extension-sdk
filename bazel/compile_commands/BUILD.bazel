@@ -1,0 +1,22 @@
+load("@hedron_compile_commands//:refresh_compile_commands.bzl", "refresh_compile_commands")
+
+# compile_commands.json for clangd, in the workspace root: bazel run //bazel/compile_commands
+# Not in the root package, which modules that depend on this one load: hedron is a dev dependency
+# The extensions compile the SDK and themselves with wasi-sdk, future_test natively
+refresh_compile_commands(
+    name = "compile_commands",
+    targets = {
+        "//packages/dbdcx-cpp:future_test": "",
+        "//packages/dbdcx-test-extensions/cpp:external_sources": "",
+        "//packages/dbdcx-test-extensions/cpp:inputs": "",
+        "//packages/dbdcx-test-extensions/cpp:lifecycle": "",
+        "//packages/dbdcx-test-extensions/cpp:preemption": "",
+        "//packages/dbdcx-test-extensions/cpp:probe": "",
+        "//packages/dbdcx-test-extensions/cpp:scheduler": "",
+        "//packages/dbdcx-test-extensions/cpp:secrets": "",
+        "//packages/dbdcx-test-extensions/cpp:simple": "",
+    },
+    # Only the sources and headers of this repository, not those of wasi-sdk, nanoarrow and the system
+    exclude_external_sources = True,
+    exclude_headers = "external",
+)
