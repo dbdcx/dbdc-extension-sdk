@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use wit_bindgen_core::Files;
-use wit_bindgen_core::wit_parser::{Resolve, WorldId};
+use wit_bindgen_core::wit_parser::{Resolve, TypeDefKind, WorldId};
 
 const RETURN_AREA: &str = "static uint8_t RET_AREA[";
 
@@ -13,8 +13,9 @@ const RETURN_AREA: &str = "static uint8_t RET_AREA[";
 const COMPONENT_TYPE: &str = "// Ensure that the *_component_type.o object is linked in";
 
 /// Makes the static area for returned records thread-local, like `guest` does for Rust, and removes the reference to the
-/// object file.
-fn adapt(code: &str) -> Result<String> {
+/// object file. wit-bindgen exports the destructor of a resource whose name has a hyphen under the name of its C type, e.g.
+/// `[dtor]morsel_generator`; it gets the name of the resource.
+fn adapt(code: &str, resolve: &Resolve) -> Result<String> {
     ensure!(
         code.matches(RETURN_AREA).count() == 1,
         "wit-bindgen generates other code for returned records: {RETURN_AREA:?} is not there once"
@@ -23,7 +24,21 @@ fn adapt(code: &str) -> Result<String> {
         .split_once(COMPONENT_TYPE)
         .context("wit-bindgen generates other code for the types of the world")?;
     let thread_local = RETURN_AREA.replace("static", "static _Thread_local");
-    Ok(code.replace(RETURN_AREA, &thread_local))
+    let mut code = code.replace(RETURN_AREA, &thread_local);
+    let resources = resolve
+        .types
+        .iter()
+        .filter(|(_, ty)| matches!(ty.kind, TypeDefKind::Resource));
+    for name in resources
+        .filter_map(|(_, ty)| ty.name.as_deref())
+        .filter(|name| name.contains('-'))
+    {
+        code = code.replace(
+            &format!("#[dtor]{}\"", name.replace('-', "_")),
+            &format!("#[dtor]{name}\""),
+        );
+    }
+    Ok(code)
 }
 
 /// Writes `<output>.c` and `<output>.h`. The name of the file is the prefix of the types.
@@ -43,7 +58,7 @@ pub fn generate(resolve: &mut Resolve, world: WorldId, output: &Path) -> Result<
         let (_, code) = generated.with_context(|| format!("wit-bindgen generated no {file}"))?;
         let code = std::str::from_utf8(code)?;
         let code = if extension == "c" {
-            adapt(code)?
+            adapt(code, resolve)?
         } else {
             code.to_owned()
         };
