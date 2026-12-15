@@ -10,8 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dbdcx_test_core::Resource;
-use dbdcx_test_core::interfaces::runtime::task_execution::{Worker, worker};
+use dbdcx_test_core::Handle;
 use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status};
 use wasmtime::UpdateDeadline;
@@ -20,7 +19,6 @@ use common::{YieldSetter, load};
 
 const EPOCHS: RuntimeOptions = RuntimeOptions {
     epoch_interruption: true,
-    address_handles: false,
 };
 
 /// Increments the engine's epoch until dropped. Ticks only decide when preemption may happen, never whether.
@@ -50,7 +48,7 @@ impl Drop for Ticker {
 }
 
 /// A worker that spins until its yield flag is set, before it starts.
-fn spinning(runtime: &Runtime, owner: &mut Instance) -> Resource<Worker> {
+fn spinning(runtime: &Runtime, owner: &mut Instance) -> Handle {
     let call = metadata("spin_until_flag", &[]);
     let (_, status) = runtime.begin(owner, &call, vec![]).unwrap();
     runtime.create_worker(owner, status).unwrap()
@@ -59,7 +57,7 @@ fn spinning(runtime: &Runtime, owner: &mut Instance) -> Resource<Worker> {
 #[test]
 fn without_preemption_a_spinning_call_keeps_the_thread() {
     let runtime = load("preemption", EPOCHS);
-    let mut owner = runtime.owner().unwrap();
+    let mut owner = runtime.instance().unwrap();
     let call = spinning(&runtime, &mut owner);
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
 
@@ -74,7 +72,7 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
                 tokio::task::yield_now().await;
             }
         });
-        let status = owner.start_async(worker::RUN, call).await.unwrap();
+        let status = owner.start_async(call).await.unwrap();
         task.abort();
         (status, turns.load(Ordering::Relaxed))
     });
@@ -86,7 +84,7 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
 fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
     let runtime = load("preemption", EPOCHS);
     let _ticker = Ticker::start(&runtime);
-    let mut owner = runtime.owner().unwrap();
+    let mut owner = runtime.instance().unwrap();
     let call = spinning(&runtime, &mut owner);
     owner
         .store_mut()
@@ -103,7 +101,7 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
                 tokio::task::yield_now().await;
             }
         });
-        let status = owner.start_async(worker::RUN, call).await.unwrap();
+        let status = owner.start_async(call).await.unwrap();
         release.abort();
         status
     });
@@ -114,7 +112,7 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
 fn a_deadline_traps_the_call() {
     let runtime = load("preemption", EPOCHS);
     let _ticker = Ticker::start(&runtime);
-    let mut owner = runtime.owner().unwrap();
+    let mut owner = runtime.instance().unwrap();
     // Nobody sets the flag: the call never ends by itself
     let call = spinning(&runtime, &mut owner);
 
@@ -129,7 +127,7 @@ fn a_deadline_traps_the_call() {
     });
     owner.store_mut().set_epoch_deadline(1);
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    let error = tokio.block_on(owner.start_async(worker::RUN, call)).unwrap_err();
+    let error = tokio.block_on(owner.start_async(call)).unwrap_err();
     // The shared heap may now be inconsistent: a host discards the whole runtime
     assert!(format!("{error:?}").contains("interrupt"), "{error:?}");
 }

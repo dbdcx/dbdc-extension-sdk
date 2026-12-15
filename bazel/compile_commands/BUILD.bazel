@@ -11,7 +11,6 @@ refresh_compile_commands(
         "//packages/dbdcx-test-extensions/cpp:inputs": "",
         "//packages/dbdcx-test-extensions/cpp:lifecycle": "",
         "//packages/dbdcx-test-extensions/cpp:preemption": "",
-        "//packages/dbdcx-test-extensions/cpp:probe": "",
         "//packages/dbdcx-test-extensions/cpp:scheduler": "",
         "//packages/dbdcx-test-extensions/cpp:secrets": "",
         "//packages/dbdcx-test-extensions/cpp:simple": "",

@@ -8,7 +8,6 @@ covers one topic, so a test loads only what it needs:
 - `inputs`: table functions that read breaking and pipelined table inputs
 - `lifecycle`: one task after the other, HTTP waits around a task and while the call is planned, plan data, live states
 - `preemption`: a function that spins without suspending
-- `probe`: whether instances share statics
 - `scheduler`: workers that wait on HTTP and for a yield request, read the state of their task, return results and fail
 - `secrets`: reads a field of a secret
 - `simple`: scalar functions, and a table function without inputs, with Arrow outputs

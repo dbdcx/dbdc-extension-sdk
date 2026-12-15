@@ -1,45 +1,37 @@
-//! The reference host of the dbdcx contracts.
+//! The reference host of the dbdcx contracts, on the component API of wasmtime.
 //!
-//! A [`Runtime`] is an extension module with its shared heap. The host instantiates it once as the owner and attaches
-//! further instances to threads reserved through the handshake of the runtime contract (`docs/contract/runtime`).
-//! Every instance has its own store, so instances can run on different OS threads. Calls are plain synchronous calls
-//! (`Instance::start`, `Instance::resume`) or, for preemption with epoch interruption, async calls.
+//! A [`Runtime`] is the component of an extension and its host functions. Every [`Instance`] of it has a store of its
+//! own, so instances can run on different OS threads. Calls are synchronous (`Instance::start`, `Instance::resume`) or,
+//! for preemption with epoch interruption, async.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::task::{Poll, Wake, Waker};
 
+use dbdcx_test_core::functions::Kind;
+use dbdcx_test_core::{Create, ExternalSourceTable, Handle, HttpTable, Imports, SecretTable};
+use wasmtime::component::{Component, HasSelf, Linker, ResourceAny, ResourceTable};
 use wasmtime::error::Context;
-use wasmtime::{Caller, Config, Engine, Extern, ExternType, Linker, MemoryType, Module, SharedMemory, Store, Val};
-use wasmtime::{Result, bail, ensure, format_err};
+use wasmtime::{Config, Engine, Result, Store, format_err};
+use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-mod call;
 pub mod client;
+mod convert;
 pub mod functions;
-mod heap;
-mod imports;
+mod host;
 pub mod pool;
-mod resources;
-pub mod trampoline;
 
-use dbdcx_test_core::interfaces::runtime::scheduler;
-use dbdcx_test_core::{ExternalSourceTable, HttpTable, Imports, ResourceTable, SecretTable};
 pub use dbdcx_test_core::{Report, Status, Wait};
-pub use heap::Heap;
 
-/// WASI errno `ENOSYS`, returned by every preview1 function the host does not provide.
-const ENOSYS: i32 = 52;
-/// Highest thread id a host may assign.
-const MAX_THREAD_ID: u32 = 0x1fff_ffff;
-
-/// The state of thread reservations, shared by every instance of a runtime.
-#[derive(Default)]
-struct Reservations {
-    /// Set while the host expects exactly one `thread-spawn`.
-    open: bool,
-    /// The descriptor recorded by `thread-spawn` of the open reservation.
-    start_argument: Option<u32>,
-    last_thread_id: u32,
+/// The interfaces of the world of extensions.
+pub mod bindings {
+    wasmtime::component::bindgen!({
+        path: ["../../spec/runtime/runtime.wit", "../../spec/functions/functions.wit"],
+        world: "dbdcx:functions/extension",
+        imports: { default: trappable },
+        exports: { default: async },
+    });
 }
 
 /// How the host runs an extension.
@@ -47,19 +39,15 @@ struct Reservations {
 pub struct RuntimeOptions {
     /// Epoch interruption: stores start with a distant deadline, tests set their own policy.
     pub epoch_interruption: bool,
-    /// Handles of resources are their addresses, without a table: for components, whose handles wasmtime keeps.
-    pub address_handles: bool,
 }
 
-/// An extension module, its shared heap and its host functions.
+/// The component of an extension and its host functions.
 pub struct Runtime {
     engine: Engine,
-    module: Module,
-    heap: Heap,
-    linker: Linker<State>,
-    reservations: Arc<Mutex<Reservations>>,
+    extension: bindings::ExtensionPre<State>,
     imports: Arc<Imports>,
-    resources: Arc<Mutex<ResourceTable>>,
+    /// The resources of the extension that the host has not dropped
+    live: Arc<AtomicUsize>,
     options: RuntimeOptions,
 }
 
@@ -67,78 +55,75 @@ pub struct Runtime {
 pub type YieldFlag = Arc<AtomicBool>;
 
 /// What the functions of the host know about the instance that calls them.
-#[derive(Default)]
 pub struct State {
     /// Its number for the host core, which knows who runs on it
     index: usize,
     yield_flag: YieldFlag,
+    imports: Arc<Imports>,
+    wasi: WasiCtx,
+    table: ResourceTable,
 }
 
-/// One instance of a runtime in its own store.
+impl WasiView for State {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+/// A resource of the extension, by its interface.
+#[derive(Clone, Copy, Debug)]
+enum Resource {
+    Planner(Kind, ResourceAny),
+    Executor(Kind, ResourceAny),
+    Worker(ResourceAny),
+    MorselGenerator(ResourceAny),
+}
+
+impl Resource {
+    fn any(self) -> ResourceAny {
+        match self {
+            Self::Planner(_, any) | Self::Executor(_, any) | Self::Worker(any) | Self::MorselGenerator(any) => any,
+        }
+    }
+}
+
+/// One instance of a runtime in its own store, with its own memory.
 pub struct Instance {
     store: Store<State>,
-    instance: wasmtime::Instance,
-    heap: Heap,
-    resources: Arc<Mutex<ResourceTable>>,
-    /// The exports that trampolines called, with the number of their results (`trampoline`)
-    exports: Vec<Option<(wasmtime::Func, usize)>>,
+    extension: bindings::Extension,
+    /// By handle
+    resources: Vec<Option<Resource>>,
+    live: Arc<AtomicUsize>,
 }
 
 /// Epoch ticks that stores of an epoch-interrupted runtime may run before their policy applies.
 const DISTANT_DEADLINE: u64 = 1 << 40;
 
-/// A thread reserved by the owner, ready to be attached.
-#[derive(Clone, Copy, Debug)]
-pub struct ReservedThread {
-    pub handle: u32,
-    pub thread_id: u32,
-    pub start_argument: u32,
-}
-
 impl Runtime {
-    /// Compiles an extension module and creates its shared heap with the limits the module declares.
-    /// Calls it directly, without the trampoline; [`trampoline::TrampolineRuntime`] uses the trampoline.
+    /// Compiles the component of an extension.
     pub fn load(bytes: &[u8]) -> Result<Self> {
         Self::load_with(bytes, RuntimeOptions::default())
     }
 
     pub fn load_with(bytes: &[u8], options: RuntimeOptions) -> Result<Self> {
         let mut config = Config::new();
-        config.wasm_threads(true);
-        config.shared_memory(true);
         config.epoch_interruption(options.epoch_interruption);
         let engine = Engine::new(&config)?;
-        Self::with_engine(engine, bytes, options)
-    }
-
-    fn with_engine(engine: Engine, bytes: &[u8], options: RuntimeOptions) -> Result<Self> {
-        let module = Module::from_binary(&engine, bytes).context("compiling the extension")?;
-        let memory_type = shared_memory_import(&module)?;
-        let heap = Heap::new(SharedMemory::new(&engine, memory_type)?);
-        let reservations = Arc::new(Mutex::new(Reservations::default()));
-        let mut linker = host_functions(&engine, &module, &heap, &reservations)?;
-        let imports = Arc::new(Imports::default());
-        imports::define(&mut linker, &module, &heap, &imports)?;
-        let resources = Arc::new(Mutex::new(ResourceTable::default()));
-        if options.address_handles {
-            resources::define_addresses(&mut linker, &module)?;
-        } else {
-            resources::define(&mut linker, &module, &resources)?;
-        }
+        let component = Component::from_binary(&engine, bytes).context("compiling the extension")?;
+        let mut linker = Linker::new(&engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
+        bindings::Extension::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut State| state)?;
+        let extension = bindings::ExtensionPre::new(linker.instantiate_pre(&component)?)?;
         Ok(Self {
             engine,
-            module,
-            heap,
-            linker,
-            reservations,
-            imports,
-            resources,
+            extension,
+            imports: Arc::default(),
+            live: Arc::default(),
             options,
         })
-    }
-
-    pub fn heap(&self) -> &Heap {
-        &self.heap
     }
 
     pub fn engine(&self) -> &Engine {
@@ -165,92 +150,55 @@ impl Runtime {
         &self.imports.external_sources
     }
 
-    /// The resources of the extension, which the host has not dropped yet.
-    pub fn resources(&self) -> &Arc<Mutex<ResourceTable>> {
-        &self.resources
+    /// The resources of the extension that the host has not dropped, on all instances.
+    pub fn live_resources(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
     }
 
-    /// Instantiates the module on the shared heap without initializing it.
-    fn instantiate(&self) -> Result<Instance> {
-        let mut store = Store::new(&self.engine, State::default());
-        let mut linker = self.linker.clone();
-        linker.define(
-            &store,
-            "env",
-            "memory",
-            Extern::SharedMemory(self.heap.memory().clone()),
-        )?;
+    /// Instantiates the component in a store of its own.
+    pub fn instance(&self) -> Result<Instance> {
+        let state = State {
+            index: 0,
+            yield_flag: YieldFlag::default(),
+            imports: self.imports.clone(),
+            wasi: WasiCtx::builder().build(),
+            table: ResourceTable::new(),
+        };
+        let mut store = Store::new(&self.engine, state);
         if self.options.epoch_interruption {
             store.set_epoch_deadline(DISTANT_DEADLINE);
         }
-        let instance = linker.instantiate(&mut store, &self.module)?;
+        let extension = block_on(self.extension.instantiate_async(&mut store))?;
         Ok(Instance {
             store,
-            instance,
-            heap: self.heap.clone(),
-            resources: self.resources.clone(),
-            exports: Vec::new(),
+            extension,
+            resources: Vec::new(),
+            live: self.live.clone(),
         })
     }
+}
 
-    /// Instantiates the owner and runs `_initialize` once.
-    pub fn owner(&self) -> Result<Instance> {
-        let mut owner = self.instantiate()?;
-        owner.call::<(), ()>("_initialize", ())?;
-        Ok(owner)
+/// Runs a call of the component to its end on this thread: calls are async, also for epoch interruption.
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
     }
 
-    /// Reserves a thread with the owner's `dbdcx_thread_create`.
-    pub fn reserve(&self, owner: &mut Instance, stack_bytes: u32) -> Result<ReservedThread> {
-        self.reservations.lock().unwrap().open = true;
-        let handle = owner.call::<u32, u32>("dbdcx_thread_create", stack_bytes);
-        let (start_argument, thread_id) = {
-            let mut reservations = self.reservations.lock().unwrap();
-            reservations.open = false;
-            (reservations.start_argument.take(), reservations.last_thread_id)
-        };
-        let handle = handle?;
-        ensure!(handle != 0, "dbdcx_thread_create returned 0");
-        let start_argument = start_argument.context("dbdcx_thread_create did not call thread-spawn")?;
-        Ok(ReservedThread {
-            handle,
-            thread_id,
-            start_argument,
-        })
-    }
-
-    /// Instantiates the module again and attaches it to a reserved thread.
-    pub fn attach(&self, thread: &ReservedThread) -> Result<Instance> {
-        let mut instance = self.instantiate()?;
-        instance.call::<u32, ()>("dbdcx_thread_attach", thread.start_argument)?;
-        Ok(instance)
-    }
-
-    /// Runs the exit path of a reserved thread on its instance and joins it on the owner.
-    pub fn release(&self, owner: &mut Instance, mut attached: Instance, thread: ReservedThread) -> Result<()> {
-        attached.call::<(u32, u32), ()>("wasi_thread_start", (thread.thread_id, thread.start_argument))?;
-        drop(attached);
-        let status = owner.call::<u32, u32>("dbdcx_thread_join", thread.handle)?;
-        ensure!(status == 0, "dbdcx_thread_join returned {status}");
-        Ok(())
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut std::task::Context::from_waker(&waker)) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::park(),
+        }
     }
 }
 
 impl Instance {
-    /// Calls an export with typed parameters and results.
-    pub fn call<P, R>(&mut self, name: &str, params: P) -> Result<R>
-    where
-        P: wasmtime::WasmParams,
-        R: wasmtime::WasmResults,
-    {
-        let func = self
-            .instance
-            .get_typed_func::<P, R>(&mut self.store, name)
-            .with_context(|| format!("export {name}"))?;
-        func.call(&mut self.store, params)
-            .with_context(|| format!("calling {name}"))
-    }
-
     /// The store, e.g. to set an epoch policy.
     pub fn store_mut(&mut self) -> &mut Store<State> {
         &mut self.store
@@ -261,127 +209,134 @@ impl Instance {
         self.store.data().yield_flag.clone()
     }
 
-    /// Gives the instance its number for the host core; the owner has 0.
+    /// Gives the instance its number for the host core; the first has 0.
     pub fn set_index(&mut self, index: usize) {
         self.store.data_mut().index = index;
     }
-}
 
-/// The type of the single shared `env.memory` the extension must import.
-fn shared_memory_import(module: &Module) -> Result<MemoryType> {
-    let mut memories = module.imports().filter_map(|import| match import.ty() {
-        ExternType::Memory(memory) => Some((import.module().to_owned(), import.name().to_owned(), memory)),
-        _ => None,
-    });
-    let Some((module_name, name, memory)) = memories.next() else {
-        bail!("the extension imports no memory");
-    };
-    ensure!(memories.next().is_none(), "the extension imports more than one memory");
-    ensure!(
-        module_name == "env" && name == "memory",
-        "the memory import is {module_name}.{name}, not env.memory"
-    );
-    ensure!(memory.is_shared(), "env.memory is not shared");
-    ensure!(!memory.is_64(), "env.memory is a memory64");
-    ensure!(memory.maximum().is_some(), "env.memory has no maximum");
-    Ok(memory)
-}
-
-/// Defines `wasi.thread-spawn`, `should-yield` and the preview1 functions the extension imports.
-fn host_functions(
-    engine: &Engine,
-    module: &Module,
-    heap: &Heap,
-    reservations: &Arc<Mutex<Reservations>>,
-) -> Result<Linker<State>> {
-    let mut linker = Linker::new(engine);
-
-    let spawn_reservations = reservations.clone();
-    linker.func_wrap("wasi", "thread-spawn", move |start_argument: u32| -> i32 {
-        let mut reservations = spawn_reservations.lock().unwrap();
-        if !reservations.open || reservations.start_argument.is_some() || start_argument == 0 {
-            return -1;
-        }
-        if reservations.last_thread_id == MAX_THREAD_ID {
-            return -1;
-        }
-        reservations.last_thread_id += 1;
-        reservations.start_argument = Some(start_argument);
-        reservations.last_thread_id as i32
-    })?;
-
-    linker.func_wrap(
-        scheduler::INTERFACE,
-        "should-yield",
-        |caller: Caller<'_, State>| -> u32 { caller.data().yield_flag.load(Ordering::Relaxed).into() },
-    )?;
-
-    for import in module.imports() {
-        if import.module() != "wasi_snapshot_preview1" {
-            continue;
-        }
-        let ExternType::Func(ty) = import.ty() else {
-            bail!("wasi_snapshot_preview1.{} is not a function", import.name());
-        };
-        let heap = heap.clone();
-        let name = import.name().to_owned();
-        linker.func_new(
-            "wasi_snapshot_preview1",
-            import.name(),
-            ty.clone(),
-            move |caller, params, results| preview1(caller, &heap, &name, params, results),
-        )?;
+    fn resource(&self, handle: Handle) -> Result<Resource> {
+        let resource = self.resources.get(handle.0 as usize).copied().flatten();
+        resource.ok_or_else(|| format_err!("there is no resource {}", handle.0))
     }
-    Ok(linker)
-}
 
-/// The limited preview1 services of the runtime contract: clocks and randomness, empty arguments and environment,
-/// discarded output. Everything else returns `ENOSYS`.
-fn preview1(_caller: Caller<'_, State>, heap: &Heap, name: &str, params: &[Val], results: &mut [Val]) -> Result<()> {
-    let arg = |i: usize| -> u32 { params[i].unwrap_i32() as u32 };
-    let errno = match name {
-        "clock_time_get" => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64;
-            heap.write_u64(arg(2), now)?;
-            0
-        }
-        "random_get" => {
-            let mut bytes = vec![0; arg(1) as usize];
-            getrandom::fill(&mut bytes).map_err(|e| format_err!("{e}"))?;
-            heap.write(arg(0), &bytes)?;
-            0
-        }
-        "fd_write" => {
-            let (iovs, count) = (arg(1), arg(2));
-            let mut written = 0u32;
-            let mut text = Vec::new();
-            for i in 0..count {
-                let iov = iovs + i * 8;
-                let (pointer, length) = (heap.read_u32(iov)?, heap.read_u32(iov + 4)?);
-                text.extend(heap.read(pointer, length)?);
-                written += length;
+    /// Creates a resource.
+    pub fn create(&mut self, create: Create) -> Result<Handle> {
+        block_on(self.create_async(create))
+    }
+
+    pub async fn create_async(&mut self, create: Create) -> Result<Handle> {
+        let (store, extension) = (&mut self.store, &self.extension);
+        let (scalar, table) = (
+            extension.dbdcx_functions_scalar_function(),
+            extension.dbdcx_functions_table_function(),
+        );
+        let resource = match create {
+            Create::Planner(kind, metadata) => Resource::Planner(
+                kind,
+                match kind {
+                    Kind::Scalar => scalar.planner().call_constructor(store, &metadata).await?,
+                    Kind::Table => table.planner().call_constructor(store, &metadata).await?,
+                },
+            ),
+            Create::Executor(kind, metadata) => Resource::Executor(
+                kind,
+                match kind {
+                    Kind::Scalar => scalar.executor().call_constructor(store, &metadata).await?,
+                    Kind::Table => table.executor().call_constructor(store, &metadata).await?,
+                },
+            ),
+            Create::Worker(body, state) => {
+                let workers = extension.dbdcx_runtime_task_execution().worker();
+                Resource::Worker(workers.call_constructor(store, body, &state).await?)
             }
-            if std::env::var_os("DBDCX_RUNTIME_OUTPUT").is_some() {
-                eprint!("{}", String::from_utf8_lossy(&text));
+            Create::MorselGenerator(body, state) => {
+                let generators = extension.dbdcx_runtime_task_execution().morsel_generator();
+                Resource::MorselGenerator(generators.call_constructor(store, body, &state).await?)
             }
-            heap.write_u32(arg(3), written)?;
-            0
-        }
-        "environ_sizes_get" | "args_sizes_get" => {
-            heap.write_u32(arg(0), 0)?;
-            heap.write_u32(arg(1), 0)?;
-            0
-        }
-        "environ_get" | "args_get" | "sched_yield" => 0,
-        "proc_exit" => bail!("the extension called proc_exit({})", params[0].unwrap_i32()),
-        _ => ENOSYS,
-    };
-    match results {
-        [] => Ok(()),
-        [result] => {
-            *result = Val::I32(errno);
-            Ok(())
-        }
-        _ => bail!("unexpected results of wasi_snapshot_preview1.{name}"),
+        };
+        self.resources.push(Some(resource));
+        self.live.fetch_add(1, Ordering::SeqCst);
+        Ok(Handle(self.resources.len() as u32 - 1))
+    }
+
+    /// Calls the function of a resource. A call that failed is an error.
+    pub fn start(&mut self, handle: Handle) -> Result<Status> {
+        block_on(self.call_async(handle, false))
+    }
+
+    /// Continues the call of a function that waits.
+    pub fn resume(&mut self, handle: Handle) -> Result<Status> {
+        block_on(self.call_async(handle, true))
+    }
+
+    /// Like `start`, as an async call: with epoch interruption the call can be parked and resumed.
+    pub async fn start_async(&mut self, handle: Handle) -> Result<Status> {
+        self.call_async(handle, false).await
+    }
+
+    async fn call_async(&mut self, handle: Handle, resume: bool) -> Result<Status> {
+        self.store.data().yield_flag.store(false, Ordering::Relaxed);
+        let (store, extension) = (&mut self.store, &self.extension);
+        let (scalar, table) = (
+            extension.dbdcx_functions_scalar_function(),
+            extension.dbdcx_functions_table_function(),
+        );
+        let status = match self.resources.get(handle.0 as usize).copied().flatten() {
+            Some(Resource::Planner(kind, planner)) => convert::described(match (kind, resume) {
+                (Kind::Scalar, true) => scalar.planner().call_describe_resume(store, planner).await?,
+                (Kind::Scalar, false) => scalar.planner().call_describe(store, planner).await?,
+                (Kind::Table, true) => table.planner().call_describe_resume(store, planner).await?,
+                (Kind::Table, false) => table.planner().call_describe(store, planner).await?,
+            }),
+            Some(Resource::Executor(kind, executor)) => convert::run_result(match (kind, resume) {
+                (Kind::Scalar, true) => scalar.executor().call_run_resume(store, executor).await?,
+                (Kind::Scalar, false) => scalar.executor().call_run(store, executor).await?,
+                (Kind::Table, true) => table.executor().call_run_resume(store, executor).await?,
+                (Kind::Table, false) => table.executor().call_run(store, executor).await?,
+            }),
+            Some(Resource::Worker(worker)) => {
+                let workers = extension.dbdcx_runtime_task_execution().worker();
+                convert::worker_result(match resume {
+                    true => workers.call_run_resume(store, worker).await?,
+                    false => workers.call_run(store, worker).await?,
+                })
+            }
+            Some(Resource::MorselGenerator(generator)) => {
+                let generators = extension.dbdcx_runtime_task_execution().morsel_generator();
+                convert::generator_result(match resume {
+                    true => generators.call_run_resume(store, generator).await?,
+                    false => generators.call_run(store, generator).await?,
+                })
+            }
+            None => return Err(format_err!("there is no resource {}", handle.0)),
+        };
+        status.map_err(wasmtime::Error::msg)
+    }
+
+    /// Continues a worker that waits for a morsel with the next one, or with the end.
+    pub fn consume(&mut self, worker: Handle, morsel: Option<&[u8]>) -> Result<Status> {
+        block_on(self.consume_async(worker, morsel))
+    }
+
+    async fn consume_async(&mut self, worker: Handle, morsel: Option<&[u8]>) -> Result<Status> {
+        self.store.data().yield_flag.store(false, Ordering::Relaxed);
+        let Resource::Worker(resource) = self.resource(worker)? else {
+            return Err(format_err!("resource {} is no worker", worker.0));
+        };
+        let workers = self.extension.dbdcx_runtime_task_execution().worker();
+        let result = workers.call_consume(&mut self.store, resource, morsel).await?;
+        convert::worker_result(result).map_err(wasmtime::Error::msg)
+    }
+
+    /// Drops a resource, which cancels its call.
+    pub fn drop(&mut self, handle: Handle) -> Result<()> {
+        block_on(self.drop_async(handle))
+    }
+
+    async fn drop_async(&mut self, handle: Handle) -> Result<()> {
+        let resource = self.resource(handle)?;
+        self.resources[handle.0 as usize] = None;
+        self.live.fetch_sub(1, Ordering::SeqCst);
+        resource.any().resource_drop_async(&mut self.store).await
     }
 }

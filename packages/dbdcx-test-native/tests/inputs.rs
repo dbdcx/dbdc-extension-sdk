@@ -5,7 +5,6 @@ mod common;
 
 use dbdcx_test_core::functions::{Input, parse_description};
 use dbdcx_test_native::functions::metadata;
-use dbdcx_test_native::functions::table_function::planner;
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status};
 
@@ -29,7 +28,6 @@ fn a_breaking_input_is_read_to_its_end_before_the_output() {
             // One more emits
             assert!((2..=readers + 1).contains(&run.workers), "{run:?}");
         }
-        pool.release().unwrap();
     }
 }
 
@@ -39,7 +37,6 @@ fn an_empty_input_has_an_end() {
     let pool = Pool::new(&runtime, 1).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 2, &[vec![]]).unwrap();
     assert_eq!(sorted(&run), ["sum 0, 0 rows, 0 batches"]);
-    pool.release().unwrap();
 }
 
 #[test]
@@ -73,7 +70,6 @@ fn a_call_needs_an_input_per_descriptor() {
     let pool = Pool::new(&runtime, 1).unwrap();
     let error = try_run(&pool, &GatedPages::new(0), &sum_rows(0, 0), 1, &[]).unwrap_err();
     assert!(error.0.contains("0 table inputs, its description 1"), "{error:?}");
-    pool.release().unwrap();
 }
 
 #[test]
@@ -86,7 +82,6 @@ fn the_probe_side_reads_what_the_build_side_collected() {
         let call = metadata("enrich_rows", &[("probe_first", 0)]);
         let run = try_run(&pool, &GatedPages::new(0), &call, 4, &[probe, build]).unwrap();
         assert_eq!(sorted(&run), ["2", "4", "6"]);
-        pool.release().unwrap();
     }
 }
 
@@ -107,16 +102,13 @@ fn readers_wait_on_http_while_they_have_a_batch() {
     );
     assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 12);
     assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
-    pool.release().unwrap();
 }
 
 #[test]
 fn a_description_says_which_inputs_are_serial() {
     let runtime = load("inputs", RuntimeOptions::default());
-    let mut owner = runtime.owner().unwrap();
-    let (planner, status) = owner
-        .call_with_metadata(planner::DESCRIBE, &metadata("describe_inputs", &[]))
-        .unwrap();
+    let mut owner = runtime.instance().unwrap();
+    let (planner, status) = owner.describe(&metadata("describe_inputs", &[])).unwrap();
     owner.drop(planner).unwrap();
     let Status::Done(Some(description)) = status else {
         panic!("expected a description: {status:?}");

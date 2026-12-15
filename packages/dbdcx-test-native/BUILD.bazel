@@ -16,14 +16,6 @@ EXTENSIONS = {
     "scheduler": ["scheduler"],
     "secrets": ["secrets"],
     "simple": ["simple"],
-    "threads": ["probe"],
-    "trampoline": [
-        "external_sources",
-        "inputs",
-        "lifecycle",
-        "scheduler",
-        "simple",
-    ],
 }
 
 EXTENSION_DATA = {
@@ -39,55 +31,24 @@ EXTENSION_ENV = {
     for test, extensions in EXTENSIONS.items()
 }
 
-INTERFACES = [
-    "//spec:runtime/runtime.wit",
-    "//spec:functions/functions.wit",
-    "//spec:trampoline/trampoline.wit",
-]
-
-# The module `trampoline::shared_module` of the crate: the imports of the trampoline, in the order of their dependencies
-genrule(
-    name = "shared_module",
-    srcs = INTERFACES,
-    outs = ["src/trampoline/shared_module.rs"],
-    cmd = "$(execpath //spec/bindgen) trampoline-host $@ " + " ".join(["$(location %s)" % file for file in INTERFACES]),
-    tools = ["//spec/bindgen"],
-)
-
-# The interfaces for the bindings of wasmtime, next to the crate: Bazel builds it in its output folder, because one of its
-# sources is generated
-[
-    genrule(
-        name = name + "_wit",
-        srcs = ["//spec:%s/%s.wit" % (name, name)],
-        outs = ["wit/%s/%s.wit" % (name, name)],
-        cmd = "cp $< $@",
-    )
-    for name in [
-        "functions",
-        "runtime",
-        "trampoline",
-    ]
-]
-
 # The reference host of the contracts
 rust_library(
     name = "dbdcx_test_native",
-    srcs = glob(["src/**/*.rs"]) + [":shared_module"],
+    srcs = glob(["src/**/*.rs"]),
+    # The interfaces of the macro of wasmtime (src/lib.rs)
     compile_data = [
-        ":trampoline_wit",
-        ":functions_wit",
-        ":runtime_wit",
+        "//spec:runtime/runtime.wit",
+        "//spec:functions/functions.wit",
     ],
     crate_name = "dbdcx_test_native",
     crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/dbdcx-test-core:dbdcx_test_core",
-        "@crates//:getrandom",
         "@crates//:tokio",
         "@crates//:ureq",
         "@crates//:wasmtime",
+        "@crates//:wasmtime-wasi",
     ],
 )
 
@@ -98,29 +59,6 @@ rust_test(
         ":dbdcx_test_native",
         "//packages/dbdcx-test-core:dbdcx_test_core",
         "@crates//:tokio",
-    ],
-)
-
-rust_test(
-    name = "threads_test",
-    srcs = ["tests/threads.rs"],
-    data = EXTENSION_DATA["threads"],
-    env = EXTENSION_ENV["threads"],
-    deps = [
-        ":dbdcx_test_native",
-        "//packages/dbdcx-test-core:dbdcx_test_core",
-    ],
-)
-
-rust_test(
-    name = "trampoline_test",
-    srcs = ["tests/trampoline.rs"],
-    data = EXTENSION_DATA["trampoline"],
-    env = EXTENSION_ENV["trampoline"],
-    deps = [
-        ":dbdcx_test_native",
-        "//packages/dbdcx-test-core:dbdcx_test_core",
-        "@crates//:wasmtime",
     ],
 )
 
@@ -176,7 +114,6 @@ rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))
 clippy_test(deps = [
     ":cancellation_test",
     ":client_test",
-    ":trampoline_test",
     ":dbdcx_test_native",
     ":external_sources_test",
     ":inputs_test",
@@ -185,5 +122,4 @@ clippy_test(deps = [
     ":scheduler_test",
     ":secrets_test",
     ":simple_test",
-    ":threads_test",
 ])

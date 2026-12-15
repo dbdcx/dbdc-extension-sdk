@@ -23,11 +23,8 @@ use futures::stream::FuturesUnordered;
 
 use crate::execution::{Caller, MAIN, NewWorker, Phase, Task};
 use crate::functions::{self, Description, Input, Kind, Status};
-use crate::interfaces::functions::types::Report;
-use crate::interfaces::functions::{scalar_function, table_function};
-use crate::interfaces::runtime::task_execution;
-use crate::interfaces::runtime::types::{Buffer, Wait};
-use crate::{Engine, EngineExt, Error, HttpRequest, HttpResponse, Imports, Resource, Result, Value};
+use crate::types::{Report, Wait};
+use crate::{Create, Engine, Error, Handle, HttpRequest, HttpResponse, Imports, Result};
 
 /// Sends HTTP requests: a mock natively, `fetch` in a browser.
 pub trait Transport {
@@ -75,56 +72,13 @@ pub struct Run {
     pub max_running: usize,
 }
 
-/// A resource and its only function.
-#[derive(Clone, Copy, Debug)]
-enum Called {
-    ScalarPlanner(Resource<scalar_function::Planner>),
-    ScalarExecutor(Resource<scalar_function::Executor>),
-    TablePlanner(Resource<table_function::Planner>),
-    TableExecutor(Resource<table_function::Executor>),
-    Worker(Resource<task_execution::Worker>),
-    MorselGenerator(Resource<task_execution::MorselGenerator>),
-}
-
-/// Evaluates an expression with the resource and the function of a [`Called`].
-macro_rules! with_called {
-    ($called:expr, |$resource:ident, $function:ident| $value:expr) => {
-        match $called {
-            Called::ScalarPlanner($resource) => {
-                let $function = scalar_function::planner::DESCRIBE;
-                $value
-            }
-            Called::ScalarExecutor($resource) => {
-                let $function = scalar_function::executor::RUN;
-                $value
-            }
-            Called::TablePlanner($resource) => {
-                let $function = table_function::planner::DESCRIBE;
-                $value
-            }
-            Called::TableExecutor($resource) => {
-                let $function = table_function::executor::RUN;
-                $value
-            }
-            Called::Worker($resource) => {
-                let $function = task_execution::worker::RUN;
-                $value
-            }
-            Called::MorselGenerator($resource) => {
-                let $function = task_execution::morsel_generator::RUN;
-                $value
-            }
-        }
-    };
-}
-
 /// A call that began, on its instance.
 struct Routine {
     caller: Caller,
     instance: usize,
-    called: Called,
-    /// The metadata or the state in the memory of the instance, freed at the end
-    argument: u32,
+    resource: Handle,
+    /// Whether it is a worker, which gets morsels
+    worker: bool,
     waits: Vec<Wait>,
 }
 
@@ -135,8 +89,6 @@ enum Next {
     Worker(NewWorker),
     MorselGenerator(NewWorker),
     Resume(Routine),
-    /// The task of the executor is finished, with these results
-    Advance(Routine, Vec<Vec<u8>>),
 }
 
 /// How a call returned.
@@ -168,68 +120,53 @@ enum Event {
 }
 
 impl Host<'_> {
-    /// Copies bytes into the memory of an instance. The extension takes them over, so they have an address also if there
-    /// are none.
-    async fn give(&self, instance: usize, bytes: &[u8]) -> Result<Buffer> {
-        Ok(Buffer {
-            offset: self.engine.put(instance, bytes).await?,
-            length: bytes.len() as u32,
-        })
-    }
-
     /// Runs the next call of an idle instance.
     async fn run_next(&self, options: &Options, instance: usize, next: Next) -> Result<Returned> {
         let kind = options.kind;
         let (mut routine, resume) = match next {
-            Next::Describe(metadata) => (self.begin(kind, true, instance, &metadata).await?, false),
-            Next::Run(metadata) => (self.begin(kind, false, instance, &metadata).await?, false),
-            Next::Worker(worker) => (self.begin_worker(instance, &worker, false).await?, false),
-            Next::MorselGenerator(generator) => (self.begin_worker(instance, &generator, true).await?, false),
+            Next::Describe(metadata) => (
+                self.begin(instance, MAIN, Create::Planner(kind, metadata)).await?,
+                false,
+            ),
+            Next::Run(metadata) => (
+                self.begin(instance, MAIN, Create::Executor(kind, metadata)).await?,
+                false,
+            ),
+            Next::Worker(new) => {
+                let create = Create::Worker(new.body, new.state.to_vec());
+                (self.begin(instance, new.caller, create).await?, false)
+            }
+            Next::MorselGenerator(new) => {
+                let create = Create::MorselGenerator(new.body, new.state.to_vec());
+                (self.begin(instance, new.caller, create).await?, false)
+            }
             Next::Resume(routine) => {
                 self.fulfill(&routine)?;
                 (routine, true)
             }
-            Next::Advance(routine, results) => {
-                let mut buffers = Vec::with_capacity(results.len());
-                for result in results {
-                    buffers.push(self.give(instance, &result).await?);
-                }
-                self.imports.execution()?.deliver_results(buffers);
-                (routine, true)
-            }
         };
-        let (caller, called) = (routine.caller, routine.called);
+        let (caller, resource) = (routine.caller, routine.resource);
         // A worker that waits for a morsel gets it, if there is one
-        let morsel = match called {
-            Called::Worker(worker) if resume && routine.waits.contains(&Wait::Morsel) => {
-                let morsel = self.imports.execution()?.next_morsel(caller, options.work_per_worker);
-                match morsel {
-                    Some(morsel) => Some((worker, morsel)),
-                    // Nothing else is ready either: it was another worker's morsel
-                    None if !self.is_ready(&routine, None)? => {
-                        return Ok(Returned {
-                            instance,
-                            caller,
-                            outcome: Outcome::Waiting(routine),
-                        });
-                    }
-                    None => None,
+        let morsel = match routine.worker && resume && routine.waits.contains(&Wait::Morsel) {
+            false => None,
+            true => match self.imports.execution()?.next_morsel(caller, options.work_per_worker) {
+                Some(morsel) => Some(morsel),
+                // Nothing else is ready either: it was another worker's morsel
+                None if !self.is_ready(&routine, None)? => {
+                    return Ok(Returned {
+                        instance,
+                        caller,
+                        outcome: Outcome::Waiting(routine),
+                    });
                 }
-            }
-            _ => None,
-        };
-        let morsel = match morsel {
-            Some((worker, Some(bytes))) => Some((worker, Some(self.give(instance, &bytes).await?))),
-            Some((worker, None)) => Some((worker, None)),
-            None => None,
+                None => None,
+            },
         };
         self.imports.enter(instance, caller)?;
-        let status = match morsel {
-            Some((worker, morsel)) => self.engine.consume(instance, worker, morsel).await,
-            None => with_called!(called, |resource, function| match resume {
-                true => self.engine.resume(instance, function, resource).await,
-                false => self.engine.start(instance, function, resource).await,
-            }),
+        let status = match (morsel, resume) {
+            (Some(morsel), _) => self.engine.consume(instance, resource, morsel).await,
+            (None, true) => self.engine.resume(instance, resource).await,
+            (None, false) => self.engine.start(instance, resource).await,
         };
         let outcome = match status? {
             Status::Waiting(waits) => {
@@ -248,8 +185,7 @@ impl Host<'_> {
             }
             Status::Scheduled(task) => Outcome::Scheduled(routine, task),
             Status::Done(result) => {
-                with_called!(called, |resource, _function| self.engine.drop(instance, resource).await)?;
-                self.engine.free(instance, routine.argument).await?;
+                self.engine.drop(instance, resource).await?;
                 Outcome::Ended(result)
             }
         };
@@ -260,37 +196,14 @@ impl Host<'_> {
         })
     }
 
-    /// Creates a planner or an executor with its metadata.
-    async fn begin(&self, kind: Kind, plans: bool, instance: usize, metadata: &[u8]) -> Result<Routine> {
-        let Buffer { offset, length } = self.give(instance, metadata).await?;
-        let (engine, arguments) = (self.engine, [offset.into(), length.into()]);
-        let called = match (kind, plans) {
-            (Kind::Scalar, true) => Called::ScalarPlanner(engine.construct(instance, &arguments).await?),
-            (Kind::Scalar, false) => Called::ScalarExecutor(engine.construct(instance, &arguments).await?),
-            (Kind::Table, true) => Called::TablePlanner(engine.construct(instance, &arguments).await?),
-            (Kind::Table, false) => Called::TableExecutor(engine.construct(instance, &arguments).await?),
-        };
+    /// Creates a resource for a caller.
+    async fn begin(&self, instance: usize, caller: Caller, create: Create) -> Result<Routine> {
+        let worker = matches!(create, Create::Worker(..));
         Ok(Routine {
-            caller: MAIN,
+            caller,
             instance,
-            called,
-            argument: offset,
-            waits: vec![],
-        })
-    }
-
-    /// Creates a worker or a morsel generator with its state.
-    async fn begin_worker(&self, instance: usize, worker: &NewWorker, generates: bool) -> Result<Routine> {
-        let Buffer { offset, length } = self.give(instance, &worker.state).await?;
-        let arguments: [Value; 3] = [worker.body.into(), offset.into(), length.into()];
-        Ok(Routine {
-            caller: worker.caller,
-            instance,
-            called: match generates {
-                true => Called::MorselGenerator(self.engine.construct(instance, &arguments).await?),
-                false => Called::Worker(self.engine.construct(instance, &arguments).await?),
-            },
-            argument: offset,
+            resource: self.engine.create(instance, create).await?,
+            worker,
             waits: vec![],
         })
     }
@@ -304,7 +217,7 @@ impl Host<'_> {
             || routine.waits.iter().any(|wait| match wait {
                 Wait::Http(request) => !http.is_pending(*request),
                 Wait::Morsel => most.is_some_and(|most| execution.has_morsel(routine.caller, most)),
-                Wait::Turn | Wait::ExternalSource(_) | Wait::Metrics => true,
+                Wait::Turn | Wait::ExternalSource(_) => true,
             }))
     }
 
@@ -314,7 +227,6 @@ impl Host<'_> {
             match *wait {
                 Wait::Turn | Wait::Http(_) | Wait::Morsel => {}
                 Wait::ExternalSource(handle) => self.imports.external_sources()?.complete(handle),
-                Wait::Metrics => self.imports.execution()?.take_report(routine.caller),
             }
         }
         Ok(())
@@ -499,8 +411,8 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                             workers -= 1;
                         }
                         execution.leave(returned.caller, result)?;
-                        if let Some(results) = execution.finish_task() {
-                            first = paused.take().map(|executor| Next::Advance(executor, results));
+                        if execution.finish_task() {
+                            first = paused.take().map(Next::Resume);
                         }
                     }
                 }

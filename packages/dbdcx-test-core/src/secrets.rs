@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::canonical::{Lower, lift_string};
-use crate::interfaces::runtime::secrets::Value;
-use crate::{Heap, Result};
+use crate::types::SecretValue;
 
 struct Secret {
     /// The URL prefix that the secret is for
@@ -27,31 +25,14 @@ impl SecretTable {
         self.0.insert(binding, secret);
     }
 
-    /// `read(binding, field, url, into) -> value`; the result goes to `result`. The URL has its case first.
-    pub fn read(
-        &self,
-        heap: &dyn Heap,
-        binding: u32,
-        field: (u32, u32),
-        url: (u32, u32, u32),
-        into: (u32, u32),
-        result: u32,
-    ) -> Result<()> {
-        let field = lift_string(heap, field.0, field.1)?;
-        let url = match url {
-            (0, ..) => String::new(),
-            (_, address, length) => lift_string(heap, address, length)?,
-        };
+    /// `read(binding, field, url) -> value`
+    pub fn read(&self, binding: u32, field: &str, url: Option<&str>) -> SecretValue {
+        let url = url.unwrap_or_default();
         let secret = self.0.get(&binding).filter(|secret| url.starts_with(&secret.scope));
-        let value = match secret.map(|secret| secret.fields.get(&field)) {
-            None => Value::NoSecret,
-            Some(None) => Value::UnknownField,
-            Some(Some(value)) if value.len() > into.1 as usize => Value::TooSmall(value.len() as u32),
-            Some(Some(value)) => {
-                heap.write(into.0, value.as_bytes())?;
-                Value::Read(value.len() as u32)
-            }
-        };
-        value.lower(heap, result)
+        match secret.map(|secret| secret.fields.get(field)) {
+            None => SecretValue::NoSecret,
+            Some(None) => SecretValue::UnknownField,
+            Some(Some(value)) => SecretValue::Read(value.clone()),
+        }
     }
 }

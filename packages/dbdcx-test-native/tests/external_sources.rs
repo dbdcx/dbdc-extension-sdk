@@ -3,7 +3,6 @@
 mod common;
 
 use dbdcx_test_core::functions::{string_output, table_metadata, with_external_sources};
-use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{Error, ExternalSourceFile};
 use dbdcx_test_native::pool::Pool;
@@ -25,7 +24,6 @@ fn call(runtime: &Runtime, name: &str, sources: Option<&[ExternalSourceFile]>, a
 fn run(runtime: &Runtime, metadata: &[u8], parallelism: usize) -> Result<Run, Error> {
     let pool = Pool::new(runtime, 1).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), metadata, parallelism, &[])?;
-    pool.release().unwrap();
     assert_eq!(runtime.external_sources().lock().unwrap().live(), 0, "all are dropped");
     Ok(run)
 }
@@ -132,7 +130,6 @@ fn a_planned_call_reads_the_sources_of_its_execution() {
         ("header", vec!["a: other\n23".to_owned()])
     );
     assert_eq!(read(), 16);
-    pool.release().unwrap();
 }
 
 #[test]
@@ -164,7 +161,7 @@ fn every_operation_waits_and_is_canceled_with_its_call() {
             let sources = [ExternalSourceFile::new("a", "0123456789")];
             let metadata = call(&runtime, "read_external_range", Some(&sources), &[access, "2", "4"]);
             let table = runtime.external_sources();
-            let mut owner = runtime.owner().unwrap();
+            let mut owner = runtime.instance().unwrap();
             let (call, worker, mut status) = runtime.begin_worker(&mut owner, &metadata, vec![]).unwrap();
             for (wait, live) in expected.iter().enumerate().take(canceled + 1) {
                 let Some(Wait::ExternalSource(handle)) = status.wait() else {
@@ -172,10 +169,10 @@ fn every_operation_waits_and_is_canceled_with_its_call() {
                 };
                 assert_eq!(table.lock().unwrap().live(), *live, "{access}, wait {wait}");
                 // Resumed early, it waits again
-                assert_eq!(owner.resume(worker::RUN, worker).unwrap(), status);
+                assert_eq!(owner.resume(worker).unwrap(), status);
                 if wait < canceled {
                     table.lock().unwrap().complete(handle);
-                    status = owner.resume(worker::RUN, worker).unwrap();
+                    status = owner.resume(worker).unwrap();
                 }
             }
             owner.drop(worker).unwrap();

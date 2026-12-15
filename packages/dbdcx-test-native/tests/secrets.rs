@@ -22,7 +22,6 @@ fn read(arguments: &[&str], secrets: &[(&str, u32)], token: &str) -> Result<Stri
     let pool = Pool::new(&runtime, 1).unwrap();
     let call = table_metadata("read_secret", arguments, &[], secrets).unwrap();
     let run = try_run(&pool, &GatedPages::new(0), &call, 1, &[]).map_err(|e| e.0)?;
-    pool.release().unwrap();
     let values = string_output(&run.outputs[0]).unwrap();
     assert_eq!(values.len(), 2);
     assert_eq!(values[1], None);

@@ -11,12 +11,9 @@ use dbdcx_schemas::functions as fb;
 use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
 
-use crate::canonical::Lift;
-use crate::execution::{MorselGenerator, Task, Work};
-use crate::interfaces::functions::types::{self, Described, RunResult};
-use crate::interfaces::runtime::task_execution::{MorselGeneratorResult, WorkerResult};
-use crate::interfaces::runtime::types::{Buffer, Wait};
-use crate::{Error, ExternalSourceFile, Heap, Result};
+use crate::execution::Task;
+use crate::types::Wait;
+use crate::{Error, ExternalSourceFile, Result};
 
 /// Where a call is. A call that failed is an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,71 +36,6 @@ impl Status {
         match self {
             Self::Waiting(waits) => <[Wait; 1]>::try_from(&waits[..]).ok().map(|[wait]| wait),
             Self::Done(_) | Self::Scheduled(_) | Self::Output(..) | Self::Morsel(_) => None,
-        }
-    }
-}
-
-/// What a function that may wait returns.
-pub trait Outcome: Lift {
-    fn status(self, heap: &dyn Heap) -> Result<Status>;
-}
-
-fn copy(heap: &dyn Heap, buffer: Buffer) -> Result<Vec<u8>> {
-    heap.read(buffer.offset, buffer.length)
-}
-
-impl Outcome for Described {
-    fn status(self, heap: &dyn Heap) -> Result<Status> {
-        match self {
-            Self::Done(description) => Ok(Status::Done(Some(copy(heap, description)?))),
-            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
-            Self::Failed(message) => Err(Error(message)),
-        }
-    }
-}
-
-impl Outcome for RunResult {
-    fn status(self, heap: &dyn Heap) -> Result<Status> {
-        match self {
-            Self::Task(task) => Ok(Status::Scheduled(Task {
-                body: task.body,
-                state: copy(heap, task.state)?,
-                work: match task.work {
-                    types::Work::Once => Work::Once,
-                    types::Work::Morsels(generator) => Work::Morsels(MorselGenerator {
-                        body: generator.body,
-                        state: copy(heap, generator.state)?,
-                    }),
-                    types::Work::Input(input) => Work::Input(input),
-                },
-                produces_output: task.produces_output,
-                max_workers: task.max_workers,
-            })),
-            Self::Done => Ok(Status::Done(None)),
-            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
-            Self::Failed(message) => Err(Error(message)),
-        }
-    }
-}
-
-impl Outcome for WorkerResult {
-    fn status(self, heap: &dyn Heap) -> Result<Status> {
-        match self {
-            Self::Output(output) => Ok(Status::Output(copy(heap, output.batch)?, output.waiting)),
-            Self::Done(result) => Ok(Status::Done(result.map(|result| copy(heap, result)).transpose()?)),
-            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
-            Self::Failed(message) => Err(Error(message)),
-        }
-    }
-}
-
-impl Outcome for MorselGeneratorResult {
-    fn status(self, heap: &dyn Heap) -> Result<Status> {
-        match self {
-            Self::Morsel(morsel) => Ok(Status::Morsel(copy(heap, morsel)?)),
-            Self::Done => Ok(Status::Done(None)),
-            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
-            Self::Failed(message) => Err(Error(message)),
         }
     }
 }

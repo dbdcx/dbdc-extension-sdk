@@ -8,13 +8,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use crate::Value::{self, I32, I64};
-use crate::canonical::{Lower, lift_list, lift_string};
 use crate::functions::Input;
-use crate::interfaces::functions::execution::CallState;
-use crate::interfaces::functions::types::Report;
-use crate::interfaces::runtime::types::{Buffer, Wait};
-use crate::{Error, Heap, Result};
+use crate::types::{Report, Wait};
+use crate::{Error, Result};
 
 /// Who calls: a worker or the morsel generator by its number, or [`MAIN`].
 pub type Caller = u32;
@@ -120,8 +116,6 @@ struct CallerState {
     ended: bool,
     /// Whether a scalar function owes a column for its last batch
     owes: bool,
-    /// Whether the host took the report
-    reported: Option<bool>,
 }
 
 /// The functions of `tasks` and `execution` for a call.
@@ -131,8 +125,8 @@ pub struct ExecutionTable {
     running: bool,
     inputs: Vec<InputState>,
     task: Option<RunningTask>,
-    /// The results of the last task in the memory of the executor
-    results: VecDeque<Buffer>,
+    /// The results of the last task, for the executor
+    results: VecDeque<Vec<u8>>,
     callers: BTreeMap<Caller, CallerState>,
     last_caller: Caller,
     reports: Vec<Report>,
@@ -335,16 +329,14 @@ impl ExecutionTable {
         Ok(())
     }
 
-    /// The results of the workers once the task is finished, for the executor. The scheduler copies them into its memory,
-    /// calls [`deliver_results`](Self::deliver_results), and then resumes the executor.
-    pub fn finish_task(&mut self) -> Option<Vec<Vec<u8>>> {
+    /// Whether the task is finished: then the executor goes on, and takes the results of the workers.
+    pub fn finish_task(&mut self) -> bool {
         let finished = |task: &RunningTask| task.started > 0 && task.active == 0 && !self.has_work(task);
-        self.task.as_ref().is_some_and(finished).then_some(())?;
-        self.task.take().map(|task| task.results)
-    }
-
-    pub fn deliver_results(&mut self, results: Vec<Buffer>) {
-        self.results = results.into();
+        if !self.task.as_ref().is_some_and(finished) {
+            return false;
+        }
+        self.results = self.task.take().map(|task| task.results).unwrap_or_default().into();
+        true
     }
 
     /// What was reported since the last call.
@@ -426,12 +418,6 @@ impl ExecutionTable {
         Some(morsel)
     }
 
-    pub fn take_report(&mut self, caller: Caller) {
-        if let Some(taken) = &mut self.state(caller).reported {
-            *taken = true;
-        }
-    }
-
     /// Checks what a call must have done at its end.
     pub fn end(&self) -> Result<()> {
         if self.scalar && self.inputs.iter().any(|input| !input.batches.is_empty()) {
@@ -463,107 +449,30 @@ impl ExecutionTable {
         }
     }
 
-    /// Calls a function of `tasks`; returns its result, or 0 if it is in the memory.
-    pub fn call_tasks(&mut self, heap: &dyn Heap, caller: Caller, name: &str, arguments: &[Value]) -> Result<u32> {
-        match (name, arguments) {
-            ("take-result", &[I32(result)]) => {
-                if caller != MAIN {
-                    return mistake("take-result is only for the executor");
-                }
-                self.results.pop_front().lower(heap, result)?;
-            }
-            _ => {
-                return mistake(format!(
-                    "the host has no function {name} with the arguments {arguments:?}"
-                ));
-            }
+    /// `tasks.take-result() -> option<list<u8>>`
+    pub fn take_result(&mut self, caller: Caller) -> Result<Option<Vec<u8>>> {
+        if caller != MAIN {
+            return mistake("take-result is only for the executor");
         }
-        Ok(0)
+        Ok(self.results.pop_front())
     }
 
-    /// The same for `execution`.
-    pub fn call_execution(&mut self, heap: &dyn Heap, caller: Caller, name: &str, arguments: &[Value]) -> Result<u32> {
-        match (name, arguments) {
-            ("report-metrics", arguments) => {
-                if !self.running {
-                    return mistake("report-metrics is called while the call is planned");
-                }
-                let report = lift_report(heap, arguments)?;
-                let state = self.state(caller);
-                if state.reported.is_some() {
-                    return mistake("report-metrics is pending already");
-                }
-                state.reported = Some(false);
-                self.reports.push(report);
-                Ok(CallState::Pending as u32)
-            }
-            ("report-metrics-resume", &[]) => match self.state(caller).reported {
-                None => mistake("report-metrics has nothing to resume"),
-                Some(false) => Ok(CallState::Pending as u32),
-                Some(true) => {
-                    self.state(caller).reported = None;
-                    Ok(CallState::Done as u32)
-                }
-            },
-            _ => mistake(format!(
-                "the host has no function {name} with the arguments {arguments:?}"
-            )),
+    /// `execution.report-metrics(report)`
+    pub fn report_metrics(&mut self, report: Report) -> Result<()> {
+        if !self.running {
+            return mistake("report-metrics is called while the call is planned");
         }
+        self.reports.push(report);
+        Ok(())
     }
-}
-
-/// A `report` as core values: every field in order, options with their case first.
-fn lift_report(heap: &dyn Heap, arguments: &[Value]) -> Result<Report> {
-    let &[
-        I64(progress),
-        I32(has_estimate),
-        I64(estimate),
-        I32(metrics),
-        I32(metrics_length),
-        I32(has_status),
-        I32(status),
-        I32(status_length),
-    ] = arguments
-    else {
-        return mistake(format!("report-metrics has the arguments {arguments:?}"));
-    };
-    Ok(Report {
-        progress,
-        estimated_total: (has_estimate != 0).then_some(estimate),
-        metrics: lift_list(heap, metrics, metrics_length)?,
-        status: match has_status {
-            0 => None,
-            _ => Some(lift_string(heap, status, status_length)?),
-        },
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
-
-    struct Bytes(RefCell<Vec<u8>>);
-
-    impl Heap for Bytes {
-        fn read(&self, offset: u32, length: u32) -> Result<Vec<u8>> {
-            Ok(self.0.borrow()[offset as usize..][..length as usize].to_vec())
-        }
-
-        fn write(&self, offset: u32, bytes: &[u8]) -> Result<()> {
-            self.0.borrow_mut()[offset as usize..][..bytes.len()].copy_from_slice(bytes);
-            Ok(())
-        }
-    }
-
-    /// Where the functions write their results.
-    const RESULT: u32 = 8;
-    const SOMEWHERE: Buffer = Buffer { offset: 32, length: 1 };
 
     struct Host {
         table: ExecutionTable,
-        heap: Bytes,
     }
 
     fn generated() -> Work {
@@ -584,8 +493,7 @@ mod tests {
                 .collect();
             let mut table = ExecutionTable::default();
             table.begin(Phase::Running { scalar, inputs });
-            let heap = Bytes(RefCell::new(vec![0; 64]));
-            Self { table, heap }
+            Self { table }
         }
 
         fn schedule(&mut self, work: Work, output: bool, max_workers: u32) -> Result<()> {
@@ -666,15 +574,11 @@ mod tests {
         assert_eq!(host.table.next_morsel(second, None), Some(None));
         assert_eq!(host.table.join(), None, "nothing is left for a third");
         host.table.leave(second, Some(vec![2])).unwrap();
-        assert_eq!(host.table.finish_task(), Some(vec![vec![1], vec![2]]));
-
-        host.table.deliver_results(vec![SOMEWHERE]);
-        let take = |host: &mut Host, caller| host.table.call_tasks(&host.heap, caller, "take-result", &[I32(RESULT)]);
-        assert!(message(take(&mut host, second)).contains("only for the executor"));
-        take(&mut host, MAIN).unwrap();
-        assert_eq!(host.heap.0.borrow()[RESULT as usize], 1);
-        take(&mut host, MAIN).unwrap();
-        assert_eq!(host.heap.0.borrow()[RESULT as usize], 0, "there are no more");
+        assert!(host.table.finish_task());
+        assert!(message(host.table.take_result(second)).contains("only for the executor"));
+        assert_eq!(host.table.take_result(MAIN), Ok(Some(vec![1])));
+        assert_eq!(host.table.take_result(MAIN), Ok(Some(vec![2])));
+        assert_eq!(host.table.take_result(MAIN), Ok(None), "there are no more");
     }
 
     #[test]
@@ -694,12 +598,13 @@ mod tests {
         host.schedule(generated(), false, 0).unwrap();
         let generator = host.generate(&[]);
         host.table.leave(generator, None).unwrap();
-        assert_eq!(host.table.finish_task(), None);
+        assert!(!host.table.finish_task());
         let worker = host.join();
         assert_eq!(host.table.join(), None);
         assert_eq!(host.take(worker, None), Ok(Some(false)));
         host.table.leave(worker, None).unwrap();
-        assert_eq!(host.table.finish_task(), Some(vec![vec![]]));
+        assert!(host.table.finish_task());
+        assert_eq!(host.table.take_result(MAIN), Ok(Some(vec![])));
     }
 
     #[test]
@@ -737,7 +642,7 @@ mod tests {
         assert_eq!(host.read(worker), Ok(3));
         assert!(message(host.take(worker, None)).contains("after it got the end"));
         host.table.leave(worker, None).unwrap();
-        host.table.finish_task().unwrap();
+        assert!(host.table.finish_task());
         assert!(message(host.schedule(Work::Input(1), false, 0)).contains("read input 1 already"));
         host.schedule(Work::Input(0), true, 0).unwrap();
         let worker = host.join();
@@ -762,21 +667,11 @@ mod tests {
     }
 
     #[test]
-    fn reports_are_pending_until_the_host_took_them() {
+    fn only_a_running_call_reports() {
         let mut host = Host::new(false, &[]);
-        let report = [I64(0), I32(0), I64(0), I32(0), I32(0), I32(0), I32(0), I32(0)];
-        let call = |host: &mut Host, name: &str, arguments: &[Value]| {
-            host.table.call_execution(&host.heap, MAIN, name, arguments)
-        };
-        assert!(message(call(&mut host, "report-metrics-resume", &[])).contains("nothing to resume"));
-        assert_eq!(call(&mut host, "report-metrics", &report), Ok(0));
-        assert!(message(call(&mut host, "report-metrics", &report)).contains("pending already"));
-        assert_eq!(call(&mut host, "report-metrics-resume", &[]), Ok(0));
-        host.table.take_report(MAIN);
-        assert_eq!(call(&mut host, "report-metrics-resume", &[]), Ok(1));
+        host.table.report_metrics(Report::default()).unwrap();
         assert_eq!(host.table.take_reports().len(), 1);
-
         host.table.begin(Phase::Planning);
-        assert!(message(call(&mut host, "report-metrics", &report)).contains("is planned"));
+        assert!(message(host.table.report_metrics(Report::default())).contains("is planned"));
     }
 }

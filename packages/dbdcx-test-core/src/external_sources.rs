@@ -5,16 +5,13 @@
 
 use std::collections::HashMap;
 
-use crate::canonical::Lower;
-use crate::interfaces::runtime::external_sources::{
-    NextState, OpenState, ReadState, SizeState, SkipState, SourceError,
-};
-use crate::{Error, Heap, Result};
+use crate::types::{NextState, OpenState, ReadState, SizeState, SkipState, SourceError};
+use crate::{Error, Result};
 
 /// The longest range of a read (runtime contract, External Sources).
 const MAX_READ: u32 = 8 << 20;
 /// The longest piece of a stream.
-const MAX_PIECE: u32 = 65_536;
+const MAX_PIECE: usize = 65_536;
 
 /// An external source of a test.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,15 +156,14 @@ impl ExternalSourceTable {
         self.insert(Kind::Stream { offset: 0 }, (binding, index))
     }
 
-    /// `opened() -> open-state` of both readers; the result goes to `result`, as for every function with a state.
-    pub fn opened(&self, heap: &dyn Heap, reader: u32, result: u32) -> Result<()> {
+    /// `opened() -> open-state` of both readers.
+    pub fn opened(&self, reader: u32) -> Result<OpenState> {
         let entry = self.entry(reader)?;
-        let state = match self.content(entry) {
+        Ok(match self.content(entry) {
             _ if entry.opening => OpenState::Pending,
             Ok(_) => OpenState::Open,
             Err(error) => OpenState::Failed(error),
-        };
-        state.lower(heap, result)
+        })
     }
 
     /// The content that an entry needs, once it is open and nothing is pending.
@@ -179,13 +175,12 @@ impl ExternalSourceTable {
     }
 
     /// `random-reader.size() -> size-state`
-    pub fn size(&self, heap: &dyn Heap, reader: u32, result: u32) -> Result<()> {
-        let state = match self.available(self.entry(reader)?) {
+    pub fn size(&self, reader: u32) -> Result<SizeState> {
+        Ok(match self.available(self.entry(reader)?) {
             Ok(None) => SizeState::Pending,
             Ok(Some(content)) => SizeState::Known(content.len() as u64),
             Err(error) => SizeState::Failed(error),
-        };
-        state.lower(heap, result)
+        })
     }
 
     /// `random-reader.start-read(offset, length) -> pending-read`
@@ -210,46 +205,40 @@ impl ExternalSourceTable {
         Ok(Some(&rest[..rest.len().min(length as usize)]))
     }
 
-    /// `pending-read.get(into) -> read-state`
-    pub fn get_read(&mut self, heap: &dyn Heap, read: u32, into: (u32, u32), result: u32) -> Result<()> {
+    /// `pending-read.get() -> read-state`
+    pub fn get_read(&mut self, read: u32) -> Result<ReadState> {
         let state = match self.range(self.entry(read)?) {
             Ok(None) => ReadState::Pending,
-            Ok(Some(bytes)) if bytes.len() > into.1 as usize => ReadState::TooSmall(bytes.len() as u32),
-            Ok(Some(bytes)) => {
-                heap.write(into.0, bytes)?;
-                ReadState::Read(bytes.len() as u32)
-            }
+            Ok(Some(bytes)) => ReadState::Read(bytes.to_vec()),
             Err(error) => ReadState::Failed(error),
         };
-        if let ReadState::Read(length) = state {
-            self.bytes_read += u64::from(length);
+        if let ReadState::Read(bytes) = &state {
+            self.bytes_read += bytes.len() as u64;
         }
-        state.lower(heap, result)
+        Ok(state)
     }
 
-    /// `stream-reader.next(into) -> next-state`
-    pub fn next(&mut self, heap: &dyn Heap, stream: u32, into: (u32, u32), result: u32) -> Result<()> {
+    /// `stream-reader.next() -> next-state`
+    pub fn next(&mut self, stream: u32) -> Result<NextState> {
         let entry = self.entry(stream)?;
         let state = match (self.available(entry), entry.kind) {
             (Ok(None), _) => NextState::Pending,
             (Err(error), _) => NextState::Failed(error),
-            (Ok(Some(content)), Kind::Stream { offset }) if (1..=MAX_PIECE).contains(&into.1) => {
+            (Ok(Some(content)), Kind::Stream { offset }) => {
                 // `advance` keeps the offset within the content
                 let rest = content.get(offset as usize..).unwrap_or_default();
-                let piece = &rest[..rest.len().min(into.1 as usize)];
-                heap.write(into.0, piece)?;
-                match piece.len() {
-                    0 => NextState::End,
-                    length => NextState::Read(length as u32),
+                match &rest[..rest.len().min(MAX_PIECE)] {
+                    [] => NextState::End,
+                    piece => NextState::Read(piece.to_vec()),
                 }
             }
             _ => NextState::Failed(SourceError::Invalid),
         };
-        if let NextState::Read(length) = state {
-            self.bytes_read += u64::from(length);
-            self.advance(stream, length.into())?;
+        if let NextState::Read(piece) = &state {
+            self.bytes_read += piece.len() as u64;
+            self.advance(stream, piece.len() as u64)?;
         }
-        state.lower(heap, result)
+        Ok(state)
     }
 
     /// `stream-reader.start-skip(length) -> pending-skip`
@@ -260,15 +249,14 @@ impl ExternalSourceTable {
     }
 
     /// `pending-skip.get() -> skip-state`
-    pub fn get_skip(&self, heap: &dyn Heap, skip: u32, result: u32) -> Result<()> {
+    pub fn get_skip(&self, skip: u32) -> Result<SkipState> {
         let entry = self.entry(skip)?;
-        let state = match (self.available(entry), entry.kind) {
+        Ok(match (self.available(entry), entry.kind) {
             (Ok(None), _) => SkipState::Pending,
             (Ok(Some(_)), Kind::Skip { length }) => SkipState::Skipped(length),
             (Ok(Some(_)), _) => SkipState::Failed(SourceError::Invalid),
             (Err(error), _) => SkipState::Failed(error),
-        };
-        state.lower(heap, result)
+        })
     }
 
     /// Moves a stream on, at most to its end. Its next piece is then pending again. Returns by how much it moved.

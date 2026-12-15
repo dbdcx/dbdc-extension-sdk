@@ -5,9 +5,10 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::canonical::{Lower, lift_list, lift_string};
-use crate::interfaces::runtime::http::{BodyState, Response, ResponseState, StartError};
-use crate::{Heap, Result};
+use crate::types::{BodyState, ResponseState, StartError};
+
+/// The most bytes of a body that `read-body` returns at once.
+const MAX_PIECE: usize = 65_536;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HttpRequest {
@@ -17,34 +18,6 @@ pub struct HttpRequest {
     pub body: Vec<u8>,
     /// The secret binding to apply
     pub secret: Option<u32>,
-}
-
-/// The `request` of `start` as core values: every field in order, options with their case first.
-#[derive(Clone, Copy, Debug)]
-pub struct RawRequest {
-    pub method: (u32, u32),
-    pub url: (u32, u32),
-    pub headers: (u32, u32),
-    pub body: (u32, u32, u32),
-    pub secret: (u32, u32),
-}
-
-impl RawRequest {
-    fn lift(&self, heap: &dyn Heap) -> Result<HttpRequest> {
-        let (has_body, offset, length) = self.body;
-        let (has_secret, secret) = self.secret;
-        Ok(HttpRequest {
-            method: lift_string(heap, self.method.0, self.method.1)?,
-            url: lift_string(heap, self.url.0, self.url.1)?,
-            headers: lift_list(heap, self.headers.0, self.headers.1)?,
-            body: if has_body == 0 {
-                Vec::new()
-            } else {
-                heap.read(offset, length)?
-            },
-            secret: (has_secret != 0).then_some(secret),
-        })
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -106,13 +79,9 @@ impl HttpTable {
         self.requests.get(&id).is_some_and(|entry| entry.response.is_none())
     }
 
-    /// `start(request) -> result<u32, start-error>`; the result goes to `result`, as for every function here.
-    pub fn start(&mut self, heap: &dyn Heap, request: RawRequest, result: u32) -> Result<()> {
-        let started = match request.lift(heap) {
-            Ok(request) => Ok(self.insert(request)),
-            Err(_) => Err(StartError::Failed),
-        };
-        started.lower(heap, result)
+    /// `start(request) -> result<u32, start-error>`
+    pub fn start(&mut self, request: HttpRequest) -> Result<u32, StartError> {
+        Ok(self.insert(request))
     }
 
     fn insert(&mut self, request: HttpRequest) -> u32 {
@@ -131,36 +100,21 @@ impl HttpTable {
         id
     }
 
-    /// `get-response(id, headers) -> response-state`
-    pub fn get_response(&self, heap: &dyn Heap, id: u32, headers: (u32, u32), result: u32) -> Result<()> {
-        let state = match self.requests.get(&id).map(|entry| &entry.response) {
+    /// `get-response(id) -> response-state`
+    pub fn get_response(&self, id: u32) -> ResponseState {
+        match self.requests.get(&id).map(|entry| &entry.response) {
             None => ResponseState::Failed,
             Some(None) => ResponseState::Pending,
-            Some(Some(response)) => {
-                let mut packed = Vec::new();
-                for (name, value) in &response.headers {
-                    packed.extend((name.len() as u32).to_le_bytes());
-                    packed.extend((value.len() as u32).to_le_bytes());
-                    packed.extend(name.as_bytes());
-                    packed.extend(value.as_bytes());
-                }
-                if packed.len() > headers.1 as usize {
-                    ResponseState::Failed
-                } else {
-                    heap.write(headers.0, &packed)?;
-                    ResponseState::Ready(Response {
-                        status: response.status,
-                        headers_length: packed.len() as u32,
-                    })
-                }
-            }
-        };
-        state.lower(heap, result)
+            Some(Some(response)) => ResponseState::Ready {
+                status: response.status,
+                headers: response.headers.clone(),
+            },
+        }
     }
 
-    /// `read-body(id, into) -> body-state`
-    pub fn read_body(&mut self, heap: &dyn Heap, id: u32, into: (u32, u32), result: u32) -> Result<()> {
-        let state = match self.requests.get_mut(&id) {
+    /// `read-body(id) -> body-state`
+    pub fn read_body(&mut self, id: u32) -> BodyState {
+        match self.requests.get_mut(&id) {
             None => BodyState::Failed,
             Some(Entry { response: None, .. }) => BodyState::Pending,
             Some(Entry {
@@ -168,17 +122,14 @@ impl HttpTable {
                 body_offset,
             }) => {
                 let remaining = response.body.get(*body_offset..).unwrap_or_default();
-                let chunk = &remaining[..remaining.len().min(into.1 as usize)];
-                if remaining.is_empty() {
-                    BodyState::End
-                } else {
-                    heap.write(into.0, chunk)?;
-                    *body_offset += chunk.len();
-                    BodyState::Read(chunk.len() as u32)
+                let piece = &remaining[..remaining.len().min(MAX_PIECE)];
+                *body_offset += piece.len();
+                match piece.is_empty() {
+                    true => BodyState::End,
+                    false => BodyState::Read(piece.to_vec()),
                 }
             }
-        };
-        state.lower(heap, result)
+        }
     }
 
     /// `close(id)`: releases the request; a pending response is ignored when it arrives.

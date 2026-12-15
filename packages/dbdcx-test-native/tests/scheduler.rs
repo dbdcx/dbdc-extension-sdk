@@ -3,10 +3,9 @@
 
 mod common;
 
-use dbdcx_test_core::HttpResponse;
 use dbdcx_test_core::functions::{Kind, text_output};
-use dbdcx_test_core::interfaces::runtime::task_execution::{MorselGenerator, Worker, morsel_generator, worker};
 use dbdcx_test_core::scheduler::Options;
+use dbdcx_test_core::{Create, HttpResponse};
 use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
@@ -42,9 +41,8 @@ fn waiting_workers_hold_no_instance() {
         assert!(gate.opened(), "{WORKERS} requests were in flight at once: {run:?}");
         assert!(run.max_running <= attached + 1, "{run:?}");
         assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
-        let live = runtime.resources().lock().unwrap().live();
+        let live = runtime.live_resources();
         assert_eq!(live, 0, "the host dropped every resource");
-        pool.release().unwrap();
     }
 }
 
@@ -58,7 +56,6 @@ fn the_host_and_the_task_limit_the_workers() {
         assert_eq!(sorted(&run), pages(10));
         let requests = runtime.http().lock().unwrap().max_pending();
         assert!(requests <= most, "{requests} requests at a time");
-        pool.release().unwrap();
     }
 }
 
@@ -80,7 +77,6 @@ fn workers_leave_and_join_while_a_task_runs() {
         assert_eq!(sorted(&run), ["49995000"], "the results of all workers count");
         // One for every part, and the one that emits the sum; with several instances, some may come too late
         assert!(run.workers > PARTS, "{run:?}");
-        pool.release().unwrap();
     }
 }
 
@@ -100,7 +96,6 @@ fn a_worker_waits_for_several_requests() {
     let http = runtime.http().lock().unwrap();
     assert_eq!((http.max_pending(), http.live()), (AHEAD, 0));
     drop(http);
-    pool.release().unwrap();
 }
 
 #[test]
@@ -120,19 +115,14 @@ fn workers_consume_downloads_while_a_generator_downloads() {
         let http = runtime.http().lock().unwrap();
         assert_eq!((http.max_pending(), http.live()), (AHEAD, 0));
         drop(http);
-        assert_eq!(
-            runtime.resources().lock().unwrap().live(),
-            0,
-            "the host dropped the generator"
-        );
-        pool.release().unwrap();
+        assert_eq!(runtime.live_resources(), 0, "the host dropped the generator");
     }
 }
 
 #[test]
 fn a_morsel_is_consumed_while_the_others_download() {
     let runtime = load("scheduler", RuntimeOptions::default());
-    let mut owner = runtime.owner().unwrap();
+    let mut owner = runtime.instance().unwrap();
     let call = metadata("download_pages", &[("pages", 3), ("ahead", 2)]);
     let (call, status) = runtime.begin(&mut owner, &call, vec![]).unwrap();
     let Status::Scheduled(task) = status else {
@@ -144,11 +134,11 @@ fn a_morsel_is_consumed_while_the_others_download() {
     drop(execution);
 
     // The generator downloads two pages at a time, and hands the second over as it arrives
-    let state = owner.put(&new.state).unwrap();
-    let arguments = [new.body.into(), state.into(), (new.state.len() as u32).into()];
-    let generator = owner.construct::<MorselGenerator>(&arguments).unwrap();
+    let generator = owner
+        .create(Create::MorselGenerator(new.body, new.state.to_vec()))
+        .unwrap();
     runtime.imports().enter(0, new.caller).unwrap();
-    let started = owner.start(morsel_generator::RUN, generator).unwrap();
+    let started = owner.start(generator).unwrap();
     assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
     let response = HttpResponse {
         status: 200,
@@ -156,19 +146,16 @@ fn a_morsel_is_consumed_while_the_others_download() {
         body: b"page 1".to_vec(),
     };
     runtime.http().lock().unwrap().complete(2, response);
-    let morsel = owner.resume(morsel_generator::RUN, generator).unwrap();
+    let morsel = owner.resume(generator).unwrap();
     assert_eq!(morsel, Status::Morsel(b"page 1".to_vec()));
 
     // A worker emits it while the first page is still on its way
     let worker = runtime.imports().execution().unwrap().join().unwrap();
-    let state = owner.put(&worker.state).unwrap();
-    let arguments = [worker.body.into(), state.into(), (worker.state.len() as u32).into()];
-    let consumer = owner.construct::<Worker>(&arguments).unwrap();
+    let consumer = owner
+        .create(Create::Worker(worker.body, worker.state.to_vec()))
+        .unwrap();
     runtime.imports().enter(0, worker.caller).unwrap();
-    assert_eq!(
-        owner.start(worker::RUN, consumer).unwrap(),
-        Status::Waiting(vec![Wait::Morsel])
-    );
+    assert_eq!(owner.start(consumer).unwrap(), Status::Waiting(vec![Wait::Morsel]));
     let Status::Output(output, waits) = owner.consume(consumer, Some(b"page 1")).unwrap() else {
         panic!("expected output");
     };
@@ -180,7 +167,7 @@ fn a_morsel_is_consumed_while_the_others_download() {
 
     // Asked for the next morsel, the generator downloads the last page
     runtime.imports().enter(0, new.caller).unwrap();
-    let status = owner.resume(morsel_generator::RUN, generator).unwrap();
+    let status = owner.resume(generator).unwrap();
     assert_eq!(status, Status::Waiting(vec![Wait::Http(1), Wait::Http(3)]));
 
     owner.drop(consumer).unwrap();
@@ -196,7 +183,7 @@ fn a_morsel_is_consumed_while_the_others_download() {
 #[test]
 fn a_worker_goes_on_with_the_first_response() {
     let runtime = load("scheduler", RuntimeOptions::default());
-    let mut owner = runtime.owner().unwrap();
+    let mut owner = runtime.instance().unwrap();
     let call = metadata("prefetch_pages", &[("pages", 3), ("ahead", 2)]);
     let (call, worker, started) = runtime.begin_worker(&mut owner, &call, vec![]).unwrap();
     assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
@@ -209,7 +196,7 @@ fn a_worker_goes_on_with_the_first_response() {
         body: b"page 1".to_vec(),
     };
     runtime.http().lock().unwrap().complete(2, response);
-    let status = owner.resume(worker::RUN, worker).unwrap();
+    let status = owner.resume(worker).unwrap();
     let Status::Output(output, waits) = &status else {
         panic!("expected output: {status:?}");
     };
@@ -221,7 +208,7 @@ fn a_worker_goes_on_with_the_first_response() {
     );
 
     // Resumed early, it waits for them again, without output
-    let status = owner.resume(worker::RUN, worker).unwrap();
+    let status = owner.resume(worker).unwrap();
     assert_eq!(status, Status::Waiting(vec![Wait::Http(1), Wait::Http(3)]));
 
     owner.drop(worker).unwrap();
@@ -240,7 +227,6 @@ fn workers_run_at_the_same_time() {
     drop(setter);
     assert_eq!(sorted(&run), ["yielded"; 3]);
     assert!(run.max_running >= 3, "also on the instance of the executor: {run:?}");
-    pool.release().unwrap();
 }
 
 #[test]
@@ -259,7 +245,6 @@ fn the_yield_flag_hands_the_thread_back() {
         let reported: u64 = metrics.filter(|metric| metric.id == 1).map(|metric| metric.value).sum();
         assert_eq!(reported, yields as u64, "the metric counts the yields");
     }
-    pool.release().unwrap();
 }
 
 #[test]
@@ -278,7 +263,6 @@ fn a_task_works_on_what_the_one_before_found() {
         let mut paths = sorted(&run);
         paths.dedup();
         assert_eq!(paths.len(), 32, "every node once, and the end");
-        pool.release().unwrap();
     }
 }
 
@@ -291,7 +275,6 @@ fn workers_read_the_state_of_their_task_and_return_results() {
         let run = run(&pool, &GatedPages::new(0), &call, 4);
         assert_eq!(sorted(&run), ["49995000"]);
         assert_eq!(run.tasks, 2);
-        pool.release().unwrap();
     }
 }
 
