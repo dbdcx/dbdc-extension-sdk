@@ -41,7 +41,7 @@ Future<Buffer> read_sources(const Buffer& state, Worker& worker) {
     auto column = metadata.plan_data();
     if (!column) co_return fail("the plan data is missing");
     auto sources = co_await metadata.external_sources(0);
-    while (auto morsel = co_await worker.take_morsel()) {
+    while (auto morsel = co_await worker.next_morsel()) {
         auto [number] = co_await from_bytes<1>(*morsel);
         if (number >= sources.size()) co_return fail("there is no such source");
         const auto& source = sources[number];
@@ -50,7 +50,7 @@ Future<Buffer> read_sources(const Buffer& state, Worker& worker) {
             co_return fail("the reader and the stream return different bytes");
         }
         auto row = source.path + ": " + content;
-        co_await worker.consume_output_batch(co_await strings(std::string(column->text()), {row}));
+        co_await worker.emit_rows(co_await strings(std::string(column->text()), {row}));
         worker.progress(1);
     }
     co_return Buffer();
@@ -106,7 +106,7 @@ Future<Buffer> read_range(const Buffer& state, Worker& worker) {
         range = std::to_string(co_await stream.skip(offset)) + ":";
         range += (co_await stream.next()).value_or(Buffer()).text();
     }
-    co_await worker.consume_output_batch(co_await strings("range", {range}));
+    co_await worker.emit_rows(co_await strings("range", {range}));
     co_return Buffer();
 }
 

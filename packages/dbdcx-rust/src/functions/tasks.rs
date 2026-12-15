@@ -60,14 +60,14 @@ impl Task {
         self
     }
 
-    /// Each of these goes to one worker, from [`Worker::take_morsel`].
+    /// Each of these goes to one worker, from [`Worker::next_morsel`].
     pub fn morsels<M: Into<Vec<u8>>>(mut self, morsels: impl IntoIterator<Item = M>) -> Self {
         self.work = Work::Morsels(morsels.into_iter().map(Into::into).collect());
         self
     }
 
-    /// The workers read this table input, numbered from 0, with [`Worker::produce_input_batch`]. A task reads it to its
-    /// end. If the description says that the input is serial, there is one worker.
+    /// The morsels are the batches of this table input, numbered from 0: [`Worker::next_input`]. A task reads it
+    /// to its end. If the description says that the input is serial, there is one worker.
     pub fn input(mut self, input: u32) -> Self {
         self.work = Work::Input(input);
         self

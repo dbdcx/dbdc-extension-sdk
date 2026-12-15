@@ -11,13 +11,13 @@ namespace {
 
 Future<Buffer> emit_phase(const Buffer& state, Worker& worker) {
     auto [phase] = co_await from_bytes<1>(state);
-    while (co_await worker.take_morsel()) co_await worker.consume_output("phase " + std::to_string(phase));
+    while (co_await worker.next_morsel()) co_await emit_text(worker, "phase " + std::to_string(phase));
     co_return Buffer();
 }
 
 /// Yields a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting: `phases`.
 struct Phases {
-    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await no_columns(); }
+    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
         auto phases = co_await setting(metadata, "phases");
@@ -34,7 +34,7 @@ Future<Buffer> fetch(const Buffer& state, Worker& worker) {
 
 /// Waits on HTTP before a task, in the task and after it, and emits the pages in this order.
 struct FetchAroundTask {
-    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await no_columns(); }
+    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
     static TaskGenerator run(const Metadata&, Scheduler& scheduler) {
         auto before = co_await fetch_page(scheduler, 0);
@@ -74,13 +74,13 @@ struct Counted {
 
 Future<Buffer> count_live(const Buffer&, Worker& worker) {
     Counted counted;
-    co_await worker.consume_output(std::to_string(live));
+    co_await emit_text(worker, std::to_string(live));
     co_return Buffer();
 }
 
 /// Emits how many executors and workers of this function live in the instance.
 struct LiveCalls {
-    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await no_columns(); }
+    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
     static TaskGenerator run(const Metadata&, Scheduler&) {
         Counted counted;

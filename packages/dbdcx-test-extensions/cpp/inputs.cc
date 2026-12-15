@@ -20,9 +20,9 @@ Result<std::span<const int64_t>> values(const Array& batch) {
 
 /// The totals of one reader. The sum can be negative: it wraps around like that of signed numbers.
 Future<Buffer> sum_input(const Buffer& emit_early, Worker& worker) {
-    if ((co_await from_bytes<1>(emit_early))[0] == 1) co_await worker.consume_output("too early");
+    if ((co_await from_bytes<1>(emit_early))[0] == 1) co_await emit_text(worker, "too early");
     uint64_t sum = 0, rows = 0, batches = 0;
-    while (auto batch = co_await worker.produce_input_batch()) {
+    while (auto batch = co_await worker.next_input()) {
         for (auto value : co_await values(*batch)) sum += static_cast<uint64_t>(value);
         rows += static_cast<uint64_t>(batch->length());
         batches++;
@@ -35,7 +35,7 @@ Future<Buffer> sum_input(const Buffer& emit_early, Worker& worker) {
 /// Settings: `serial`, 1 for one reader; `emit_early`, 1 to emit before the end of the input, which is a mistake.
 struct SumRows {
     static Future<Description> describe_call(const Metadata& metadata, const HostContext&) {
-        auto description = co_await no_columns();
+        auto description = co_await text_column();
         auto input = InputDescriptor::breaking();
         input.is_serial = co_await setting(metadata, "serial") == 1;
         description.inputs = {input};
@@ -61,7 +61,7 @@ struct SumRows {
 /// The values of an input.
 Future<Buffer> collect(const Buffer&, Worker& worker) {
     std::vector<int64_t> collected;
-    while (auto batch = co_await worker.produce_input_batch()) {
+    while (auto batch = co_await worker.next_input()) {
         auto column = co_await values(*batch);
         collected.insert(collected.end(), column.begin(), column.end());
     }
@@ -71,9 +71,9 @@ Future<Buffer> collect(const Buffer&, Worker& worker) {
 /// Searches the set in place: it is a sorted array.
 Future<Buffer> probe(const Buffer& state, Worker& worker) {
     auto set = state.values<int64_t>();
-    while (auto batch = co_await worker.produce_input_batch()) {
+    while (auto batch = co_await worker.next_input()) {
         for (auto value : co_await values(*batch)) {
-            if (std::ranges::binary_search(set, value)) co_await worker.consume_output(std::to_string(value));
+            if (std::ranges::binary_search(set, value)) co_await emit_text(worker, std::to_string(value));
         }
     }
     co_return Buffer();
@@ -83,7 +83,7 @@ Future<Buffer> probe(const Buffer& state, Worker& worker) {
 /// among its values. Setting: `probe_first`, 1 to read input 0 before the end of input 1, which is a mistake.
 struct EnrichRows {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
-        auto description = co_await no_columns();
+        auto description = co_await text_column();
         description.inputs = {InputDescriptor::pipelined(), InputDescriptor::breaking()};
         co_return description;
     }
@@ -99,11 +99,11 @@ struct EnrichRows {
 };
 
 Future<Buffer> fetch_rows(const Buffer&, Worker& worker) {
-    while (auto batch = co_await worker.produce_input_batch()) {
+    while (auto batch = co_await worker.next_input()) {
         for (auto value : co_await values(*batch)) {
             if (value < 0) co_return fail("there is no page " + std::to_string(value));
             auto page = co_await fetch_page(worker, static_cast<uint64_t>(value));
-            co_await worker.consume_output(std::to_string(value) + ": " + page);
+            co_await emit_text(worker, std::to_string(value) + ": " + page);
         }
         worker.progress(static_cast<uint64_t>(batch->length()));
     }
@@ -113,7 +113,7 @@ Future<Buffer> fetch_rows(const Buffer&, Worker& worker) {
 /// Pipelined: fetches `http://mock/pages/<value>` for every value and emits `<value>: <body>`.
 struct FetchRows {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
-        auto description = co_await no_columns();
+        auto description = co_await text_column();
         description.inputs = {InputDescriptor::pipelined()};
         co_return description;
     }
@@ -124,7 +124,7 @@ struct FetchRows {
 /// Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.
 struct DescribeInputs {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
-        auto description = co_await no_columns();
+        auto description = co_await text_column();
         description.inputs = {InputDescriptor::breaking().serial(), InputDescriptor::pipelined().serial(),
                               InputDescriptor::pipelined()};
         co_return description;

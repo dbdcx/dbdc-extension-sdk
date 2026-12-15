@@ -35,11 +35,11 @@ impl Function for Integers {
 
 /// A worker of the task. Each morsel goes to one of them, as bytes, because they may be on different instances.
 async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(number) = worker.take_morsel().await? {
+    while let Some(number) = worker.next_morsel().await? {
         let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
         let values = Arc::new(Int64Array::from_iter_values(number * 1024..(number + 1) * 1024)) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
-        worker.consume_output_batch(&batch).await?;
+        worker.emit_rows(&batch).await?;
     }
     Ok(Vec::new())
 }
@@ -56,11 +56,11 @@ using namespace dbdcx;
 
 /// A worker of the task
 static Future<Buffer> emit_integers(const Buffer&, Worker& worker) {
-    while (auto morsel = co_await worker.take_morsel()) {
+    while (auto morsel = co_await worker.next_morsel()) {
         int64_t first = morsel->values<int64_t>()[0] * 1024;
         ArrayBuilder batch(co_await make_schema({{"value", NANOARROW_TYPE_INT64, false}}));
         for (int64_t value = first; value < first + 1024; value++) batch.column(0).append(value);
-        co_await worker.consume_output_batch(co_await batch.finish());
+        co_await worker.emit_rows(co_await batch.finish());
     }
     co_return {};
 }
@@ -99,13 +99,13 @@ def run(metadata):
 
 async def collect(state, worker):
     rows = []
-    while batch := await worker.produce_input_batch():   # every batch goes to one worker
+    while batch := await worker.next_input():   # every batch is a morsel of one worker
         rows.extend(batch)
     return rows                                          # as bytes, through the host
 
 async def probe(table, worker):
-    while batch := await worker.produce_input_batch():
-        await worker.consume_output(table.join(batch))   # rows for the query
+    while batch := await worker.next_input():
+        await worker.emit_stream(table.join(batch))   # rows for the query
 ```
 
 - **Nothing blocks.** What waits, e.g. for HTTP or a batch, returns to the host, which resumes it later. Until then it

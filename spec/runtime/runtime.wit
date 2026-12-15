@@ -11,15 +11,21 @@
 ///
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
-/// What only asks for a state, e.g. `take-morsel`, has no `...-resume`: it is called again.
+/// What only asks for a state, e.g. `produce-morsel`, has no `...-resume`: it is called again.
 ///
 /// The host calls `heap.alloc` only while the instance runs no call. So a function of the host that returns a buffer is
 /// `pending` unless the host allocated it before it called the extension.
 package dbdcx:runtime@0.1.0;
 
+/// The types that the other interfaces share.
 interface types {
     /// A range of the memory of an instance: Arrow streams, FlatBuffers, arguments and results.
-    record buffer { offset: u32, length: u32 }
+    record buffer {
+        /// The address of the first byte.
+        offset: u32,
+        /// The number of bytes.
+        length: u32,
+    }
 
     /// Why a call returned before it was done. A call returns a list of them, which is not empty.
     variant wait {
@@ -29,10 +35,8 @@ interface types {
         http(u32),
         /// The resource of the interface `external-sources` with this handle.
         external-source(u32),
-        /// `tasks.take-morsel`.
+        /// `tasks.produce-morsel`.
         morsel,
-        /// `execution.produce-batch`.
-        input,
         /// `execution.consume-batch`.
         output,
         /// `execution.report-metrics`.
@@ -54,11 +58,14 @@ interface heap {
 interface task-execution {
     use types.{buffer, wait};
 
+    /// What `run` of a worker returns.
     variant worker-result {
         /// There is nothing left to do for the worker. Its result, unchanged until the worker is dropped, is for the one
         /// who scheduled the task.
         done(option<buffer>),
+        /// The worker waits for one of these. The host calls `run-resume` when one of them is gone.
         waiting(list<wait>),
+        /// The worker failed with this message, which is for users. The call of the function fails.
         failed(string),
     }
 
@@ -77,27 +84,32 @@ interface task-execution {
     }
 }
 
-/// Implemented by the host.
+/// Implemented by the host: the work of a task for its workers, and their results for the one who scheduled it.
 interface tasks {
     use types.{buffer};
 
+    /// What `produce-morsel` returns.
     variant morsel-state {
+        /// The host produces the morsel. The worker waits for `morsel` and calls `produce-morsel` again.
         pending,
-        /// The bytes, in memory of `alloc`. They belong to the extension, which frees them.
+        /// The bytes, in memory of `alloc`. They belong to the extension, which frees them. What they are depends on
+        /// the work of the task, e.g. a batch of an input.
         ready(buffer),
         /// There are no more morsels for this worker: all are taken, or the host wants fewer workers.
         end,
     }
 
-    /// For workers: returns a morsel of the task that nobody took yet. Every morsel goes to one worker.
-    take-morsel: func() -> morsel-state;
+    /// For workers: produces the next morsel of the task for this worker. Every morsel goes to one worker. A call that
+    /// is `pending` is demand: the host may produce the morsel only then, e.g. with the pipeline of an input. So a worker
+    /// that does not ask holds it up.
+    produce-morsel: func() -> morsel-state;
 
     /// For the one who scheduled the last task: returns the result of one of its workers, in memory of `alloc`. It belongs
     /// to the extension, which frees it. Every result is returned once, in any order, then none.
     take-result: func() -> option<buffer>;
 }
 
-/// Implemented by the host.
+/// Implemented by the host: whether a call should give its thread back.
 interface scheduler {
     /// Returns whether the host wants its thread back. Then the call should return `waiting(turn)` soon. For long
     /// computations, which ask now and then, but not for every row: it is a call of the host.
@@ -110,8 +122,11 @@ interface scheduler {
 interface http {
     use types.{buffer};
 
+    /// A request that the extension sends.
     record request {
+        /// The HTTP method, e.g. `GET`.
         method: string,
+        /// The absolute URL. Its origin must be granted.
         url: string,
         /// Names may repeat.
         headers: list<tuple<string, string>>,
@@ -120,19 +135,42 @@ interface http {
         /// A secret binding of the call; the host applies the secret.
         secret: option<u32>,
     }
+    /// Why `start` did not start a request.
     enum start-error {
+        /// The request is invalid, e.g. beyond a limit.
         failed,
         /// The origin is not granted, or the URL is outside the secret's scope.
         denied,
+        /// The binding has no secret that matches the URL.
         no-secret,
     }
+    /// The beginning of a response.
     record response {
+        /// The HTTP status code.
         status: u16,
         /// The bytes written into `headers`: `u32 name-length, u32 value-length, name, value` per header.
         headers-length: u32,
     }
-    variant response-state { pending, ready(response), failed }
-    variant body-state { pending, read(u32), end, failed }
+    /// What `get-response` returns.
+    variant response-state {
+        /// The response is not there yet.
+        pending,
+        /// The status, and the headers in the buffer.
+        ready(response),
+        /// The request failed, e.g. because the server was not reached.
+        failed,
+    }
+    /// What `read-body` returns.
+    variant body-state {
+        /// The next bytes are not there yet.
+        pending,
+        /// The number of bytes written into `into`, at least 1.
+        read(u32),
+        /// The body has ended.
+        end,
+        /// The response broke off, or is beyond a limit of the host.
+        failed,
+    }
 
     /// Starts a request, which the host sends right away. Returns its id, which is not 0.
     start: func(request: request) -> result<u32, start-error>;
@@ -147,17 +185,21 @@ interface http {
     close: func(id: u32);
 }
 
-/// Implemented by the host.
+/// Implemented by the host: the fields of secrets that the extension may read.
 interface secrets {
     use types.{buffer};
 
+    /// What `read` returns.
     variant value {
         /// The length of the value, which is in `into`.
         read(u32),
         /// The length that `into` needs.
         too-small(u32),
+        /// The binding has no secret, or none that matches the URL.
         no-secret,
+        /// The secret may not be read by the extension: its type or its creator does not allow it.
         not-readable,
+        /// The secret has no field with this name.
         unknown-field,
     }
 
@@ -178,6 +220,7 @@ interface secrets {
 interface external-sources {
     use types.{buffer};
 
+    /// Why something of a source failed.
     enum source-error {
         /// The source does not exist.
         not-found,
@@ -192,28 +235,53 @@ interface external-sources {
         /// Anything else. The host knows the reason and adds it to the error of the query.
         failed,
     }
-    variant open-state { pending, open, failed(source-error) }
-    variant size-state { pending, known(u64), failed(source-error) }
+    /// What `opened` returns.
+    variant open-state {
+        /// The host opens the source.
+        pending,
+        /// The source is open.
+        open,
+        /// The source cannot be opened.
+        failed(source-error),
+    }
+    /// What `size` returns.
+    variant size-state {
+        /// The host finds out the size.
+        pending,
+        /// The size in bytes.
+        known(u64),
+        /// The size cannot be found out.
+        failed(source-error),
+    }
+    /// What `get` of a `pending-read` returns.
     variant read-state {
+        /// The host reads the range.
         pending,
         /// The number of bytes of the read, which are in `into`. Fewer than requested only at the end of the source.
         read(u32),
         /// The length that `into` needs.
         too-small(u32),
+        /// The range cannot be read.
         failed(source-error),
     }
+    /// What `next` of a `stream-reader` returns.
     variant next-state {
+        /// The host reads the next bytes.
         pending,
         /// The number of bytes in `into`, at least 1.
         read(u32),
+        /// The source has ended.
         end,
+        /// The source cannot be read further.
         failed(source-error),
     }
-
+    /// What `get` of a `pending-skip` returns.
     variant skip-state {
+        /// The host leaves the bytes out.
         pending,
         /// The number of bytes that were left out. Fewer than requested only at the end of the source.
         skipped(u64),
+        /// The bytes cannot be left out.
         failed(source-error),
     }
 

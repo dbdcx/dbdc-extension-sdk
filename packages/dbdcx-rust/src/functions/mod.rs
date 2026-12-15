@@ -20,8 +20,8 @@
 //! }
 //!
 //! async fn echo(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-//!     while let Some(batch) = worker.produce_input_batch().await? {
-//!         worker.consume_output_batch(&batch).await?;
+//!     while let Some(batch) = worker.next_input().await? {
+//!         worker.emit_rows(&batch).await?;
 //!     }
 //!     Ok(Vec::new())
 //! }
@@ -40,7 +40,7 @@
 //! /// Adds up how often the bytes that it gets as morsels are in the text.
 //! async fn count(text: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 //!     let mut count = 0u64;
-//!     while let Some(byte) = worker.take_morsel().await? {
+//!     while let Some(byte) = worker.next_morsel().await? {
 //!         count += text.iter().filter(|other| **other == byte[0]).count() as u64;
 //!     }
 //!     Ok(count.to_le_bytes().to_vec())
@@ -71,8 +71,8 @@
 //! # Waiting
 //!
 //! A worker can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests in
-//! flight and emits each response when it is there. [`Reporter::host`] sends them, because `consume_output` needs
-//! the worker for itself:
+//! flight to a server that answers in Arrow IPC, and emits each response as it is when it is there. [`Reporter::host`]
+//! sends them, because `emit_stream` needs the worker for itself:
 //!
 //! ```
 //! # use dbdcx::{Error, functions::Worker, runtime::http::Request};
@@ -83,7 +83,7 @@
 //! let requests = stream::iter(urls).map(|url| host.http(Request::get(url)));
 //! let mut responses = requests.buffer_unordered(8);
 //! while let Some(response) = responses.next().await {
-//!     worker.consume_output(response?.body).await?;
+//!     worker.emit_stream(response?.body).await?;
 //! }
 //! # Ok(())
 //! # }
@@ -105,7 +105,7 @@ pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescrip
 pub use scalar::ScalarFunction;
 pub use tasks::{Scheduler, Task};
 
-use crate::bindings::dbdcx::functions::execution::{self, BatchState, CallState};
+use crate::bindings::dbdcx::functions::execution::{self, CallState};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
@@ -251,8 +251,8 @@ impl Deref for Reporter {
     }
 }
 
-/// What the workers of a task can do besides a [`Reporter`]: get work and emit. Those for batches are named by what the
-/// host does, like in the contract: it produces the batches of an input and consumes those of the output.
+/// What the workers of a task can do besides a [`Reporter`]: wait for morsels, which the host produces, and emit rows,
+/// which it consumes.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
 /// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
@@ -263,17 +263,16 @@ pub struct Worker {
     offered: Option<Vec<u8>>,
     /// The report that the host did not take yet. It must not change until then, as the host reads it in place.
     reporting: Option<wit::Report>,
-    /// Whether the worker asked for a batch that is not here yet
-    asked: bool,
 }
 
 impl Worker {
-    /// Takes a morsel of the task, aligned to 16 bytes; None if there are no more for this worker. It has to work until
-    /// then, because others may have left already.
-    pub async fn take_morsel(&mut self) -> Result<Option<Buffer>, Error> {
+    /// The next morsel of the task, aligned to 16 bytes: bytes of [`Task::morsels`], or the Arrow stream of a batch of
+    /// [`Task::input`]. None if there are no more for this worker. It has to work until then, because others may have
+    /// left already.
+    pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.start_report();
         loop {
-            match host_tasks::take_morsel() {
+            match host_tasks::produce_morsel() {
                 MorselState::Pending => self.wait(Wait::Morsel).await,
                 MorselState::Ready(morsel) => return memory::take(morsel).map(Some),
                 MorselState::End => return Ok(None),
@@ -281,27 +280,18 @@ impl Worker {
         }
     }
 
-    /// The host produces the next batch of the input that the task reads; None if there are no more for this worker.
-    /// It has to work until then, because others may have left already.
-    pub async fn produce_input_batch(&mut self) -> Result<Option<RecordBatch>, Error> {
-        self.start_report();
-        let mut state = match mem::replace(&mut self.asked, true) {
-            true => execution::produce_batch_resume(),
-            false => execution::produce_batch(),
-        };
-        while let BatchState::Pending = state {
-            self.wait(Wait::Input).await;
-            state = execution::produce_batch_resume();
-        }
-        self.asked = false;
-        match state {
-            BatchState::Ready(stream) => model::decode_batch(memory::take(stream)?).map(Some),
-            BatchState::Pending | BatchState::End => Ok(None),
+    /// The next batch of the input that the task reads, [`Task::input`]. None if there are no more for this worker. It
+    /// has to work until then, because others may have left already.
+    pub async fn next_input(&mut self) -> Result<Option<RecordBatch>, Error> {
+        match self.next_morsel().await? {
+            Some(stream) => model::decode_batch(stream).map(Some),
+            None => Ok(None),
         }
     }
 
-    /// The host consumes one output stream; returns when it has taken it.
-    pub async fn consume_output(&mut self, stream: Vec<u8>) -> Result<(), Error> {
+    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; returns when the host
+    /// has taken it.
+    pub async fn emit_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {
             return Err(Error::new("output must not be empty"));
         }
@@ -314,9 +304,9 @@ impl Worker {
         Ok(())
     }
 
-    /// The host consumes one record batch; returns when it has taken it.
-    pub async fn consume_output_batch(&mut self, batch: &RecordBatch) -> Result<(), Error> {
-        self.consume_output(model::write_stream(&batch.schema(), Some(batch))?)
+    /// Emits a record batch; returns when the host has taken it.
+    pub async fn emit_rows(&mut self, batch: &RecordBatch) -> Result<(), Error> {
+        self.emit_stream(model::write_stream(&batch.schema(), Some(batch))?)
             .await
     }
 

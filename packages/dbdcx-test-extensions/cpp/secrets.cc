@@ -7,7 +7,7 @@ using namespace dbdcx;
 namespace {
 
 Future<Buffer> emit_value(const Buffer& value, Worker& worker) {
-    co_await worker.consume_output_batch(co_await strings("value", {value.text(), std::nullopt}));
+    co_await worker.emit_rows(co_await strings("value", {value.text(), std::nullopt}));
     co_return Buffer();
 }
 

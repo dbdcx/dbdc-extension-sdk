@@ -22,7 +22,7 @@ namespace detail {
 
 /// Why a call returns before it is done: `wait` of spec/runtime/runtime.wit, in the same order.
 struct Wait {
-    enum Reason : uint8_t { Turn, Http, ExternalSource, Morsel, Input, Output, Metrics };
+    enum Reason : uint8_t { Turn, Http, ExternalSource, Morsel, Output, Metrics };
     Reason reason;
     /// The HTTP request or the resource
     uint32_t id = 0;
@@ -183,12 +183,12 @@ template <typename T> class [[nodiscard]] Future {
 /// Coroutines that run at the same time, e.g. requests that are sent ahead: their waits overlap, on one instance.
 /// Workers run computations in parallel.
 ///
-/// Five requests in flight, each response when it is there:
+/// Five requests in flight to a server that answers in Arrow IPC, each response as it is when it is there:
 ///
 ///     FutureSet<http::Response> responses;
 ///     for (size_t next = 0; next < urls.size() || !responses.empty();) {
 ///         while (next < urls.size() && responses.size() < 5) responses.push(cx.http({.url = urls[next++]}));
-///         co_await worker.consume_output((co_await responses.next())->body);
+///         co_await worker.emit_stream((co_await responses.next())->body);
 ///     }
 ///
 /// A set that is destroyed cancels what is left in it.

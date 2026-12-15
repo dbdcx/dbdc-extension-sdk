@@ -4,7 +4,7 @@
 mod common;
 
 use dbdcx_test_core::execution::MAIN;
-use dbdcx_test_core::functions::Input;
+use dbdcx_test_core::functions::{Input, text_output};
 use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_native::functions::table_function::{executor, planner};
 use dbdcx_test_native::functions::{WORKER, metadata};
@@ -57,7 +57,7 @@ fn a_worker_is_canceled_while_it_reads_and_emits() {
         serial: true,
     };
     let (call, worker, started) = runtime.begin_worker(&mut owner, &sum, vec![(input, vec![])]).unwrap();
-    assert_eq!(started.wait(), Some(Wait::Input));
+    assert_eq!(started.wait(), Some(Wait::Morsel));
     owner.drop(worker).unwrap();
     owner.drop(call).unwrap();
 
@@ -70,7 +70,7 @@ fn a_worker_is_canceled_while_it_reads_and_emits() {
         assert_eq!(started.wait(), Some(Wait::Output));
         let offered = runtime.imports().execution().unwrap().offered(WORKER).unwrap();
         let output = runtime.heap().read(offered.offset, offered.length).unwrap();
-        assert_eq!(output, b"2", "the executor and its worker live");
+        assert_eq!(text_output(&output).unwrap(), "2", "the executor and its worker live");
         owner.drop(worker).unwrap();
         owner.drop(call).unwrap();
     }

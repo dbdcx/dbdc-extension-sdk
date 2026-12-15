@@ -8,7 +8,8 @@ use std::sync::{Condvar, Mutex};
 
 use dbdcx_test_core::execution::{Caller, MAIN, NewWorker, Phase, Task, Work};
 use dbdcx_test_core::functions::{
-    self, Input, Kind, batch, int64_output, metadata, string_output, table_metadata, with_external_sources, with_inputs,
+    self, Input, Kind, batch, int64_output, metadata, string_output, table_metadata, text_output,
+    with_external_sources, with_inputs,
 };
 use dbdcx_test_core::interfaces::runtime::types::Buffer as Given;
 use dbdcx_test_core::{ExternalSourceFile, HttpResponse};
@@ -181,7 +182,7 @@ fn fulfill(component: &TrampolineRuntime, instance: &mut Option<Instance>, corou
                 outputs.push(runtime.heap().read(offered.offset, offered.length).unwrap());
                 execution().take_output(caller);
             }
-            Wait::Morsel | Wait::Input => {
+            Wait::Morsel => {
                 let work = execution().next_work(caller, None);
                 if let Some(work) = work {
                     let work = work.map(|work| give(instance, &work));
@@ -353,7 +354,7 @@ fn run(
 
 fn sorted(run: &Run) -> Vec<String> {
     let outputs = run.outputs.iter();
-    let mut outputs: Vec<_> = outputs.map(|o| String::from_utf8(o.clone()).unwrap()).collect();
+    let mut outputs: Vec<_> = outputs.map(|output| text_output(output).unwrap()).collect();
     outputs.sort();
     outputs
 }
@@ -387,10 +388,8 @@ fn a_task_works_on_what_the_one_before_found() {
         let component = load("scheduler");
         let call = metadata("walk_tree", &[("depth", 5)]).unwrap();
         let run = run(&component, Kind::Table, &call, vec![], threads, None);
-        assert_eq!(
-            (run.outputs.len(), run.outputs.last().unwrap().as_slice()),
-            (64, &b"done"[..])
-        );
+        let last = text_output(run.outputs.last().unwrap()).unwrap();
+        assert_eq!((run.outputs.len(), last.as_str()), (64, "done"));
     }
 }
 

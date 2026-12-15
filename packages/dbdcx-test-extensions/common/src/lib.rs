@@ -1,17 +1,31 @@
-//! Shared by the test extensions: settings, descriptions without columns, the bytes that tasks
-//! and workers exchange, pages of the mock server and spinning.
+//! Shared by the test extensions: settings, output of one text, the bytes that tasks and workers exchange, pages of the
+//! mock server and spinning.
 
 use std::hint::spin_loop;
+use std::sync::Arc;
 
-use arrow_schema::Schema;
 use dbdcx::Error;
+use dbdcx::arrow_array::{RecordBatch, StringArray};
 use dbdcx::arrow_buffer::Buffer;
+use dbdcx::arrow_schema::{DataType, Field, Schema};
 use dbdcx::functions::{Description, HostContext, Metadata, Worker};
 use dbdcx::runtime::http::Request;
 
-/// The description of the functions whose output is plain bytes for the tests, not Arrow.
-pub fn no_columns() -> Result<Description, Error> {
-    Description::from_schema(&Schema::empty())
+/// The output of the functions that emit with [`emit_text`]: one column `text`.
+fn text_schema() -> Schema {
+    Schema::new(vec![Field::new("text", DataType::Utf8, false)])
+}
+
+/// The description of the functions that emit with [`emit_text`].
+pub fn text_column() -> Result<Description, Error> {
+    Description::from_schema(&text_schema())
+}
+
+/// Emits one row with this text.
+pub async fn emit_text(worker: &mut Worker, text: impl AsRef<str>) -> Result<(), Error> {
+    let column = Arc::new(StringArray::from(vec![text.as_ref()]));
+    let batch = RecordBatch::try_new(Arc::new(text_schema()), vec![column]).map_err(|e| Error::new(e.to_string()))?;
+    worker.emit_rows(&batch).await
 }
 
 /// A setting of the call, which must not be negative.
@@ -27,9 +41,10 @@ pub fn small_setting(metadata: &Metadata, name: &str) -> Result<u32, Error> {
     u32::try_from(setting(metadata, name)?).map_err(|_| Error::new(format!("setting {name} is too large")))
 }
 
-/// For the only worker of a task: emits the state of the task as it is.
+/// For the only worker of a task: emits the state of the task, which is text.
 pub async fn emit_state(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    worker.consume_output(state.to_vec()).await?;
+    let text = str::from_utf8(state).map_err(|_| Error::new("the state is not UTF-8"))?;
+    emit_text(worker, text).await?;
     Ok(Vec::new())
 }
 

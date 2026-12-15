@@ -4,24 +4,22 @@
 mod common;
 
 use dbdcx_test_core::HttpResponse;
+use dbdcx_test_core::functions::text_output;
 use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_native::functions::table_function::{Executor, executor};
 use dbdcx_test_native::functions::{WORKER, metadata, with_plan_data};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
-use common::{GatedPages, load, run};
+use common::{GatedPages, load, run, texts};
 
 #[test]
 fn a_task_begins_when_the_one_before_is_finished() {
     let runtime = load("lifecycle", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let run = run(&pool, &GatedPages::new(0), &metadata("phases", &[("phases", 3)]), 2);
-    let expected: Vec<_> = [1, 1, 2, 2, 3, 3]
-        .iter()
-        .map(|phase| format!("phase {phase}").into_bytes())
-        .collect();
-    assert_eq!(run.outputs, expected);
+    let expected = [1, 1, 2, 2, 3, 3].map(|phase| format!("phase {phase}"));
+    assert_eq!(texts(&run), expected);
     pool.release().unwrap();
 }
 
@@ -31,7 +29,7 @@ fn run_waits_before_and_after_its_tasks() {
         let runtime = load("lifecycle", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
         let run = run(&pool, &GatedPages::new(0), &metadata("fetch_around_task", &[]), 1);
-        assert_eq!(run.outputs, [b"page 0, page 1, page 2"]);
+        assert_eq!(texts(&run), ["page 0, page 1, page 2"]);
         assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
         pool.release().unwrap();
     }
@@ -48,7 +46,7 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
         ["page 0"],
         "the schema comes from the response"
     );
-    assert_eq!(run.outputs, [b"planned page 0"], "the execution got the plan data");
+    assert_eq!(texts(&run), ["planned page 0"], "the execution got the plan data");
     {
         let table = runtime.http().lock().unwrap();
         let requests = (table.live(), table.dropped());
@@ -63,10 +61,8 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
     let (call, worker, started) = other.begin_worker(&mut owner, &planned, vec![]).unwrap();
     assert_eq!(started.wait(), Some(Wait::Output));
     let offered = other.imports().execution().unwrap().offered(WORKER).unwrap();
-    assert_eq!(
-        other.heap().read(offered.offset, offered.length).unwrap(),
-        b"planned page 0"
-    );
+    let output = other.heap().read(offered.offset, offered.length).unwrap();
+    assert_eq!(text_output(&output).unwrap(), "planned page 0");
     other.imports().execution().unwrap().take_output(WORKER);
     assert_eq!(owner.resume(worker::RUN, worker).unwrap(), Status::Done(None));
     owner.drop(worker).unwrap();

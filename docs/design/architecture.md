@@ -122,7 +122,7 @@ Each SDK implements the guest side of the contracts:
 - **State in the heap.** The allocator (wasi-libc's, thread-safe) and the resources live in the heap, which the
   instances share until each has its own. Wasm globals and TLS hold only per-instance data.
 - **Calls that wait.** What a function does is a stackless coroutine: a Rust future, a C++ coroutine. A call polls it
-  once with a no-op waker; the leaf futures record why they are pending: an HTTP wait its request, a batch its input.
+  once with a no-op waker; the leaf futures record why they are pending: an HTTP wait its request, a morsel the task.
   The call returns the reasons, and the future stays in its resource until `-resume` polls it again or the host drops
   the resource. It stays on its instance, so it can keep anything across an await, but no lock. This is inside the SDK:
   other languages can use a state machine.
@@ -139,7 +139,7 @@ Each SDK implements the guest side of the contracts:
   version of an interface adds functions, or is another interface. The FlatBuffers runtime is needed for Arrow IPC
   anyway.
 - **Errors.** Expected failures are `failed` with a message. Panics in Rust abort (trap); C++ builds without exceptions.
-- **Reports.** The `Reporter` collects progress, metrics and status. They are sent with the next morsel, batch or task,
+- **Reports.** The `Reporter` collects progress, metrics and status. They are sent with the next morsel or task,
   and at the end of a worker.
 
 ## Authoring APIs
@@ -182,9 +182,9 @@ impl Function for Integers {
 }
 
 async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>> {
-    while let Some(number) = worker.take_morsel().await? {
+    while let Some(number) = worker.next_morsel().await? {
         let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
-        worker.consume_output_batch(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
+        worker.emit_rows(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
         worker.progress(1024);
     }
     Ok(Vec::new())
@@ -204,9 +204,9 @@ dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 | What the workers returned | `task.results()`, after `scheduler.schedule_task(&mut task).await?` |
 | Work that was found while working | The results of the workers, as morsels of the next task |
 
-A worker has `take_morsel` or `produce_input_batch`, and `consume_output` and `consume_output_batch`. Like in the
-contract, the names of those for batches say what the host does: it produces the input and consumes the output. `run` has
-none of them, so reading or emitting there does not compile. Here the workers of one task read footers, and those of the
+A worker has `next_morsel` or `next_input`, which decodes a batch of an input, and `emit_stream` and
+`emit_rows`. Like in the contract, the names of those for output say what the host does. `run` has none of
+them, so reading or emitting there does not compile. Here the workers of one task read footers, and those of the
 next one the row groups:
 
 ```rust
@@ -234,7 +234,7 @@ it. A few numbers need none, e.g. `to_le_bytes`. JSON or another format of serde
 flat, e.g. a sorted array or Arrow IPC: it arrives as an aligned `Buffer`, which can be read in place, while everything
 else is deserialized by every worker.
 
-Batches are Arrow record batches: `produce_input_batch` decodes them without a copy, `consume_output_batch` encodes an
+Batches are Arrow record batches: `next_input` decodes them without a copy, `emit_rows` encodes an
 output. `evaluate` gets a `Reporter`, so it can wait on HTTP and report, but not emit; the SDK emits the column and checks
 that it has one value per row. `describe_call` gets a `HostContext` (HTTP, external sources and yielding), so reading,
 emitting or scheduling while planning does not compile. It may infer the schema over HTTP and leave what it found as

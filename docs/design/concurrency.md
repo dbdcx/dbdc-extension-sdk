@@ -25,7 +25,7 @@ That makes the number of threads a decision of the host, which it can change at 
 - **One thread.** One instance runs everything: the executor returns a task, one worker does all of its work, and the
   executor goes on. If the worker waits for HTTP, another one can join and use the time.
 - **Several threads.** Each has an instance with a worker. They share the work of the task through the host, morsel by
-  morsel or batch by batch, so a slow one gets less of it.
+  morsel, so a slow one gets less of it.
 - **More during a call.** Another instance gets a worker, also in the middle of a task.
 - **Fewer during a call.** The host answers `end` to a worker, which returns its result. Or a thread serves several
   instances in turn.

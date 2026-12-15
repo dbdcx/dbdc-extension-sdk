@@ -173,13 +173,13 @@ impl Function for Integers {
 }
 
 async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(range) = worker.take_morsel().await? {
+    while let Some(range) = worker.next_morsel().await? {
         let [first, end] = from_bytes(&range)?;
         let values = Int64Array::from_iter_values(first as i64..end as i64);
         worker.progress(values.len() as u64);
         let batch = RecordBatch::try_new(Arc::new(Integers::schema()), vec![Arc::new(values)])
             .map_err(|e| Error::new(format!("invalid batch: {e}")))?;
-        worker.consume_output_batch(&batch).await?;
+        worker.emit_rows(&batch).await?;
     }
     Ok(Vec::new())
 }

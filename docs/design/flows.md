@@ -72,26 +72,26 @@ sequenceDiagram
     Note over H: the task has morsels 1, 2 and 3
     H->>A: heap: alloc(n), write the state
     H->>A: worker: constructor(body, state), run
-    A->>H: tasks.take-morsel → pending
+    A->>H: tasks.produce-morsel → pending
     A-->>H: waiting(morsel)
     H->>A: heap: alloc(n), write morsel 1
     H->>A: worker: run-resume
-    A->>H: tasks.take-morsel → ready(morsel 1)
+    A->>H: tasks.produce-morsel → ready(morsel 1)
     Note over H: a thread is free: another worker joins
     H->>B: the same with morsel 2
-    A->>H: tasks.take-morsel, like above → ready(morsel 3)
-    B->>H: tasks.take-morsel, like above → end
+    A->>H: tasks.produce-morsel, like above → ready(morsel 3)
+    B->>H: tasks.produce-morsel, like above → end
     B-->>H: done(result)
     Note over H: copies the result, drops the worker
-    A->>H: tasks.take-morsel, like above → end
+    A->>H: tasks.produce-morsel, like above → end
     A-->>H: done(result)
     Note over H: no work and no workers are left: the task is finished
 ```
 
 ## A Batch And Its Output
 
-A worker asks for a batch of the input that its task reads. The host writes it into the memory of the instance before it
-resumes the worker, and the guest decodes it in place. The output is offered in the memory of the guest: the host can
+A worker of a task that reads an input takes a morsel, which is a batch of the input. The host writes it into the
+memory of the instance before it resumes the worker, and the guest decodes it in place. The output is offered in the memory of the guest: the host can
 pass it on without a copy, because it does not change until the host says that it is taken.
 
 ```mermaid
@@ -99,12 +99,12 @@ sequenceDiagram
     participant H as Host
     participant M as Memory of the instance
     participant R as Worker
-    R->>H: execution.produce-batch → pending
-    R-->>H: waiting(input)
+    R->>H: tasks.produce-morsel → pending
+    R-->>H: waiting(morsel)
     Note over H: takes a batch of the input's pipeline
     H->>M: heap: alloc(n), write the batch (Arrow IPC stream)
     H->>R: run-resume
-    R->>H: produce-batch-resume → ready(buffer)
+    R->>H: produce-morsel → ready(buffer)
     R->>M: decode the batch in place, build an output stream
     R->>H: consume-batch(output) → pending
     R-->>H: waiting(output)
@@ -112,7 +112,7 @@ sequenceDiagram
     H->>R: run-resume
     R->>H: consume-batch-resume → done
     R->>M: free the output
-    R->>H: produce-batch → pending
+    R->>H: produce-morsel → pending
 ```
 
 ## Instances

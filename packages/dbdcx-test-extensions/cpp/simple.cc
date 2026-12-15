@@ -140,12 +140,12 @@ struct NumberJson : ScalarFunction {
 };
 
 Future<Buffer> emit_integers(const Buffer&, Worker& worker) {
-    while (auto range = co_await worker.take_morsel()) {
+    while (auto range = co_await worker.next_morsel()) {
         auto [first, end] = co_await from_bytes<2>(*range);
         ArrayBuilder batch(co_await make_schema({{"value", NANOARROW_TYPE_INT64, false}}));
         for (uint64_t number = first; number < end; number++) batch.column(0).append(number);
         worker.progress(end - first);
-        co_await worker.consume_output_batch(co_await batch.finish());
+        co_await worker.emit_rows(co_await batch.finish());
     }
     co_return Buffer();
 }

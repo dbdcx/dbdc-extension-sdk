@@ -7,14 +7,14 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
-use dbdcx_test_extension_common::{emit_state, fetch_page, from_bytes, no_columns, setting, to_bytes};
+use dbdcx_test_extension_common::{emit_state, emit_text, fetch_page, from_bytes, setting, text_column, to_bytes};
 
 /// Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting: `phases`.
 pub struct Phases;
 
 impl Function for Phases {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -30,8 +30,8 @@ impl Function for Phases {
 
 async fn emit_phase(phase: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [phase] = from_bytes(phase)?;
-    while worker.take_morsel().await?.is_some() {
-        worker.consume_output(format!("phase {phase}").into_bytes()).await?;
+    while worker.next_morsel().await?.is_some() {
+        emit_text(worker, format!("phase {phase}")).await?;
     }
     Ok(Vec::new())
 }
@@ -41,7 +41,7 @@ pub struct FetchAroundTask;
 
 impl Function for FetchAroundTask {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -106,7 +106,7 @@ pub struct LiveCalls;
 
 impl Function for LiveCalls {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -118,7 +118,7 @@ impl Function for LiveCalls {
 async fn count_live(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let _counted = Counted::new();
     let live = LIVE.load(Ordering::Relaxed).to_string();
-    worker.consume_output(live.into_bytes()).await?;
+    emit_text(worker, live).await?;
     Ok(Vec::new())
 }
 

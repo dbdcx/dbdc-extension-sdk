@@ -71,7 +71,7 @@ class Array {
 ///     ArrayBuilder batch(co_await make_schema({{"id", NANOARROW_TYPE_INT64}, {"name", NANOARROW_TYPE_STRING}}));
 ///     batch.column(0).append(1);
 ///     batch.column(1).append("one");
-///     co_await worker.consume_output_batch(co_await batch.finish());
+///     co_await worker.emit_rows(co_await batch.finish());
 class ArrayBuilder {
    public:
     /// Appends values. An error, e.g. a value that does not fit the type, is returned by `finish`.

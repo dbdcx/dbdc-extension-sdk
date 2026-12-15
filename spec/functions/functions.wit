@@ -1,17 +1,18 @@
 /// Scalar and table functions: an interface for each kind.
 package dbdcx:functions@0.1.0;
 
+/// The types that the other interfaces share.
 interface types {
     use dbdcx:runtime/types@0.1.0.{buffer, wait};
 
-    /// What the workers of a task share among them.
+    /// What the workers of a task share among them: `tasks.produce-morsel` gives each morsel to one worker.
     variant work {
         /// Nothing: the task has one worker.
         once,
-        /// `tasks.take-morsel` gives each of these to one worker.
+        /// The morsels are these bytes.
         morsels(list<buffer>),
-        /// `execution.produce-batch` gives each batch of this table input to one worker. If the description says that the
-        /// input is serial, the task has one worker. A task reads an input to its end, so no other task reads it.
+        /// The morsels are the batches of this table input, each an Arrow stream. If the description says that the input
+        /// is serial, the task has one worker. A task reads an input to its end, so no other task reads it.
         input(u32),
     }
     /// Work for any number of workers (`task-execution`), which the host chooses and can change at any time. The task is
@@ -21,39 +22,57 @@ interface types {
         body: u32,
         /// For every worker, on whatever instance.
         state: buffer,
+        /// What the workers share.
         work: work,
         /// 0 for any number.
         max-workers: u32,
     }
+    /// What `run` of an executor returns.
     variant run-result {
         /// A task for the host, which resumes the call when the task is finished. Its buffers are unchanged until then,
         /// or until the executor is dropped.
         task(task),
         /// The call is done: there are no more tasks.
         done,
+        /// The executor waits for one of these. The host calls `run-resume` when one of them is gone.
         waiting(list<wait>),
+        /// The call failed with this message, which is for users.
         failed(string),
     }
+    /// What `describe` of a planner returns.
     variant described {
         /// A `Description` FlatBuffer, valid until the planner is dropped.
         done(buffer),
+        /// The planner waits for one of these. The host calls `describe-resume` when one of them is gone.
         waiting(list<wait>),
+        /// The call cannot be planned, with this message, which is for users.
         failed(string),
     }
 
-    record metric { id: u32, value: u64 }
+    /// A value of a metric of the description.
+    record metric {
+        /// The id of the metric in the description.
+        id: u32,
+        /// Summed for counters; the latest for gauges; the largest for maxima.
+        value: u64,
+    }
+    /// What the executor or a worker reports, at any time.
     record report {
+        /// The work done since the last report of the same executor or worker, in the unit of the description.
         progress: u64,
+        /// The total work of the call; none if it is unchanged.
         estimated-total: option<u64>,
+        /// Values of the metrics.
         metrics: list<metric>,
+        /// The latest status line, e.g. the phase of the function; none if it is unchanged.
         status: option<string>,
     }
 }
 
 /// Scalar functions: one value per row. Input 0 are the batches of the arguments.
 ///
-/// A worker answers a batch before it asks for the next one: with one `consume-batch`, of one column with as many rows.
-/// Every batch is answered before the call site is done.
+/// A worker answers a morsel of input 0 before it takes the next one: with one `consume-batch`, of one column with as
+/// many rows. Every batch is answered before the call site is done.
 interface scalar-function {
     use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{described, run-result};
@@ -115,28 +134,18 @@ interface table-function {
     }
 }
 
-/// Implemented by the host: the input of a task and the output of the function, for workers. The names say what the host
-/// does.
+/// Implemented by the host: the output of the function, for workers, and reports. The names say what the host does.
 interface execution {
     use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{report};
 
-    variant batch-state {
-        pending,
-        /// An Arrow stream in memory of `alloc`. It belongs to the extension, which frees it.
-        ready(buffer),
-        /// There are no more batches for this worker: the input has ended, or the host wants fewer workers.
-        end,
-    }
+    /// What the functions that the host takes its time with return.
     enum call-state {
+        /// The host is not done. The extension waits with the reason of the function and calls its `-resume`.
         pending,
+        /// The host is done: the memory of the arguments belongs to the extension again.
         done,
     }
-
-    /// Produces the next batch of the input that the task reads. Every batch goes to one worker.
-    produce-batch: func() -> batch-state;
-    /// Continues `produce-batch` after it was pending.
-    produce-batch-resume: func() -> batch-state;
 
     /// Consumes a batch of the output, an Arrow stream. It is done when the host needs the memory no longer. Every worker
     /// has one at a time.
@@ -151,6 +160,7 @@ interface execution {
     report-metrics-resume: func() -> call-state;
 }
 
+/// An extension with functions: what it imports from the host and exports to it.
 world extension {
     import dbdcx:runtime/tasks@0.1.0;
     import dbdcx:runtime/scheduler@0.1.0;

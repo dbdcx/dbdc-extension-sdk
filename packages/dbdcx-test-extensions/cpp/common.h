@@ -7,11 +7,13 @@
 
 #include "dbdcx/functions.h"
 
-// Shared by the test extensions in C++: settings, descriptions without columns, the bytes that tasks and workers
-// exchange, pages of the mock server and spinning.
+// Shared by the test extensions in C++: settings, output of one text, the bytes that tasks and workers exchange, pages
+// of the mock server and spinning.
 
-/// The description of the functions whose output is plain bytes for the tests, not Arrow.
-inline dbdcx::Result<dbdcx::Description> no_columns() { return dbdcx::Description::from_fields({}); }
+/// The description of the functions that emit with `emit_text`: one column `text`.
+inline dbdcx::Result<dbdcx::Description> text_column() {
+    return dbdcx::Description::from_fields({{"text", NANOARROW_TYPE_STRING, false}});
+}
 
 /// A setting of the call, which must not be negative.
 inline dbdcx::Result<uint64_t> setting(const dbdcx::Metadata& metadata, const std::string& name) {
@@ -19,12 +21,6 @@ inline dbdcx::Result<uint64_t> setting(const dbdcx::Metadata& metadata, const st
     if (!value) return dbdcx::fail("setting " + name + " is missing");
     if (*value < 0) return dbdcx::fail("setting " + name + " is negative");
     return static_cast<uint64_t>(*value);
-}
-
-/// For the only worker of a task: emits the state of the task as it is.
-inline dbdcx::Future<dbdcx::Buffer> emit_state(const dbdcx::Buffer& state, dbdcx::Worker& worker) {
-    co_await worker.consume_output(state);
-    co_return dbdcx::Buffer();
 }
 
 /// Numbers as the state, a morsel or the result of a worker.
@@ -67,4 +63,15 @@ inline dbdcx::Result<dbdcx::Array> strings(const std::string& column,
     dbdcx::ArrayBuilder builder(NANOARROW_TYPE_STRING);
     for (const auto& value : values) builder.values().append(value);
     return builder.finish().and_then([&](const dbdcx::Array& array) { return array.as_column(column); });
+}
+
+/// Emits one row with this text.
+inline dbdcx::Future<void> emit_text(dbdcx::Worker& worker, std::string text) {
+    co_await worker.emit_rows(co_await strings("text", {text}));
+}
+
+/// For the only worker of a task: emits the state of the task, which is text.
+inline dbdcx::Future<dbdcx::Buffer> emit_state(const dbdcx::Buffer& state, dbdcx::Worker& worker) {
+    co_await emit_text(worker, std::string(state.text()));
+    co_return dbdcx::Buffer();
 }

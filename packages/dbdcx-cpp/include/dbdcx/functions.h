@@ -28,7 +28,7 @@
 ///         }
 ///     };
 ///     Future<Buffer> echo(const Buffer& state, Worker& worker) {
-///         while (auto batch = co_await worker.produce_input_batch()) co_await worker.consume_output_batch(*batch);
+///         while (auto batch = co_await worker.next_input()) co_await worker.emit_rows(*batch);
 ///         co_return {};
 ///     }
 ///     DBDCX_TABLE("echo", Echo)
@@ -119,31 +119,31 @@ class Reporter : public HostContext {
     std::optional<Report> sent_;
 };
 
-/// What the workers of a task can do besides a `Reporter`: get work and emit. The names for batches say what the host
-/// does, like in the contract: it produces the batches of an input and consumes those of the output.
+/// What the workers of a task can do besides a `Reporter`: wait for morsels, which the host produces, and emit rows,
+/// which it consumes.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So destroying such a
 /// future loses nothing: the next call goes on with it.
 class Worker : public Reporter {
    public:
-    /// Takes a morsel of the task, aligned to 16 bytes; none if there are no more for this worker. It has to work until
-    /// then, because others may have left already.
-    Future<std::optional<Buffer>> take_morsel();
-    /// The host produces the next batch of the input that the task reads; none if there are no more for this worker.
-    /// It has to work until then, because others may have left already.
-    Future<std::optional<Array>> produce_input_batch();
-    /// The host consumes one output stream; returns when it has taken it.
-    Future<void> consume_output(Buffer stream);
-    /// The host consumes one record batch; returns when it has taken it.
-    Future<void> consume_output_batch(Array batch);
+    /// The next morsel of the task, aligned to 16 bytes: bytes of `Task::morsels`, or the Arrow stream of a batch of
+    /// `Task::input`. None if there are no more for this worker. It has to work until then, because others may have
+    /// left already.
+    Future<std::optional<Buffer>> next_morsel();
+    /// The next batch of the input that the task reads, `Task::input`. None if there are no more for this worker. It
+    /// has to work until then, because others may have left already.
+    Future<std::optional<Array>> next_input();
+    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; returns when the host
+    /// has taken it.
+    Future<void> emit_stream(Buffer stream);
+    /// Emits a record batch; returns when the host has taken it.
+    Future<void> emit_rows(Array batch);
 
    private:
     Future<void> settle_output();
 
     /// Output that the host did not take yet
     Buffer offered_;
-    /// Whether the worker asked for a batch that is not here yet
-    bool asked_ = false;
 };
 
 /// Work for any number of workers, which all run the same function. The host decides how many there are, and can change
@@ -164,14 +164,14 @@ class Task {
         self.state_ = std::move(state);
         return std::forward<Self>(self);
     }
-    /// Each of these goes to one worker, from `Worker::take_morsel`.
+    /// Each of these goes to one worker, from `Worker::next_morsel`.
     template <typename Self> Self&& morsels(this Self&& self, std::vector<Buffer> morsels) {
         self.work_ = Work::Morsels;
         self.morsels_ = std::move(morsels);
         return std::forward<Self>(self);
     }
-    /// The workers read this table input, numbered from 0, with `Worker::produce_input_batch`. A task reads it to its
-    /// end. If the description says that the input is serial, there is one worker.
+    /// The morsels are the batches of this table input, numbered from 0: `Worker::next_input`. A task reads it
+    /// to its end. If the description says that the input is serial, there is one worker.
     template <typename Self> Self&& input(this Self&& self, uint32_t input) {
         self.work_ = Work::Input;
         self.input_ = input;
@@ -300,9 +300,9 @@ Result<Array> one_column(const Array& results, int64_t rows);
 template <ScalarFunctionType S> Future<Buffer> evaluate(const Buffer& state, Worker& worker) {
     auto [prepared, metadata] = co_await split_state(state);
     S evaluator = co_await S::prepare_evaluator(metadata, prepared, worker);
-    while (auto batch = co_await worker.produce_input_batch()) {
+    while (auto batch = co_await worker.next_input()) {
         Array results = co_await evaluator.evaluate(*batch, worker);
-        co_await worker.consume_output_batch(co_await one_column(results, batch->length()));
+        co_await worker.emit_rows(co_await one_column(results, batch->length()));
     }
     co_await evaluator.finish_evaluator(worker);
     co_return Buffer();

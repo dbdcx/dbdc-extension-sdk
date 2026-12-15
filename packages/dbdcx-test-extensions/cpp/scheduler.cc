@@ -19,13 +19,13 @@ constexpr uint32_t YIELDS = 1;
 
 /// For functions without columns and inputs.
 struct NoColumns {
-    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await no_columns(); }
+    static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 };
 
 Future<Buffer> emit_pages(const Buffer&, Worker& worker) {
-    while (auto morsel = co_await worker.take_morsel()) {
+    while (auto morsel = co_await worker.next_morsel()) {
         auto [page] = co_await from_bytes<1>(*morsel);
-        co_await worker.consume_output(co_await fetch_page(worker, page));
+        co_await emit_text(worker, co_await fetch_page(worker, page));
         worker.progress(1);
     }
     co_return Buffer();
@@ -35,7 +35,7 @@ Future<Buffer> emit_pages(const Buffer&, Worker& worker) {
 /// `max_workers`, 0 for any number.
 struct FetchPages {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
-        auto description = co_await no_columns();
+        auto description = co_await text_column();
         description.progress = Unit::Items;
         co_return description;
     }
@@ -53,7 +53,7 @@ Future<Buffer> prefetch_pages(const Buffer& settings, Worker& worker) {
     FutureSet<std::string> pages;
     for (uint64_t next = 0; next < count || !pages.empty();) {
         while (next < count && pages.size() < ahead) pages.push(fetch_page(worker, next++));
-        co_await worker.consume_output(*co_await pages.next());
+        co_await emit_text(worker, *co_await pages.next());
         worker.progress(1);
     }
     co_return Buffer();
@@ -69,11 +69,11 @@ struct PrefetchPages : NoColumns {
 };
 
 Future<Buffer> wait_for_yield_request(const Buffer&, Worker& worker) {
-    while (co_await worker.take_morsel()) {
+    while (co_await worker.next_morsel()) {
         spin_until_yield_requested(worker);
         worker.add_metric(YIELDS, 1);
         co_await worker.yield_now();
-        co_await worker.consume_output("yielded");
+        co_await emit_text(worker, "yielded");
     }
     co_return Buffer();
 }
@@ -98,12 +98,12 @@ struct WaitForYieldRequest : NoColumns {
 Future<Buffer> visit(const Buffer& state, Worker& worker) {
     auto [depth] = co_await from_bytes<1>(state);
     std::string children;
-    while (auto morsel = co_await worker.take_morsel()) {
+    while (auto morsel = co_await worker.next_morsel()) {
         std::string path(morsel->text());
         if (static_cast<uint64_t>(std::ranges::count(path, '/')) < depth) {
             children += path + "/0 " + path + "/1 ";
         }
-        co_await worker.consume_output(path);
+        co_await emit_text(worker, path);
     }
     co_return children;
 }
@@ -129,7 +129,7 @@ struct WalkTree : NoColumns {
 Future<Buffer> sum_parts(const Buffer& state, Worker& worker) {
     auto numbers = state.values<uint64_t>();
     uint64_t sum = 0;
-    while (auto morsel = co_await worker.take_morsel()) {
+    while (auto morsel = co_await worker.next_morsel()) {
         auto [part, parts] = co_await from_bytes<2>(*morsel);
         for (size_t i = part; i < numbers.size(); i += parts) sum += numbers[i];
     }
@@ -154,7 +154,7 @@ struct SumState : NoColumns {
 };
 
 Future<Buffer> fail_third(const Buffer&, Worker& worker) {
-    while (auto morsel = co_await worker.take_morsel()) {
+    while (auto morsel = co_await worker.next_morsel()) {
         auto [number] = co_await from_bytes<1>(*morsel);
         co_await fetch_page(worker, number);
         if (number == 2) co_return fail("the third morsel fails");
@@ -168,7 +168,7 @@ struct FailInTask : NoColumns {
 };
 
 Future<Buffer> take_one(const Buffer&, Worker& worker) {
-    co_await worker.take_morsel();
+    co_await worker.next_morsel();
     co_return Buffer();
 }
 

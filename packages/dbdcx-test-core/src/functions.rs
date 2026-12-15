@@ -269,6 +269,14 @@ pub fn string_output(output: &[u8]) -> Result<Vec<Option<String>>> {
     Ok(values.iter().map(|value| value.map(str::to_owned)).collect())
 }
 
+/// The text of an output with one row and one Varchar column, as the test extensions emit it.
+pub fn text_output(output: &[u8]) -> Result<String> {
+    match string_output(output)?.as_slice() {
+        [Some(text)] => Ok(text.clone()),
+        values => Err(Error::new(format!("the output is no single text: {values:?}"))),
+    }
+}
+
 /// The schema of the table inputs in the tests: one BigInt column.
 fn input_schema() -> Schema {
     Schema::new(vec![Field::new("value", DataType::Int64, false)])

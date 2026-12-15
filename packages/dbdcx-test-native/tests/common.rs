@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dbdcx_test_core::functions::{Kind, batch};
+use dbdcx_test_core::functions::{Kind, batch, text_output};
 use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{HttpRequest, HttpResponse, Transport};
 use dbdcx_test_native::pool::Pool;
@@ -129,10 +129,14 @@ fn run_kind(
     )
 }
 
-/// The outputs as text, sorted: workers emit in any order.
+/// The outputs as text, in the order of the host.
+pub fn texts(run: &Run) -> Vec<String> {
+    run.outputs.iter().map(|output| text_output(output).unwrap()).collect()
+}
+
+/// The same sorted: workers emit in any order.
 pub fn sorted(run: &Run) -> Vec<String> {
-    let outputs = run.outputs.iter();
-    let mut outputs: Vec<_> = outputs.map(|o| String::from_utf8(o.clone()).unwrap()).collect();
+    let mut outputs = texts(run);
     outputs.sort();
     outputs
 }

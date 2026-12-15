@@ -89,11 +89,11 @@ Future<void> Reporter::wait(Wait::Reason reason) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Workers
 
-Future<std::optional<Buffer>> Worker::take_morsel() {
+Future<std::optional<Buffer>> Worker::next_morsel() {
     start_report();
     for (;;) {
         dbdcx_runtime_tasks_morsel_state_t state;
-        dbdcx_runtime_tasks_take_morsel(&state);
+        dbdcx_runtime_tasks_produce_morsel(&state);
         if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_END) co_return std::nullopt;
         if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_READY) {
             co_return co_await detail::take_allocation(state.val.ready);
@@ -102,23 +102,13 @@ Future<std::optional<Buffer>> Worker::take_morsel() {
     }
 }
 
-Future<std::optional<Array>> Worker::produce_input_batch() {
-    start_report();
-    dbdcx_functions_execution_batch_state_t state;
-    if (std::exchange(asked_, true))
-        dbdcx_functions_execution_produce_batch_resume(&state);
-    else
-        dbdcx_functions_execution_produce_batch(&state);
-    while (state.tag == DBDCX_FUNCTIONS_EXECUTION_BATCH_STATE_PENDING) {
-        co_await wait(Wait::Input);
-        dbdcx_functions_execution_produce_batch_resume(&state);
-    }
-    asked_ = false;
-    if (state.tag == DBDCX_FUNCTIONS_EXECUTION_BATCH_STATE_END) co_return std::nullopt;
-    co_return co_await Array::from_stream(co_await detail::take_allocation(state.val.ready));
+Future<std::optional<Array>> Worker::next_input() {
+    auto stream = co_await next_morsel();
+    if (!stream) co_return std::nullopt;
+    co_return co_await Array::from_stream(std::move(*stream));
 }
 
-Future<void> Worker::consume_output(Buffer stream) {
+Future<void> Worker::emit_stream(Buffer stream) {
     if (stream.empty()) co_await fail("output must not be empty");
     co_await settle_output();
     start_report();
@@ -128,7 +118,7 @@ Future<void> Worker::consume_output(Buffer stream) {
     co_await settle_output();
 }
 
-Future<void> Worker::consume_output_batch(Array batch) { co_await consume_output(co_await batch.to_stream()); }
+Future<void> Worker::emit_rows(Array batch) { co_await emit_stream(co_await batch.to_stream()); }
 
 Future<void> Worker::settle_output() {
     while (!offered_.empty()) {

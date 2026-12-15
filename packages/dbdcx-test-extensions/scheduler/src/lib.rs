@@ -8,7 +8,8 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Unit, Worker};
 use dbdcx_test_extension_common::{
-    emit_state, fetch_page, from_bytes, no_columns, setting, small_setting, spin_until_yield_requested, to_bytes,
+    emit_state, emit_text, fetch_page, from_bytes, setting, small_setting, spin_until_yield_requested, text_column,
+    to_bytes,
 };
 use futures::stream::{self, TryStreamExt};
 
@@ -23,7 +24,7 @@ impl Function for FetchPages {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Ok(Description {
             progress: Unit::Items,
-            ..no_columns()?
+            ..text_column()?
         })
     }
 
@@ -38,10 +39,10 @@ impl Function for FetchPages {
 }
 
 async fn emit_pages(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(page) = worker.take_morsel().await? {
+    while let Some(page) = worker.next_morsel().await? {
         let [page] = from_bytes(&page)?;
         let page = fetch_page(worker, page as u32).await?;
-        worker.consume_output(page.into_bytes()).await?;
+        emit_text(worker, page).await?;
         worker.progress(1);
     }
     Ok(Vec::new())
@@ -53,7 +54,7 @@ pub struct PrefetchPages;
 
 impl Function for PrefetchPages {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -70,7 +71,7 @@ async fn prefetch_pages(settings: &Buffer, worker: &mut Worker) -> Result<Vec<u8
     let requests = stream::iter((0..pages as u32).map(|page| Ok(fetch_page(&host, page))));
     let mut pages = requests.try_buffer_unordered(ahead as usize);
     while let Some(page) = pages.try_next().await? {
-        worker.consume_output(page.into_bytes()).await?;
+        emit_text(worker, page).await?;
         worker.progress(1);
     }
     Ok(Vec::new())
@@ -82,7 +83,7 @@ pub struct WaitForYieldRequest;
 
 impl Function for WaitForYieldRequest {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -103,11 +104,11 @@ impl Function for WaitForYieldRequest {
 }
 
 async fn wait_for_yield_request(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while worker.take_morsel().await?.is_some() {
+    while worker.next_morsel().await?.is_some() {
         spin_until_yield_requested(worker);
         worker.add_metric(YIELDS, 1);
         worker.yield_now().await;
-        worker.consume_output(b"yielded".to_vec()).await?;
+        emit_text(worker, "yielded").await?;
     }
     Ok(Vec::new())
 }
@@ -118,7 +119,7 @@ pub struct WalkTree;
 
 impl Function for WalkTree {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -141,11 +142,11 @@ impl Function for WalkTree {
 async fn visit(depth: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let [depth] = from_bytes(depth)?;
     let mut children = Vec::new();
-    while let Some(path) = worker.take_morsel().await? {
+    while let Some(path) = worker.next_morsel().await? {
         if path.iter().filter(|byte| **byte == b'/').count() < depth as usize {
             children.extend([&path[..], b"/0 ", &path[..], b"/1 "].concat());
         }
-        worker.consume_output(path.to_vec()).await?;
+        emit_text(worker, str::from_utf8(&path).map_err(|_| "a path is not UTF-8")?).await?;
     }
     Ok(children)
 }
@@ -156,7 +157,7 @@ pub struct SumState;
 
 impl Function for SumState {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -179,7 +180,7 @@ impl Function for SumState {
 async fn sum_parts(numbers: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let numbers = numbers.typed_data::<u64>();
     let mut sum = 0;
-    while let Some(part) = worker.take_morsel().await? {
+    while let Some(part) = worker.next_morsel().await? {
         let [part, parts] = from_bytes(&part)?;
         sum += numbers.iter().skip(part as usize).step_by(parts as usize).sum::<u64>();
     }
@@ -191,7 +192,7 @@ pub struct FailInTask;
 
 impl Function for FailInTask {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -203,7 +204,7 @@ impl Function for FailInTask {
 }
 
 async fn fail_third(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(morsel) = worker.take_morsel().await? {
+    while let Some(morsel) = worker.next_morsel().await? {
         let [morsel] = from_bytes(&morsel)?;
         fetch_page(worker, morsel as u32).await?;
         if morsel == 2 {
@@ -218,7 +219,7 @@ pub struct LeaveEarly;
 
 impl Function for LeaveEarly {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
-        no_columns()
+        text_column()
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
@@ -228,7 +229,7 @@ impl Function for LeaveEarly {
 }
 
 async fn take_one(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    worker.take_morsel().await?;
+    worker.next_morsel().await?;
     Ok(Vec::new())
 }
 

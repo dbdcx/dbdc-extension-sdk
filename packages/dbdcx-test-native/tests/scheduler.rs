@@ -4,14 +4,14 @@
 mod common;
 
 use dbdcx_test_core::HttpResponse;
-use dbdcx_test_core::functions::Kind;
+use dbdcx_test_core::functions::{Kind, text_output};
 use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_core::scheduler::Options;
 use dbdcx_test_native::functions::{WORKER, metadata};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
-use common::{GatedPages, YieldSetter, load, run, sorted, try_run};
+use common::{GatedPages, YieldSetter, load, run, sorted, texts, try_run};
 
 fn pages(count: usize) -> Vec<String> {
     let mut pages: Vec<_> = (0..count).map(|page| format!("page {page}")).collect();
@@ -125,13 +125,13 @@ fn a_worker_goes_on_with_the_first_response() {
     assert!(waits.contains(&Wait::Output), "{status:?}");
     let offered = runtime.imports().execution().unwrap().offered(WORKER).unwrap();
     let output = runtime.heap().read(offered.offset, offered.length).unwrap();
-    assert_eq!(output, b"page 1");
+    assert_eq!(text_output(&output).unwrap(), "page 1");
 
     // Resumed for something else, the output is still offered, unchanged
     assert!(
         matches!(owner.resume(worker::RUN, worker).unwrap(), Status::Waiting(waits) if waits.contains(&Wait::Output))
     );
-    assert_eq!(runtime.heap().read(offered.offset, offered.length).unwrap(), b"page 1");
+    assert_eq!(runtime.heap().read(offered.offset, offered.length).unwrap(), output);
 
     // Once it is taken, a third request takes the place of the second
     runtime.imports().execution().unwrap().take_output(WORKER);
@@ -188,8 +188,9 @@ fn a_task_works_on_what_the_one_before_found() {
         let call = metadata("walk_tree", &[("depth", DEPTH as i64)]);
         let run = run(&pool, &GatedPages::new(0), &call, 2);
         assert_eq!(run.tasks, DEPTH + 2, "one for every level, and the end");
-        assert_eq!(run.outputs.last().unwrap(), b"done");
-        let depths: Vec<_> = run.outputs[..31].iter().map(Vec::len).collect();
+        let texts = texts(&run);
+        assert_eq!(texts.last().unwrap(), "done");
+        let depths: Vec<_> = texts[..31].iter().map(String::len).collect();
         assert!(depths.is_sorted(), "one level after the other: {depths:?}");
         let mut paths = sorted(&run);
         paths.dedup();

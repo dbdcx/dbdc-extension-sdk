@@ -248,7 +248,7 @@ impl Host<'_> {
         let http = self.imports.http()?;
         Ok(routine.waits.iter().any(|wait| match wait {
             Wait::Http(request) => !http.is_pending(*request),
-            Wait::Turn | Wait::ExternalSource(_) | Wait::Morsel | Wait::Input | Wait::Output | Wait::Metrics => true,
+            Wait::Turn | Wait::ExternalSource(_) | Wait::Morsel | Wait::Output | Wait::Metrics => true,
         }))
     }
 
@@ -260,7 +260,7 @@ impl Host<'_> {
                 Wait::Turn | Wait::Http(_) => {}
                 Wait::ExternalSource(handle) => self.imports.external_sources()?.complete(handle),
                 Wait::Metrics => self.imports.execution()?.take_report(caller),
-                Wait::Morsel | Wait::Input => {
+                Wait::Morsel => {
                     let work = self.imports.execution()?.next_work(caller, options.work_per_worker);
                     if let Some(work) = work {
                         let buffer = match work {

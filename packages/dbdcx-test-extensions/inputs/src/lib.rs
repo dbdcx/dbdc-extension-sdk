@@ -6,7 +6,9 @@ use arrow_array::{Int64Array, RecordBatch};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, InputDescriptor, Metadata, Scheduler, Task, Worker};
-use dbdcx_test_extension_common::{emit_state, fetch_page, from_bytes, no_columns, numbers, setting, to_bytes};
+use dbdcx_test_extension_common::{
+    emit_state, emit_text, fetch_page, from_bytes, numbers, setting, text_column, to_bytes,
+};
 
 /// The values of an input batch.
 fn values(batch: &RecordBatch) -> Result<&[i64], Error> {
@@ -28,7 +30,7 @@ impl Function for SumRows {
         };
         Ok(Description {
             inputs: vec![input],
-            ..no_columns()?
+            ..text_column()?
         })
     }
 
@@ -54,10 +56,10 @@ impl Function for SumRows {
 /// The totals of one reader. The sum can be negative: it wraps around like that of signed numbers.
 async fn sum_input(emit_early: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     if from_bytes(emit_early)? == [1] {
-        worker.consume_output(b"too early".to_vec()).await?;
+        emit_text(worker, "too early").await?;
     }
     let (mut sum, mut rows, mut batches) = (0i64, 0, 0);
-    while let Some(batch) = worker.produce_input_batch().await? {
+    while let Some(batch) = worker.next_input().await? {
         sum += values(&batch)?.iter().sum::<i64>();
         rows += batch.num_rows() as u64;
         batches += 1;
@@ -75,7 +77,7 @@ impl Function for EnrichRows {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Ok(Description {
             inputs: vec![InputDescriptor::pipelined(), InputDescriptor::breaking()],
-            ..no_columns()?
+            ..text_column()?
         })
     }
 
@@ -97,7 +99,7 @@ impl Function for EnrichRows {
 /// The values of an input, as the bits of signed numbers.
 async fn collect(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let mut collected = Vec::new();
-    while let Some(batch) = worker.produce_input_batch().await? {
+    while let Some(batch) = worker.next_input().await? {
         collected.extend(values(&batch)?.iter().flat_map(|value| value.to_le_bytes()));
     }
     Ok(collected)
@@ -106,10 +108,10 @@ async fn collect(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 /// Searches the set in place: it is a sorted array.
 async fn probe(set: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let set = set.typed_data::<u64>();
-    while let Some(batch) = worker.produce_input_batch().await? {
+    while let Some(batch) = worker.next_input().await? {
         for value in values(&batch)? {
             if set.binary_search(&(*value as u64)).is_ok() {
-                worker.consume_output(value.to_string().into_bytes()).await?;
+                emit_text(worker, value.to_string()).await?;
             }
         }
     }
@@ -123,7 +125,7 @@ impl Function for FetchRows {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Ok(Description {
             inputs: vec![InputDescriptor::pipelined()],
-            ..no_columns()?
+            ..text_column()?
         })
     }
 
@@ -133,11 +135,11 @@ impl Function for FetchRows {
 }
 
 async fn fetch_rows(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    while let Some(batch) = worker.produce_input_batch().await? {
+    while let Some(batch) = worker.next_input().await? {
         for value in values(&batch)? {
             let page = u32::try_from(*value).map_err(|_| Error::new(format!("there is no page {value}")))?;
             let page = fetch_page(worker, page).await?;
-            worker.consume_output(format!("{value}: {page}").into_bytes()).await?;
+            emit_text(worker, format!("{value}: {page}")).await?;
         }
         worker.progress(batch.num_rows() as u64);
     }
@@ -155,7 +157,7 @@ impl Function for DescribeInputs {
                 InputDescriptor::pipelined().serial(),
                 InputDescriptor::pipelined(),
             ],
-            ..no_columns()?
+            ..text_column()?
         })
     }
 

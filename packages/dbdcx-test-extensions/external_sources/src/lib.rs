@@ -85,7 +85,7 @@ async fn read_sources(metadata: &Buffer, worker: &mut Worker) -> Result<Vec<u8>,
     let column = metadata.plan_data().ok_or("the plan data is missing")?;
     let column = String::from_utf8_lossy(column);
     let sources = metadata.external_sources(0)?;
-    while let Some(source) = worker.take_morsel().await? {
+    while let Some(source) = worker.next_morsel().await? {
         let [source] = from_bytes(&source)?;
         let source = sources.get(source as usize).ok_or("there is no such source")?;
         let content = read_stream(worker, source).await?;
@@ -102,7 +102,7 @@ async fn read_sources(metadata: &Buffer, worker: &mut Worker) -> Result<Vec<u8>,
 async fn emit_row(worker: &mut Worker, column: &str, value: &str) -> Result<(), Error> {
     let values = Arc::new(StringArray::from(vec![value])) as ArrayRef;
     let batch = RecordBatch::try_from_iter([(column, values)]).map_err(|e| Error::new(e.to_string()))?;
-    worker.consume_output_batch(&batch).await
+    worker.emit_rows(&batch).await
 }
 
 /// One row with a range of the first source in its first argument. The others are strings: `random` or `stream`, the

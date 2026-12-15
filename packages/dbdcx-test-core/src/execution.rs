@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::Value::{self, I32, I64};
 use crate::canonical::{Lower, lift_list, lift_string};
 use crate::functions::Input;
-use crate::interfaces::functions::execution::{BatchState, CallState};
+use crate::interfaces::functions::execution::CallState;
 use crate::interfaces::functions::types::Report;
 use crate::interfaces::runtime::tasks::MorselState;
 use crate::interfaces::runtime::types::Buffer;
@@ -97,7 +97,7 @@ type Answer<T> = Option<T>;
 
 #[derive(Default)]
 struct CallerState {
-    /// The batch or the morsel that it asked for, or the end
+    /// The morsel that it asked for, or the end
     asked: Option<Answer<Option<Buffer>>>,
     /// How many of them it got
     got: usize,
@@ -263,7 +263,7 @@ impl ExecutionTable {
         std::mem::take(&mut self.reports)
     }
 
-    /// The next batch or morsel for a worker that asked for it, or the end; None if it has its answer already. With `most`,
+    /// The next morsel for a worker that asked for it, or the end; None if it has its answer already. With `most`,
     /// the worker has to leave after so many of them, although there may be more. The scheduler copies it into the memory
     /// of the worker and calls [`deliver_work`](Self::deliver_work).
     pub fn next_work(&mut self, worker: Caller, most: Option<usize>) -> Option<Option<Vec<u8>>> {
@@ -343,13 +343,9 @@ impl ExecutionTable {
         }
     }
 
-    /// Only workers get work and emit, and only of the kind that their task has.
+    /// Only workers take morsels and emit, and only take them if their task has some.
     fn check_worker(&self, caller: Caller, name: &str) -> Result<()> {
-        let fits = |task: &RunningTask| match name {
-            "take-morsel" => matches!(task.left, Left::Morsels(_)),
-            "produce-batch" => matches!(task.left, Left::Input(_)),
-            _ => true,
-        };
+        let fits = |task: &RunningTask| name != "produce-morsel" || !matches!(task.left, Left::Once);
         match &self.task {
             Some(task) if caller != MAIN && fits(task) => Ok(()),
             Some(_) if caller != MAIN => mistake(format!("{name} does not fit the work of the task")),
@@ -357,7 +353,7 @@ impl ExecutionTable {
         }
     }
 
-    /// Takes the batch or the morsel that a worker asked for, or the end; None while it is pending.
+    /// Takes the morsel that a worker asked for, or the end; None while it is pending.
     fn take_work(&mut self, worker: Caller) -> Option<Option<Buffer>> {
         let state = self.state(worker);
         let work = state.asked.flatten()?;
@@ -369,9 +365,13 @@ impl ExecutionTable {
     /// Calls a function of `tasks`; returns its result, or 0 if it is in the memory.
     pub fn call_tasks(&mut self, heap: &dyn Heap, caller: Caller, name: &str, arguments: &[Value]) -> Result<u32> {
         match (name, arguments) {
-            ("take-morsel", &[I32(result)]) => {
+            ("produce-morsel", &[I32(result)]) => {
                 self.check_worker(caller, name)?;
-                self.state(caller).asked.get_or_insert(None);
+                let state = self.state(caller);
+                if state.asked.is_none() && state.owes {
+                    return mistake("a scalar function answers a batch before it takes the next one");
+                }
+                state.asked.get_or_insert(None);
                 let state = match self.take_work(caller) {
                     None => MorselState::Pending,
                     Some(morsel) => morsel.map_or(MorselState::End, MorselState::Ready),
@@ -396,29 +396,6 @@ impl ExecutionTable {
     /// The same for `execution`.
     pub fn call_execution(&mut self, heap: &dyn Heap, caller: Caller, name: &str, arguments: &[Value]) -> Result<u32> {
         match (name, arguments) {
-            ("produce-batch", &[I32(result)]) => {
-                self.check_worker(caller, name)?;
-                let state = self.state(caller);
-                if state.owes {
-                    return mistake("a scalar function answers a batch before it asks for the next one");
-                }
-                if state.asked.replace(None).is_some() {
-                    return mistake("produce-batch is pending already");
-                }
-                BatchState::Pending.lower(heap, result)?;
-                Ok(0)
-            }
-            ("produce-batch-resume", &[I32(result)]) => {
-                if self.state(caller).asked.is_none() {
-                    return mistake("produce-batch has nothing to resume");
-                }
-                let state = match self.take_work(caller) {
-                    None => BatchState::Pending,
-                    Some(batch) => batch.map_or(BatchState::End, BatchState::Ready),
-                };
-                state.lower(heap, result)?;
-                Ok(0)
-            }
             ("consume-batch", &[I32(offset), I32(length)]) => {
                 self.check_worker(caller, name)?;
                 self.check_breaking("emit")?;
@@ -558,28 +535,22 @@ mod tests {
             self.heap.0.borrow()[RESULT as usize]
         }
 
-        /// Asks for a batch or a morsel like a correct extension; returns whether there is one.
-        fn work(&mut self, worker: Caller, morsels: bool, most: Option<usize>) -> Result<bool> {
-            match morsels {
-                true => self.tasks(worker, "take-morsel")?,
-                false => self.execution(worker, "produce-batch", &[RESULT])?,
-            };
+        /// Takes a morsel like a correct extension; returns whether there is one.
+        fn work(&mut self, worker: Caller, most: Option<usize>) -> Result<bool> {
+            self.tasks(worker, "produce-morsel")?;
             assert_eq!(self.case(), 0, "pending");
             let Some(work) = self.table.next_work(worker, most) else {
                 return mistake("not asked");
             };
             self.table.deliver_work(worker, work.map(|_| SOMEWHERE));
-            match morsels {
-                true => self.tasks(worker, "take-morsel")?,
-                false => self.execution(worker, "produce-batch-resume", &[RESULT])?,
-            };
+            self.tasks(worker, "produce-morsel")?;
             Ok(self.case() == 1)
         }
 
         /// Reads the input of the task to its end; returns the number of batches.
         fn read(&mut self, worker: Caller) -> Result<usize> {
             let mut batches = 0;
-            while self.work(worker, false, None)? {
+            while self.work(worker, None)? {
                 batches += 1;
             }
             Ok(batches)
@@ -595,11 +566,10 @@ mod tests {
         let mut host = Host::new(false, &[(false, false, 1)]);
         host.schedule(Work::Input(0), 0).unwrap();
         let worker = host.join();
-        host.execution(worker, "produce-batch", &[RESULT]).unwrap();
+        host.tasks(worker, "produce-morsel").unwrap();
         assert_eq!(host.case(), 0);
-        host.execution(worker, "produce-batch-resume", &[RESULT]).unwrap();
-        assert_eq!(host.case(), 0, "resumed early");
-        assert!(message(host.execution(worker, "produce-batch", &[RESULT])).contains("pending already"));
+        host.tasks(worker, "produce-morsel").unwrap();
+        assert_eq!(host.case(), 0, "taken early");
 
         assert_eq!(host.execution(worker, "consume-batch", &[40, 2]), Ok(0));
         assert_eq!(host.execution(worker, "consume-batch-resume", &[]), Ok(0));
@@ -619,20 +589,20 @@ mod tests {
             .unwrap();
         let first = host.table.join().unwrap();
         assert_eq!((first.body, &first.state[..]), (5, &[1, 2][..]));
-        assert!(host.work(first.worker, true, None).unwrap());
+        assert!(host.work(first.worker, None).unwrap());
         let second = host.join();
-        assert!(host.work(second, true, None).unwrap());
+        assert!(host.work(second, None).unwrap());
 
         // The host wants a worker back, and another one goes on with the rest
-        assert!(!host.work(first.worker, true, Some(1)).unwrap());
+        assert!(!host.work(first.worker, Some(1)).unwrap());
         host.table.leave(first.worker, Some(vec![1])).unwrap();
         let third = host.join();
-        assert!(host.work(third, true, None).unwrap());
+        assert!(host.work(third, None).unwrap());
         assert_eq!(host.table.join(), None, "nothing is left for a fourth");
-        assert!(!host.work(third, true, None).unwrap());
+        assert!(!host.work(third, None).unwrap());
         host.table.leave(third, None).unwrap();
         assert_eq!(host.table.finish_task(), None, "the second one still works");
-        assert!(!host.work(second, true, None).unwrap());
+        assert!(!host.work(second, None).unwrap());
         host.table.leave(second, Some(vec![2])).unwrap();
         assert_eq!(host.table.finish_task(), Some(vec![vec![1], vec![], vec![2]]));
 
@@ -663,7 +633,7 @@ mod tests {
         assert_eq!(host.table.finish_task(), None);
         let worker = host.join();
         assert_eq!(host.table.join(), None);
-        assert!(!host.work(worker, true, None).unwrap());
+        assert!(!host.work(worker, None).unwrap());
         host.table.leave(worker, None).unwrap();
         assert_eq!(host.table.finish_task(), Some(vec![vec![]]));
     }
@@ -675,14 +645,13 @@ mod tests {
         host.schedule(Work::Once, 0).unwrap();
         assert!(message(host.execution(MAIN, "consume-batch", &[40, 2])).contains("only for workers"));
         let worker = host.join();
-        assert!(message(host.tasks(worker, "take-morsel")).contains("does not fit"));
-        assert!(message(host.execution(worker, "produce-batch", &[RESULT])).contains("does not fit"));
+        assert!(message(host.tasks(worker, "produce-morsel")).contains("does not fit"));
         host.execution(worker, "consume-batch", &[40, 2]).unwrap();
         host.table.leave(worker, None).unwrap();
 
         host.schedule(Work::Morsels(vec![vec![1]]), 0).unwrap();
         let worker = host.join();
-        assert!(host.work(worker, true, None).unwrap());
+        assert!(host.work(worker, None).unwrap());
         let error = host.table.leave(worker, None);
         assert!(
             message(error).contains("before it got the end"),
@@ -715,10 +684,10 @@ mod tests {
         host.schedule(Work::Input(0), 0).unwrap();
         let worker = host.join();
         assert!(message(host.execution(worker, "consume-batch", &[40, 2])).contains("one column per batch"));
-        assert!(host.work(worker, false, None).unwrap());
-        assert!(message(host.execution(worker, "produce-batch", &[RESULT])).contains("answers a batch"));
+        assert!(host.work(worker, None).unwrap());
+        assert!(message(host.tasks(worker, "produce-morsel")).contains("answers a batch"));
         host.execution(worker, "consume-batch", &[40, 2]).unwrap();
-        assert!(!host.work(worker, false, None).unwrap());
+        assert!(!host.work(worker, None).unwrap());
         host.table.leave(worker, None).unwrap();
         host.table.end().unwrap();
     }
@@ -727,7 +696,7 @@ mod tests {
     fn planning_neither_works_nor_reports() {
         let mut host = Host::new(false, &[]);
         host.table.begin(Phase::Planning);
-        assert!(message(host.tasks(MAIN, "take-morsel")).contains("only for workers"));
+        assert!(message(host.tasks(MAIN, "produce-morsel")).contains("only for workers"));
         assert!(message(host.execution(MAIN, "consume-batch", &[40, 2])).contains("only for workers"));
         let report = [I64(0), I32(0), I64(0), I32(0), I32(0), I32(0), I32(0), I32(0)];
         let reported = host.table.call_execution(&host.heap, MAIN, "report-metrics", &report);
