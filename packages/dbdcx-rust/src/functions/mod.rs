@@ -156,6 +156,12 @@ impl HostContext {
         http::open(request).await
     }
 
+    /// Takes over a response that [`ResponseStream::hand_over`] gave up, e.g. on the instance that sent the request: a
+    /// morsel generator starts downloads, and workers read them.
+    pub async fn adopt_response(&self, id: u32) -> Result<ResponseStream, Error> {
+        http::adopt(id).await
+    }
+
     /// Opens an external source to read ranges of it; an error if it does not exist or has no random access.
     pub async fn open_external_source(&self, source: &ExternalSource) -> Result<ExternalSourceReader, Error> {
         external_sources::open(source).await

@@ -94,8 +94,7 @@ Future<std::optional<Buffer>> ResponseStream::next() {
     }
 }
 
-Future<ResponseStream> open(Request request) {
-    ResponseStream stream(co_await start(request), request.body);
+Future<ResponseStream> ResponseStream::respond(ResponseStream stream) {
     for (;;) {
         {
             std::vector<uint8_t> headers(CHUNK);
@@ -112,6 +111,14 @@ Future<ResponseStream> open(Request request) {
         co_await detail::Suspension({{detail::Wait::Http, stream.id_}});
     }
 }
+
+Future<ResponseStream> open(Request request) {
+    co_return co_await ResponseStream::respond(ResponseStream(co_await start(request), request.body));
+}
+
+Future<ResponseStream> adopt(uint32_t id) { return ResponseStream::respond(ResponseStream(id, Buffer())); }
+
+uint32_t ResponseStream::hand_over() && { return std::exchange(id_, 0); }
 
 Future<Response> send(Request request) {
     auto stream = co_await open(std::move(request));

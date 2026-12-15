@@ -44,7 +44,10 @@ struct Started {
 
 impl Drop for Started {
     fn drop(&mut self) {
-        http::close(self.id)
+        // 0 once it is handed over
+        if self.id != 0 {
+            http::close(self.id)
+        }
     }
 }
 
@@ -72,7 +75,16 @@ pub async fn send(request: Request) -> Result<Response, Error> {
 
 /// Sends a request and waits for the status and the headers of the response.
 pub async fn open(request: Request) -> Result<ResponseStream, Error> {
-    let request = start(request)?;
+    respond(start(request)?).await
+}
+
+/// Takes over a response that [`ResponseStream::hand_over`] gave up, also on another instance.
+pub async fn adopt(id: u32) -> Result<ResponseStream, Error> {
+    respond(Started { id, _body: Vec::new() }).await
+}
+
+/// Waits for the status and the headers of the response.
+async fn respond(request: Started) -> Result<ResponseStream, Error> {
     let (response, mut headers) = loop {
         let mut headers = vec![0u8; CHUNK];
         match http::get_response(request.id, task::buffer_mut(&mut headers)?) {
@@ -118,6 +130,13 @@ fn start(request: Request) -> Result<Started, Error> {
 }
 
 impl ResponseStream {
+    /// Gives the response up, e.g. to hand it to a worker in a morsel: the id of its request, which
+    /// [`HostContext::adopt_response`](crate::functions::HostContext::adopt_response) takes over, also on another
+    /// instance. This one neither reads nor closes it anymore.
+    pub fn hand_over(mut self) -> u32 {
+        std::mem::replace(&mut self.request.id, 0)
+    }
+
     /// The next bytes of the body, at most 64 KiB; None at its end.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let id = self.request.id;

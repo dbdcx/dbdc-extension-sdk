@@ -54,6 +54,9 @@ class HostContext {
     /// Sends an HTTP request and returns when the body of the response begins. For large bodies: the heap of the
     /// runtime is small, and the bodies of everything in flight are in it.
     Future<http::ResponseStream> http_stream(http::Request request) const { return http::open(std::move(request)); }
+    /// Takes over a response that `ResponseStream::hand_over` gave up, e.g. on the instance that sent the request: a
+    /// morsel generator starts downloads, and workers read them.
+    Future<http::ResponseStream> adopt_response(uint32_t id) const { return http::adopt(id); }
 
     /// Opens an external source to read ranges of it; an error if it does not exist or has no random access.
     Future<ExternalSourceReader> open_external_source(const ExternalSource& source) const {

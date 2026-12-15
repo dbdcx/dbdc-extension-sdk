@@ -149,6 +149,9 @@ interface scheduler {
 
 /// Implemented by the host. Nothing waits: while something is `pending`, the extension waits for `http(id)`.
 ///
+/// An id belongs to the runtime: once the response began, any instance can read the response and close the request, e.g.
+/// a worker that a morsel generator handed it to. Its body must stay unchanged only until the response began then.
+///
 /// What these functions return is numbers, or goes into a buffer of the extension, which chooses how much it reads.
 interface http {
     use types.{buffer};

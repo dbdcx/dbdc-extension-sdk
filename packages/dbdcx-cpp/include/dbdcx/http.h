@@ -40,10 +40,16 @@ class ResponseStream {
     const std::vector<std::pair<std::string, std::string>>& headers() const { return headers_; }
     /// The next bytes of the body, at most 64 KiB; none at its end.
     Future<std::optional<Buffer>> next();
+    /// Gives the response up, e.g. to hand it to a worker in a morsel: the id of its request, which `adopt` takes over,
+    /// also on another instance. This one neither reads nor closes it anymore.
+    uint32_t hand_over() &&;
 
    private:
     friend Future<ResponseStream> open(Request request);
+    friend Future<ResponseStream> adopt(uint32_t id);
     ResponseStream(uint32_t id, Buffer body) : id_(id), body_(std::move(body)) {}
+    /// Waits for the status and the headers of the response.
+    static Future<ResponseStream> respond(ResponseStream stream);
 
     /// 0 if it was moved
     uint32_t id_;
@@ -57,5 +63,7 @@ class ResponseStream {
 Future<Response> send(Request request);
 /// Sends a request and waits for the status and the headers of the response. `HostContext::http_stream`
 Future<ResponseStream> open(Request request);
+/// Takes over a response that another one handed over, also on another instance: `HostContext::adopt_response`
+Future<ResponseStream> adopt(uint32_t id);
 
 }  // namespace dbdcx::http
