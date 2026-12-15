@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -15,12 +16,16 @@ inline dbdcx::Result<dbdcx::Description> text_column() {
     return dbdcx::Description::from_fields({{"text", NANOARROW_TYPE_STRING, false}});
 }
 
-/// A setting of the call, which must not be negative.
+/// A setting of the call, a number that is not negative.
 inline dbdcx::Result<uint64_t> setting(const dbdcx::Metadata& metadata, const std::string& name) {
-    auto value = metadata.setting_int(name);
+    auto value = metadata.setting(name.c_str());
     if (!value) return dbdcx::fail("setting " + name + " is missing");
-    if (*value < 0) return dbdcx::fail("setting " + name + " is negative");
-    return static_cast<uint64_t>(*value);
+    uint64_t number = 0;
+    auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), number);
+    if (error != std::errc() || end != value->data() + value->size()) {
+        return dbdcx::fail("setting " + name + " is no number: " + *value);
+    }
+    return number;
 }
 
 /// Numbers as the state, a morsel or the result of a worker.

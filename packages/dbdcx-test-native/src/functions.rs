@@ -12,7 +12,7 @@ use crate::{Instance, Runtime};
 
 /// The metadata of a call site: the selector and integer settings.
 pub fn metadata(name: &str, settings: &[(&str, i64)]) -> Vec<u8> {
-    dbdcx_test_core::functions::metadata(name, settings).expect("integer settings are valid Arrow")
+    dbdcx_test_core::functions::metadata(name, settings)
 }
 
 impl Instance {

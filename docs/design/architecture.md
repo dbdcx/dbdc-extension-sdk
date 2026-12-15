@@ -83,8 +83,8 @@ each with a memory of its own. [Packaging](packaging.md) explains the file, how 
 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
 side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: its types are those of the WIT
-(`types`), it keeps what the extension asked for (`ExecutionTable`, `HttpTable`, `SecretTable`,
-`ExternalSourceTable`) and what it logged, and runs a call as one coroutine, on any `Engine` and HTTP `Transport`: the executor and the
+(`types`), it keeps what the extension asked for (`ExecutionTable`, `HttpTable`, `ExternalSourceTable`) and what it
+logged, and runs a call as one coroutine, on any `Engine` and HTTP `Transport`: the executor and the
 morsel generator on the first instance, workers on all of them. An `Engine` creates the resources of the extension,
 calls their functions and drops them, and converts the types of its bindings into those of the host core. Its calls are
 asynchronous: the scheduler keeps every idle instance busy, so calls on different instances run in parallel. It runs
@@ -316,7 +316,8 @@ GitHub Actions, structured like dashql: trigger workflows (`on_pull_request.yml`
 call reusable ones (`build.yml`, `publish.yml`). `build.yml` runs `bazel test //...` on Ubuntu 26.04 with the system
 libraries of WebKit: lint, the SDKs, the native test host and the browser tests in all three browsers. Toolchain
 versions are pinned in `MODULE.bazel`, so CI only needs Bazel. Tags publish the crates, the CLI binaries and the C++
-package.
+package. Extensions publish their versions to the registry with the actions `sign-extension` and
+`register-extension` (see [publishing](publishing.md)).
 
 ## Roadmap
 

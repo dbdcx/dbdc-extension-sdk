@@ -28,12 +28,14 @@ pub async fn emit_text(worker: &mut Worker, text: impl AsRef<str>) -> Result<(),
     worker.emit_rows(&batch).await
 }
 
-/// A setting of the call, which must not be negative.
+/// A setting of the call, a number that is not negative.
 pub fn setting(metadata: &Metadata, name: &str) -> Result<u64, Error> {
     let value = metadata
-        .setting_i64(name)
+        .setting(name)
         .ok_or_else(|| Error::new(format!("setting {name} is missing")))?;
-    u64::try_from(value).map_err(|_| Error::new(format!("setting {name} is negative")))
+    value
+        .parse()
+        .map_err(|_| Error::new(format!("setting {name} is no number: {value}")))
 }
 
 /// The same as a smaller number.

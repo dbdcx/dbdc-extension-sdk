@@ -41,7 +41,6 @@ fn requests_and_responses_are_complete() {
         url: url + "/path?q=1",
         headers: vec![("x-first".into(), "a".into()), ("x-empty".into(), String::new())],
         body: b"body".to_vec(),
-        secret: None,
     });
     assert_eq!((response.status, response.body.as_slice()), (422, b"bad".as_slice()));
     assert!(
@@ -76,18 +75,14 @@ fn responses_can_be_large() {
 fn redirects_are_not_followed() {
     let (url, server) =
         serve("HTTP/1.1 302 Found\r\nlocation: /other\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-    let get = |url: String, secret| HttpRequest {
+    let get = |url: String| HttpRequest {
         method: "GET".into(),
         url,
-        secret,
         ..HttpRequest::default()
     };
-    assert_eq!(send(get(url.clone(), None)).status, 302);
+    assert_eq!(send(get(url.clone())).status, 302);
     server.join().unwrap();
 
-    // Nothing listens anymore; and the client must not send a request without the credentials it should have
-    assert_eq!(send(get(url.clone(), None)).status, 599);
-    let refused = send(get(url, Some(1)));
-    assert_eq!(refused.status, 599);
-    assert!(String::from_utf8_lossy(&refused.body).contains("applies no secrets"));
+    // Nothing listens anymore
+    assert_eq!(send(get(url)).status, 599);
 }

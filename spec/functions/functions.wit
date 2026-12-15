@@ -156,7 +156,6 @@ world extension {
     import dbdcx:runtime/scheduler@0.1.0;
     import dbdcx:runtime/logging@0.1.0;
     import dbdcx:runtime/http@0.1.0;
-    import dbdcx:runtime/secrets@0.1.0;
     import dbdcx:runtime/external-sources@0.1.0;
     import execution;
     export dbdcx:runtime/task-execution@0.1.0;

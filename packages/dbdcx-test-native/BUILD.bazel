@@ -15,7 +15,7 @@ EXTENSIONS = {
     "logging": ["logging"],
     "preemption": ["preemption"],
     "scheduler": ["scheduler"],
-    "secrets": ["secrets"],
+    "settings": ["settings"],
     "simple": ["simple"],
 }
 
@@ -88,7 +88,7 @@ rust_test(
         "logging",
         "preemption",
         "scheduler",
-        "secrets",
+        "settings",
         "simple",
     ]
 ]
@@ -123,6 +123,6 @@ clippy_test(deps = [
     ":logging_test",
     ":preemption_test",
     ":scheduler_test",
-    ":secrets_test",
+    ":settings_test",
     ":simple_test",
 ])

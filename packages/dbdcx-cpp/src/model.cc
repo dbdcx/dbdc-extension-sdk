@@ -72,31 +72,11 @@ std::optional<Buffer> Metadata::plan_data() const {
     return data ? std::optional(part(bytes_, *data)) : std::nullopt;
 }
 
-Result<std::optional<Array>> Metadata::settings() const {
-    const auto* stream = root()->settings();
-    if (!stream) return std::nullopt;
-    return Array::from_stream(part(bytes_, *stream));
-}
-
-std::optional<int64_t> Metadata::setting_int(std::string_view name) const {
-    auto settings = this->settings();
-    if (!settings || !*settings) return std::nullopt;
-    const auto* column = (*settings)->find_column(name);
-    if (!column || column->length == 0 || ArrowArrayViewIsNull(column, 0)) return std::nullopt;
-    switch (column->storage_type) {
-        case NANOARROW_TYPE_INT16:
-        case NANOARROW_TYPE_INT32:
-        case NANOARROW_TYPE_INT64:
-            return ArrowArrayViewGetIntUnsafe(column, 0);
-        default:
-            return std::nullopt;
-    }
-}
-
-std::optional<std::string> Metadata::setting_string(std::string_view name) const {
-    auto settings = this->settings();
-    if (!settings || !*settings) return std::nullopt;
-    return string_value((*settings)->find_column(name));
+std::optional<std::string> Metadata::setting(const char* name) const {
+    const auto* settings = root()->settings();
+    const auto* setting = settings ? settings->LookupByKey(name) : nullptr;
+    if (!setting || !setting->value()) return std::nullopt;
+    return setting->value()->str();
 }
 
 Result<const functions::Argument*> Metadata::argument(size_t position) const {
@@ -141,12 +121,6 @@ Result<std::vector<ExternalSource>> Metadata::external_sources(size_t position) 
         });
     }
     return sources;
-}
-
-std::optional<uint32_t> Metadata::secret(const char* type) const {
-    const auto* secrets = root()->secrets();
-    const auto* secret = secrets ? secrets->LookupByKey(type) : nullptr;
-    return secret ? std::optional(secret->binding()) : std::nullopt;
 }
 
 }  // namespace dbdcx

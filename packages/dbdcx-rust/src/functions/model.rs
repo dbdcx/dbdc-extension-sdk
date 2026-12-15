@@ -1,6 +1,6 @@
 //! The documents: descriptions and metadata (spec/functions/functions.fbs), and Arrow streams.
 
-use arrow_array::{Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray};
+use arrow_array::{Array, RecordBatch, StringArray};
 use arrow_buffer::Buffer;
 use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
@@ -92,7 +92,7 @@ pub struct Description {
     pub progress: Unit,
     /// What the execution needs of planning, for [`Metadata::plan_data`], e.g. the columns that were inferred. The format
     /// is up to the extension. It may be cached with the plan and used in other runtimes of the same extension version: no
-    /// handles, bindings or secret values.
+    /// handles or bindings.
     pub plan_data: Option<Vec<u8>>,
 }
 
@@ -204,28 +204,13 @@ impl Metadata {
         self.root().plan_data().map(|data| data.bytes())
     }
 
-    /// The settings in effect for the call site: one row, one column per setting.
-    pub fn settings(&self) -> Result<Option<RecordBatch>, Error> {
-        match self.root().settings() {
-            Some(stream) => read_batch(stream.bytes()).map(Some),
-            None => Ok(None),
-        }
-    }
-
-    /// An integer setting; None if it is missing, NULL or not an integer.
-    pub fn setting_i64(&self, name: &str) -> Option<i64> {
-        let settings = self.settings().ok()??;
-        let column = settings.column_by_name(name)?;
-        if column.is_null(0) {
-            return None;
-        }
-        cast_integer(column.as_ref())
-    }
-
-    /// A string setting; None if it is missing, NULL or not a string.
-    pub fn setting_string(&self, name: &str) -> Option<String> {
-        let settings = self.settings().ok()??;
-        string_value(settings.column_by_name(name)?.as_ref())
+    /// The value of a setting of the extension; None if the host did not set it.
+    pub fn setting(&self, name: &str) -> Option<&str> {
+        let setting = self
+            .root()
+            .settings()?
+            .lookup_by_key(name, |setting, key| setting.key_compare_with_value(key))?;
+        setting.value()
     }
 
     fn argument(&self, position: usize) -> Result<fb::Argument<'_>, Error> {
@@ -281,16 +266,6 @@ impl Metadata {
         };
         Ok((0..).zip(sources).map(source).collect())
     }
-
-    /// The binding of a secret type, for [`Request::secret`](crate::runtime::http::Request::secret); None if the call
-    /// site has none of this type.
-    pub fn secret(&self, secret_type: &str) -> Option<u32> {
-        let secret = self
-            .root()
-            .secrets()?
-            .lookup_by_key(secret_type, |secret, key| secret.key_compare_with_value(key))?;
-        Some(secret.binding())
-    }
 }
 
 fn invalid_argument(position: usize, problem: &str) -> Error {
@@ -327,16 +302,4 @@ pub(crate) fn write_stream(schema: &Schema, batch: Option<&RecordBatch>) -> Resu
 fn string_value(column: &dyn Array) -> Option<String> {
     let values = column.as_any().downcast_ref::<StringArray>()?;
     values.iter().next()?.map(str::to_owned)
-}
-
-/// The first value of an integer column as i64.
-fn cast_integer(column: &dyn Array) -> Option<i64> {
-    let any = column.as_any();
-    if let Some(values) = any.downcast_ref::<Int64Array>() {
-        return Some(values.value(0));
-    }
-    if let Some(values) = any.downcast_ref::<Int32Array>() {
-        return Some(values.value(0).into());
-    }
-    any.downcast_ref::<Int16Array>().map(|values| values.value(0).into())
 }

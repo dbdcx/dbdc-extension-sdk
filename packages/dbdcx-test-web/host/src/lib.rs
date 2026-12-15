@@ -134,14 +134,11 @@ impl Engine for WebEngine {
     }
 }
 
-/// HTTP through the engine's `fetch`. It applies no secrets. A request that cannot be sent gets the status 599 with the
+/// HTTP through the engine's `fetch`. A request that cannot be sent gets the status 599 with the
 /// reason as its body, like in the native test host.
 struct FetchTransport(JsEngine);
 
 async fn fetch(engine: JsEngine, request: HttpRequest) -> dbdcx_test_core::Result<HttpResponse> {
-    if request.secret.is_some() {
-        return Err(Error::new("the HTTP client of the test host applies no secrets"));
-    }
     let pair = |(name, value): (String, String)| Array::of2(&name.into(), &value.into());
     let headers: Array = request.headers.into_iter().map(pair).collect();
     let body = Uint8Array::from(request.body.as_slice());
@@ -333,7 +330,7 @@ pub fn run_call_site(
             values.push((key, value as i64));
         }
         let values: Vec<(&str, i64)> = values.iter().map(|(key, value)| (key.as_str(), *value)).collect();
-        let metadata = functions::metadata(&name, &values).map_err(to_js)?;
+        let metadata = functions::metadata(&name, &values);
         let transport = FetchTransport(js);
         let options = Options {
             kind: if scalar { Kind::Scalar } else { Kind::Table },
@@ -354,8 +351,7 @@ fn string_entries(object: &Object) -> dbdcx_test_core::Result<Vec<(String, Strin
     let entries = entries.iter().map(|entry| {
         let entry = Array::from(&entry);
         let (key, value) = (entry.get(0).as_string(), entry.get(1).as_string());
-        key.zip(value)
-            .ok_or_else(|| Error::new("a setting or a field of a secret is no string"))
+        key.zip(value).ok_or_else(|| Error::new("a setting is no string"))
     });
     entries.collect()
 }
@@ -424,38 +420,16 @@ fn external_source_files(files: &Array) -> dbdcx_test_core::Result<Vec<ExternalS
 }
 
 /// Runs a table function on the scheduler; resolves to a summary with the `rows` of the result as text. Its
-/// arguments are strings or external sources (arrays of files), its settings strings (`{name: value}`), and it can read
-/// the secrets (`{type: {scope, fields}}`).
+/// arguments are strings or external sources (arrays of files), its settings strings (`{name: value}`).
 #[wasm_bindgen(js_name = runTableCall)]
-pub fn run_table_call(
-    js: JsEngine,
-    name: String,
-    arguments: Array,
-    settings: Object,
-    secrets: Object,
-    parallelism: u32,
-) -> Promise {
+pub fn run_table_call(js: JsEngine, name: String, arguments: Array, settings: Object, parallelism: u32) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
             let settings = string_entries(&settings)?;
-            let mut bindings = Vec::new();
-            for (binding, entry) in (1..).zip(Object::entries(&secrets).iter()) {
-                let entry = Array::from(&entry);
-                let get = |key: &str| Reflect::get(&entry.get(1), &key.into()).map_err(js_error);
-                let scope = get("scope")?.as_string().unwrap_or_default();
-                let fields = string_entries(&Object::from(get("fields")?))?;
-                let imports = &engine.extension.imports;
-                imports.secrets()?.bind(binding, &scope, &borrowed(&fields));
-                bindings.push((entry.get(0).as_string().unwrap_or_default(), binding));
-            }
             let strings: Vec<String> = arguments.iter().filter_map(|argument| argument.as_string()).collect();
             let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
-            let bindings: Vec<(&str, u32)> = bindings
-                .iter()
-                .map(|(name, binding)| (name.as_str(), *binding))
-                .collect();
-            let mut metadata = functions::table_metadata(&name, &strings, &borrowed(&settings), &bindings)?;
+            let mut metadata = functions::table_metadata(&name, &strings, &borrowed(&settings))?;
             for (position, argument) in arguments.iter().enumerate() {
                 if argument.is_string() {
                     continue;
@@ -495,7 +469,7 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
                 scalar: false,
                 inputs: vec![],
             });
-            let metadata = functions::metadata("fetch_around_task", &[])?;
+            let metadata = functions::metadata("fetch_around_task", &[]);
             let call = engine.create(0, Create::Executor(Kind::Table, metadata)).await?;
             let status = engine.start(0, call).await?;
             let Some(Wait::Http(_)) = status.wait() else {

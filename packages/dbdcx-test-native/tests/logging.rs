@@ -15,7 +15,7 @@ use common::{GatedPages, load, try_run};
 fn the_planner_the_executor_and_workers_log() {
     let runtime = load("logging", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
-    let call = table_metadata("log", &["naïve"], &[], &[]).unwrap();
+    let call = table_metadata("log", &["naïve"], &[]).unwrap();
     try_run(&pool, &GatedPages::new(0), &call, 1, &[]).unwrap();
     let logs = runtime.imports().logs().unwrap().clone();
     let events: Vec<_> = logs

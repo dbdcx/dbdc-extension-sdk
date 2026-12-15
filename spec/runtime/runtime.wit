@@ -151,17 +151,13 @@ interface http {
         /// Names may repeat.
         headers: list<tuple<string, string>>,
         body: option<list<u8>>,
-        /// A secret binding of the call; the host applies the secret.
-        secret: option<u32>,
     }
     /// Why `start` did not start a request.
     enum start-error {
         /// The request is invalid, e.g. beyond a limit.
         failed,
-        /// The origin is not granted, or the URL is outside the secret's scope.
+        /// The origin is not granted.
         denied,
-        /// The binding has no secret that matches the URL.
-        no-secret,
     }
     /// The beginning of a response.
     record response {
@@ -202,25 +198,6 @@ interface http {
 
     /// Releases the request and cancels what is left of it. Called once for every request that was started.
     close: func(id: u32);
-}
-
-/// Implemented by the host: the fields of secrets that the extension may read.
-interface secrets {
-    /// What `read` returns.
-    variant value {
-        /// The value.
-        read(string),
-        /// The binding has no secret, or none that matches the URL.
-        no-secret,
-        /// The secret may not be read by the extension: its type or its creator does not allow it.
-        not-readable,
-        /// The secret has no field with this name.
-        unknown-field,
-    }
-
-    /// Returns a field of a secret. The binding is from the metadata; `url` selects the secret if the binding is not
-    /// explicit.
-    read: func(binding: u32, field: string, url: option<string>) -> value;
 }
 
 /// Implemented by the host: reads the external sources that a call got as an argument, e.g. files in S3. The host keeps

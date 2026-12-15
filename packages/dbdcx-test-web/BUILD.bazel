@@ -48,7 +48,7 @@ EXTENSIONS = [
     "lifecycle",
     "logging",
     "scheduler",
-    "secrets",
+    "settings",
     "simple",
 ]
 

@@ -4,7 +4,7 @@
 import { assert, assertEqual } from './assert';
 import { type RunSummary, TestHost } from './index';
 import { runMocha } from './mocha';
-import type { Secret, TableArgument } from './protocol';
+import type { TableArgument } from './protocol';
 
 /// A call of a table function of the extension.
 export interface TableCall {
@@ -12,8 +12,6 @@ export interface TableCall {
     name: string;
     arguments?: TableArgument[];
     settings?: Record<string, string>;
-    /// By their type; the extension can read them
-    secrets?: Record<string, Secret>;
     /// The instances of the extension, each in a Web Worker; 3 by default
     instances?: number;
     /// The most workers at a time; 8 by default
@@ -49,7 +47,6 @@ runMocha(async () => {
             parallelism: 8,
             arguments: [],
             settings: {},
-            secrets: {},
             ...call,
         });
     const context: TestContext = { run, server, assert, assertEqual };

@@ -83,12 +83,6 @@ export function decode(data: SharedArrayBuffer, length: number): unknown {
     });
 }
 
-/// A secret that the extension can read, for URLs that start with the scope.
-export interface Secret {
-    scope: string;
-    fields: Record<string, string>;
-}
-
 /// A file of an argument with external sources, which the host reads for the extension.
 export interface ExternalSourceFile {
     path: string;

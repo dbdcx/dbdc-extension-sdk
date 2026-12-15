@@ -137,22 +137,21 @@ describe('the host module', () => {
         assert(error?.includes('no table function named'), `the error is ${error}`);
     });
 
-    it('runs a call with strings and secrets and returns rows', async () => {
-        const call = (url: string) =>
+    it('runs a call with strings and string settings and returns rows', async () => {
+        const call = (name: string) =>
             host.run<{ columns: string[]; rows: (string | null)[][] }>('runTableCall', {
-                extension: extension('secrets'),
+                extension: extension('settings'),
                 base,
                 instances: 2,
-                name: 'read_secret',
-                arguments: ['token', url],
-                settings: {},
-                secrets: { credentials: { scope: 'https://example.com/', fields: { token: 'secret' } } },
+                name: 'read_setting',
+                arguments: [name],
+                settings: { region: 'eu', endpoint: 'https://example.com' },
                 parallelism: 1,
             });
-        const result = await call('https://example.com/login');
-        assertEqual([result.columns, result.rows], [['value'], [['secret'], [null]]], 'the field and a NULL');
-        const refused = await call('https://example.org/login').catch((error: Error) => error.message);
-        assert(String(refused).includes('cannot be read'), `outside the scope: ${refused}`);
+        const result = await call('endpoint');
+        assertEqual([result.columns, result.rows], [['value'], [['https://example.com'], [null]]], 'the value and a NULL');
+        const missing = await call('token').catch((error: Error) => error.message);
+        assert(String(missing).includes('the setting token is not set'), `a setting that is not set: ${missing}`);
     });
 
     it('keeps what the extension logs', async () => {
@@ -163,7 +162,6 @@ describe('the host module', () => {
             name: 'log',
             arguments: ['naïve'],
             settings: {},
-            secrets: {},
             parallelism: 1,
         });
         const logs = [
@@ -185,7 +183,6 @@ describe('the host module', () => {
                 name,
                 arguments: args,
                 settings: {},
-                secrets: {},
                 parallelism: 2,
             });
         const long = '0123456789'.repeat(10_000);

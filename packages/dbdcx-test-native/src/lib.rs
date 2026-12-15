@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Wake, Waker};
 
 use dbdcx_test_core::functions::Kind;
-use dbdcx_test_core::{Create, ExternalSourceTable, Handle, HttpTable, Imports, SecretTable};
+use dbdcx_test_core::{Create, ExternalSourceTable, Handle, HttpTable, Imports};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceAny, ResourceTable};
 use wasmtime::error::Context;
 use wasmtime::{Config, Engine, Result, Store, format_err};
@@ -138,11 +138,6 @@ impl Runtime {
     /// The HTTP requests of the runtime (`dbdcx:runtime/http`).
     pub fn http(&self) -> &Mutex<HttpTable> {
         &self.imports.http
-    }
-
-    /// The secrets that the extension can read (`dbdcx:runtime/secrets`).
-    pub fn secrets(&self) -> &Mutex<SecretTable> {
-        &self.imports.secrets
     }
 
     /// The external sources that the extension can read (`dbdcx:runtime/external-sources`).

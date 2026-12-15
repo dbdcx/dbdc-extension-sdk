@@ -193,29 +193,6 @@ stateDiagram-v2
     Waiting --> [*]
 ```
 
-## HTTP With A Secret
-
-The extension names a secret binding; the host resolves the user's secret and adds the credentials. The values never
-enter guest memory.
-
-```mermaid
-sequenceDiagram
-    participant R as Runtime
-    participant H as Host
-    participant S as Secrets of the host
-    participant API as https://api.example.com
-    R->>H: http.start(binding 3, GET https://api.example.com/v1/items)
-    H->>S: binding 3 → secret of type ext.api_key, longest scope match for the URL
-    S-->>H: secret "team_key", scope https://api.example.com/v1/
-    H->>H: URL within scope and granted origins
-    H->>API: GET /v1/items, Authorization: Bearer ••••
-    H-->>R: request id
-    R-->>H: the call returns waiting(http request)
-    API-->>H: 200
-    H->>R: the function's -resume
-    R->>H: http.get-response, http.read-body, http.close
-```
-
 ## An External Source
 
 The user names the file in the call; the host resolves it and keeps the credentials. The extension sees a binding and a

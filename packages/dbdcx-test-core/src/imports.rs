@@ -6,13 +6,12 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::execution::{Caller, ExecutionTable, MAIN};
 use crate::types::{LogEvent, LogLevel};
-use crate::{Error, ExternalSourceTable, HttpTable, Result, SecretTable};
+use crate::{Error, ExternalSourceTable, HttpTable, Result};
 
 /// The tables of a runtime, and who runs on each of its instances.
 #[derive(Default)]
 pub struct Imports {
     pub http: Mutex<HttpTable>,
-    pub secrets: Mutex<SecretTable>,
     pub external_sources: Mutex<ExternalSourceTable>,
     pub execution: Mutex<ExecutionTable>,
     /// What the extension logged (`dbdcx:runtime/logging`), in order
@@ -28,10 +27,6 @@ fn lock<T>(table: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 impl Imports {
     pub fn http(&self) -> Result<MutexGuard<'_, HttpTable>> {
         lock(&self.http)
-    }
-
-    pub fn secrets(&self) -> Result<MutexGuard<'_, SecretTable>> {
-        lock(&self.secrets)
     }
 
     pub fn external_sources(&self) -> Result<MutexGuard<'_, ExternalSourceTable>> {

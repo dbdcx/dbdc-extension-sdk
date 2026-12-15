@@ -11,8 +11,6 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// A secret binding of the call site, or 0 for none; the host applies the secret.
-    pub secret: u32,
 }
 
 impl Request {
@@ -102,20 +100,17 @@ fn start(request: Request) -> Result<Started, Error> {
         url,
         headers,
         body,
-        secret,
     } = request;
     let started = http::start(&http::Request {
         method,
         url,
         headers,
         body: (!body.is_empty()).then_some(body),
-        secret: (secret != 0).then_some(secret),
     });
     match started {
         Ok(id) => Ok(Started { id }),
         Err(StartError::Failed) => Err(Error::new("the HTTP request failed to start")),
         Err(StartError::Denied) => Err(Error::new("the HTTP request was denied")),
-        Err(StartError::NoSecret) => Err(Error::new("no secret matches the HTTP request")),
     }
 }
 

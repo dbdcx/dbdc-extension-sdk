@@ -17,7 +17,6 @@ Result<uint32_t> start(const Request& request) {
         .url = detail::lower_text(request.url),
         .headers = {headers.data(), headers.size()},
         .body = {!request.body.empty(), detail::lend(request.body)},
-        .secret = {request.secret != 0, request.secret},
     };
     uint32_t id = 0;
     dbdcx_runtime_http_start_error_t error{};
@@ -25,8 +24,6 @@ Result<uint32_t> start(const Request& request) {
     switch (error) {
         case DBDCX_RUNTIME_HTTP_START_ERROR_DENIED:
             return fail("the HTTP request was denied");
-        case DBDCX_RUNTIME_HTTP_START_ERROR_NO_SECRET:
-            return fail("no secret matches the HTTP request");
         default:
             return fail("the HTTP request failed to start");
     }

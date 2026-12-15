@@ -1,4 +1,4 @@
-// The documents that every capability of dbdcx 0.1.0 shares: the extension manifest, and secrets and external sources
+// The documents that every capability of dbdcx 0.1.0 shares: the extension manifest, and settings and external sources
 // at a call site. Types and values are Arrow (functions contract, Arrow). Normative description:
 // docs/contract/runtime/v0.1.0.md
 
@@ -7,88 +7,51 @@ namespace dbdcx.runtime;
 // ---------------------------------------------------------------------------------------------------------------------
 // Manifest: the custom section `dbdcx-manifest`, read by the host without running the extension
 
+/// A capability that the extension implements, e.g. functions.
 table Capability {
-    /// E.g. "functions".
+    /// The name of the capability, e.g. "functions".
     name: string;
     /// The capability contract version, e.g. "0.1.0".
     version: string;
 }
 
-enum SettingScope : ubyte {
-    /// Set per session; a session value overrides the global one.
-    Session,
-    /// Set for every session, by an administrator.
-    Global,
-}
-
-/// A configuration option of the extension, set by users as `<extension>.<name>`. Its type and default are the field
-/// of the same name in `Manifest.setting_defaults`.
+/// A configuration option of the extension. The host sets it to a string, as `<id>.<name>` with the id of the
+/// extension.
 table SettingDescriptor {
+    /// Unique among the settings of the extension, e.g. "max_rows": lowercase letters, digits and underscores, starting
+    /// with a letter.
     name: string;
+    /// What the setting does and which values it takes, for users.
     description: string;
-    scope: SettingScope;
 }
 
-table SecretField {
-    name: string;
-    description: string;
-    /// Sensitive fields are never shown, logged or exported in clear text.
-    sensitive: bool;
-    required: bool;
-}
-
-/// A parameter of an HTTP authentication; `{field}` in the value is the value of that field of the secret.
-table AuthParameter {
-    key: string (key);
-    value: string;
-}
-
-/// How the host applies a secret to an HTTP request: a scheme that the host implements and its parameters, e.g.
-/// `header` {name: "Authorization", value: "Bearer {token}"}, `query` {name, value}, `basic` {user, password},
-/// `aws-sigv4` {access_key, secret_key, region, service}.
-table HttpAuth {
-    scheme: string;
-    parameters: [AuthParameter];
-}
-
-/// A kind of credential the extension uses, created by users as secrets of type `<extension>.<name>`.
-table SecretType {
-    name: string;
-    description: string;
-    fields: [SecretField];
-    /// Providers that can produce the fields, e.g. "config", "environment", "oauth2".
-    providers: [string];
-    /// How the host applies a secret of this type to an HTTP request; all entries apply in order.
-    http_auth: [HttpAuth];
-    /// Whether the extension may read the fields (dbdcx:runtime/secrets). Secrets must also allow it.
-    readable: bool;
-}
-
+/// What the host knows of an extension before it runs it.
 table Manifest {
-    /// The extension's name, the prefix of its settings and secret types.
-    name: string;
+    /// A short identifier, e.g. "xlsx": lowercase letters, digits and underscores, starting with a letter.
+    id: string;
+    /// What users see, e.g. "Excel Files".
+    title: string;
+    /// What the extension does, in a sentence or two.
+    description: string;
+    /// The version of the extension, e.g. "1.2.0".
     version: string;
+    /// Every capability that the extension implements; it exports the interfaces of each.
     capabilities: [Capability];
+    /// The settings that the host can set for the extension.
     settings: [SettingDescriptor];
-    /// Arrow IPC stream: one field per setting (its type) and one row (its default; NULL if none).
-    setting_defaults: [ubyte];
-    secret_types: [SecretType];
 }
 
 root_type Manifest;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Secrets at a call site, in the metadata of capabilities
+// Settings at a call site, in the metadata of capabilities
 
-/// A secret type the call site may use. The extension passes `binding` to dbdcx:runtime/http and dbdcx:runtime/secrets;
-/// it never learns the secret's name or values unless it reads them.
-table SecretBinding {
-    /// The secret type, without the extension prefix.
-    type: string (key);
-    /// Nonzero id, valid for the planning operation or the execution whose metadata holds it.
-    binding: uint;
-    /// Set when the user named a secret for the call; otherwise the host resolves one per request.
-    explicit: bool;
+/// A setting that the host set, with its value.
+table Setting {
+    /// The name of a setting of the manifest, without the id of the extension.
+    name: string (key);
+    /// The value that the host set; the extension parses and checks it.
+    value: string;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

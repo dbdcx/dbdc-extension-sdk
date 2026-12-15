@@ -48,27 +48,23 @@ pub enum Kind {
     Table,
 }
 
-/// The metadata of a call site: the selector and integer settings.
-pub fn metadata(name: &str, settings: &[(&str, i64)]) -> Result<Vec<u8>> {
+/// The metadata of a call site: the selector and settings that are integers, as their text.
+pub fn metadata(name: &str, settings: &[(&str, i64)]) -> Vec<u8> {
     let mut metadata = fb::MetadataT::default();
     metadata.name = Some(name.to_owned());
-    metadata.settings = Some(one_row(settings)?);
-    Ok(encode_metadata(&metadata))
+    let settings = settings.iter().map(|(name, value)| (*name, value.to_string()));
+    metadata.settings = Some(settings_of(settings));
+    encode_metadata(&metadata)
 }
 
-/// The metadata of a table function call with constant string arguments, string settings and the bindings of secret
-/// types.
-pub fn table_metadata(
-    name: &str,
-    arguments: &[&str],
-    settings: &[(&str, &str)],
-    secrets: &[(&str, u32)],
-) -> Result<Vec<u8>> {
+/// The metadata of a table function call with constant string arguments and settings.
+pub fn table_metadata(name: &str, arguments: &[&str], settings: &[(&str, &str)]) -> Result<Vec<u8>> {
     let mut metadata = fb::MetadataT::default();
     metadata.name = Some(name.to_owned());
     let values: Vec<_> = arguments.iter().map(|value| ("argument", *value)).collect();
     metadata.scalar_arguments = Some(one_string_row(&values)?);
-    metadata.settings = Some(one_string_row(settings)?);
+    let settings = settings.iter().map(|(name, value)| (*name, (*value).to_owned()));
+    metadata.settings = Some(settings_of(settings));
     let arguments = (0..arguments.len()).map(|field| {
         let mut argument = fb::ScalarArgumentT::default();
         argument.field = field as u32;
@@ -78,17 +74,21 @@ pub fn table_metadata(
         argument_of(fb::ArgumentDataT::ScalarArgument(Box::new(argument)))
     });
     metadata.arguments = Some(arguments.collect());
-    let secrets = secrets.iter().map(|(secret_type, binding)| {
-        let mut secret = runtime::SecretBindingT::default();
-        secret.type_ = (*secret_type).to_owned();
-        secret.binding = *binding;
-        secret
-    });
-    // A table by key: sorted
-    let mut secrets: Vec<_> = secrets.collect();
-    secrets.sort_by(|a, b| a.type_.cmp(&b.type_));
-    metadata.secrets = Some(secrets);
     Ok(encode_metadata(&metadata))
+}
+
+/// The settings of the metadata: a table by key, so sorted by name.
+fn settings_of<'a>(settings: impl Iterator<Item = (&'a str, String)>) -> Vec<runtime::SettingT> {
+    let mut settings: Vec<_> = settings
+        .map(|(name, value)| {
+            let mut setting = runtime::SettingT::default();
+            setting.name = name.to_owned();
+            setting.value = Some(value);
+            setting
+        })
+        .collect();
+    settings.sort_by(|a, b| a.name.cmp(&b.name));
+    settings
 }
 
 /// The same metadata with a source set inserted at this position of its arguments; None if its sources are not known
@@ -251,13 +251,7 @@ fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
     Ok(stream)
 }
 
-/// An Arrow IPC stream with one non-null BigInt column per value and one row.
-pub fn one_row(values: &[(&str, i64)]) -> Result<Vec<u8>> {
-    let column = |value: i64| Arc::new(Int64Array::from(vec![value])) as ArrayRef;
-    row(values.iter().map(|(name, value)| (*name, column(*value))))
-}
-
-/// The same with Varchar columns.
+/// An Arrow IPC stream with one non-null Varchar column per value and one row.
 fn one_string_row(values: &[(&str, &str)]) -> Result<Vec<u8>> {
     let column = |value: &str| Arc::new(StringArray::from(vec![value])) as ArrayRef;
     row(values.iter().map(|(name, value)| (*name, column(value))))

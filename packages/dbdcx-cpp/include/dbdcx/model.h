@@ -48,8 +48,7 @@ struct Description {
     /// What the progress counts that the function reports
     Unit progress = Unit::None;
     /// What the execution needs of planning, for `Metadata::plan_data`, e.g. the columns that were inferred. It may be
-    /// cached with the plan and used in other runtimes of the same extension version: no handles, bindings or secret
-    /// values.
+    /// cached with the plan and used in other runtimes of the same extension version: no handles or bindings.
     std::optional<Buffer> plan_data = {};
 
     /// A description with these output columns, without table inputs, metrics and plan data.
@@ -76,12 +75,8 @@ class Metadata {
     std::string_view name() const;
     /// In the execution: the plan data of the description; none if it has none.
     std::optional<Buffer> plan_data() const;
-    /// The settings in effect for the call site: one row, one column per setting.
-    Result<std::optional<Array>> settings() const;
-    /// An integer setting; none if it is missing, NULL or not an integer.
-    std::optional<int64_t> setting_int(std::string_view name) const;
-    /// A string setting; none if it is missing, NULL or not a string.
-    std::optional<std::string> setting_string(std::string_view name) const;
+    /// The value of a setting of the extension; none if the host did not set it.
+    std::optional<std::string> setting(const char* name) const;
 
     /// The value of the string argument at this position of the call; an error if it is missing, NULL, not a string or
     /// not known yet.
@@ -90,8 +85,6 @@ class Metadata {
     /// `HostContext::stream_external_source`; an error if the argument is missing, not a source or not known yet. They
     /// are valid for this planning operation or this execution, which gets its own.
     Result<std::vector<ExternalSource>> external_sources(size_t position) const;
-    /// The binding of a secret type, for `http::Request::secret`; none if the call site has none of this type.
-    std::optional<uint32_t> secret(const char* type) const;
 
    private:
     explicit Metadata(Buffer bytes) : bytes_(std::move(bytes)) {}

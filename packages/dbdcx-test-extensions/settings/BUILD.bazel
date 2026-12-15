@@ -1,11 +1,11 @@
 load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
 
-# Reads a field of a secret
+# Reads a setting
 dbdcx_rust(
-    name = "secrets",
+    name = "settings",
     srcs = ["src/lib.rs"],
-    crate_name = "dbdcx_secrets",
+    crate_name = "dbdcx_settings",
     visibility = ["//visibility:public"],
     deps = [
         "@crates//:arrow-array",

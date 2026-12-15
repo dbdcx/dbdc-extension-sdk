@@ -16,15 +16,6 @@ bool HostContext::should_yield() const { return dbdcx_runtime_scheduler_should_y
 
 Future<void> HostContext::yield_now() const { co_await Suspension({{Wait::Turn}}); }
 
-Result<std::string> HostContext::read_secret(uint32_t binding, std::string_view field, std::string_view url) const {
-    auto field_name = detail::lower_text(field);
-    auto for_url = detail::lower_text(url);
-    dbdcx_runtime_secrets_value_t value;
-    dbdcx_runtime_secrets_read(binding, &field_name, &for_url, &value);
-    if (value.tag == DBDCX_RUNTIME_SECRETS_VALUE_READ) return detail::take_text(value.val.read);
-    return fail("the field " + std::string(field) + " of the secret for " + std::string(url) + " cannot be read");
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Reports
 

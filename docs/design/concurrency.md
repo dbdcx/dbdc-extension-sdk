@@ -98,7 +98,7 @@ waiting call blocks nothing and can be canceled safely.
 The browser test host maps the same model onto Web Workers:
 
 - jco transpiles the component at build time into core modules and the JavaScript that instantiates them.
-- The **host worker** runs the host module (the scheduler) and owns the tables of HTTP, secrets and external sources.
+- The **host worker** runs the host module (the scheduler) and owns the tables of HTTP and external sources.
 - Each **instance worker** runs one instance of the extension, with the WASI shim of `@bytecodealliance/preview2-shim`.
 - A call is a message to an instance worker; calls in different workers run in parallel.
 - The extension's imports are synchronous, but the tables are in the host worker: the instance worker posts the call

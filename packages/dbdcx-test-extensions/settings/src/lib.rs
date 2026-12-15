@@ -1,4 +1,4 @@
-//! A function that reads a field of a secret.
+//! A function that reads a setting.
 
 use std::sync::Arc;
 
@@ -8,19 +8,19 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
 
-/// Reads the field in its first argument, of the secret of type `credentials` for the URL in its second, and emits two
-/// rows: the value and a NULL.
-pub struct ReadSecret;
+/// Reads the setting named in its first argument, and emits two rows: the value and a NULL.
+pub struct ReadSetting;
 
-impl Function for ReadSecret {
+impl Function for ReadSetting {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Utf8, true)]))
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let (field, url) = (metadata.string_argument(0)?, metadata.string_argument(1)?);
-        let binding = metadata.secret("credentials").ok_or("the call has no credentials")?;
-        let value = scheduler.read_secret(binding, &field, &url)?;
+        let name = metadata.string_argument(0)?;
+        let value = metadata
+            .setting(&name)
+            .ok_or_else(|| Error::new(format!("the setting {name} is not set")))?;
         scheduler
             .schedule_task(&mut Task::new(emit_value).produces_output().constant_state(value))
             .await
@@ -36,5 +36,5 @@ async fn emit_value(value: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Erro
 }
 
 dbdcx::export! {
-    table "read_secret" => ReadSecret,
+    table "read_setting" => ReadSetting,
 }

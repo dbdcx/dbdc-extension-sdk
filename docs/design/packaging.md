@@ -13,7 +13,7 @@ xlsx.wasm                         a component: the extension
 ├── imports                       dbdcx:runtime/tasks, http, …, dbdcx:functions/execution, and WASI 0.2
 ├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function
 ├── core modules                  the module that the language built, and those of the WASI adapter
-└── section "dbdcx-manifest"      a FlatBuffer: name, version, capabilities, settings, secret types
+└── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, settings
 ```
 
 A component imports only the interfaces that it uses: an extension without HTTP does not import `dbdcx:runtime/http`.

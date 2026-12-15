@@ -23,7 +23,7 @@ load("//bazel:lint.bzl", "clang_format_test")
         "logging",
         "preemption",
         "scheduler",
-        "secrets",
+        "settings",
         "simple",
     ]
 ]

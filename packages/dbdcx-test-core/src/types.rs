@@ -58,7 +58,6 @@ pub struct LogEvent {
 pub enum StartError {
     Failed,
     Denied,
-    NoSecret,
 }
 
 /// What `http.get-response` returns.
@@ -79,15 +78,6 @@ pub enum BodyState {
     Read(Vec<u8>),
     End,
     Failed,
-}
-
-/// What `secrets.read` returns.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SecretValue {
-    Read(String),
-    NoSecret,
-    NotReadable,
-    UnknownField,
 }
 
 /// Why something of an external source failed.

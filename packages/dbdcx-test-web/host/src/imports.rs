@@ -3,8 +3,7 @@
 //! `dbdcx:runtime/scheduler` is in the instance worker, which reads the yield flag itself.
 
 use dbdcx_test_core::types::{
-    BodyState, LogLevel, MorselState, NextState, OpenState, ReadState, ResponseState, SecretValue, SizeState,
-    SkipState, StartError,
+    BodyState, LogLevel, MorselState, NextState, OpenState, ReadState, ResponseState, SizeState, SkipState, StartError,
 };
 use dbdcx_test_core::{Error, HttpRequest, Imports, Result};
 use js_sys::Array;
@@ -65,13 +64,11 @@ pub(crate) fn call(imports: &Imports, instance: usize, name: &str, args: &Array)
                 url: string(&get("url")?)?,
                 headers: list(&get("headers")?, pair)?,
                 body: option(&get("body")?, bytes)?.unwrap_or_default(),
-                secret: option(&get("secret")?, u32)?,
             };
             return Ok(match imports.http()?.start(request) {
                 Ok(id) => Ok(id.into()),
                 Err(StartError::Failed) => Err("failed".into()),
                 Err(StartError::Denied) => Err("denied".into()),
-                Err(StartError::NoSecret) => Err("no-secret".into()),
             });
         }
         ("dbdcx:runtime/http", "get-response") => match imports.http()?.get_response(u32(&arg(0))?) {
@@ -93,18 +90,6 @@ pub(crate) fn call(imports: &Imports, instance: usize, name: &str, args: &Array)
         ("dbdcx:runtime/http", "close") => {
             imports.http()?.close(u32(&arg(0))?);
             JsValue::UNDEFINED
-        }
-        ("dbdcx:runtime/secrets", "read") => {
-            let url = option(&arg(2), string)?;
-            match imports
-                .secrets()?
-                .read(u32(&arg(0))?, &string(&arg(1))?, url.as_deref())
-            {
-                SecretValue::Read(value) => variant("read", Some(value.into())),
-                SecretValue::NoSecret => case("no-secret"),
-                SecretValue::NotReadable => case("not-readable"),
-                SecretValue::UnknownField => case("unknown-field"),
-            }
         }
         ("dbdcx:runtime/external-sources", function) => external_source(imports, function, args)?,
         _ => return Err(Error::new(format!("the host has no function {name}"))),

@@ -19,8 +19,6 @@ struct Request {
     /// Names may repeat.
     std::vector<std::pair<std::string, std::string>> headers = {};
     Buffer body = {};
-    /// A secret binding of the call site, or 0 for none; the host applies the secret.
-    uint32_t secret = 0;
 };
 
 struct Response {

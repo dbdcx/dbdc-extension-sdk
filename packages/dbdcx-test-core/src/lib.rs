@@ -5,7 +5,6 @@
 //! - [`ExecutionTable`]: the host side of `dbdcx:runtime/tasks` and `dbdcx:functions/execution`: the task that runs, its
 //!   work, and what the executor, the workers and the morsel generator returned.
 //! - [`HttpTable`]: the host side of `dbdcx:runtime/http`, independent of how requests are sent.
-//! - [`SecretTable`]: the host side of `dbdcx:runtime/secrets`.
 //! - [`ExternalSourceTable`]: the host side of `dbdcx:runtime/external-sources`, on files in memory.
 //! - [`Imports`]: these tables, what the extension logged, and who runs on each instance. `dbdcx:runtime/scheduler` is
 //!   up to the engine, which knows its instances.
@@ -23,7 +22,6 @@ pub mod functions;
 mod http;
 mod imports;
 pub mod scheduler;
-mod secrets;
 pub mod types;
 
 pub use engine::{Call, Create, Engine, Handle};
@@ -34,5 +32,4 @@ pub use functions::Status;
 pub use http::{HttpRequest, HttpResponse, HttpTable};
 pub use imports::Imports;
 pub use scheduler::{Host, Transport};
-pub use secrets::SecretTable;
 pub use types::{Report, Wait};

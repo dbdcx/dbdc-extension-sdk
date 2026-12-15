@@ -1,7 +1,7 @@
 //! dbdcx: the SDK for WebAssembly extensions.
 //!
 //! The contracts in `docs/contract/` are normative. `runtime` implements the guest side of the runtime contract
-//! (calls that wait, HTTP, secrets, external sources, logging), `functions` the functions capability. Events for the
+//! (calls that wait, HTTP, external sources, logging), `functions` the functions capability. Events for the
 //! log of the host go through [`runtime::logging`], also what the extension and its dependencies log with the macros of
 //! [`log`]. The interfaces are in `spec/*/*.wit`.
 

@@ -25,7 +25,6 @@ let lastHandle = 0;
 const HOST_FUNCTIONS: Record<string, Record<string, string>> = {
     'dbdcx:runtime/tasks': { produceMorsel: 'produce-morsel', takeResult: 'take-result' },
     'dbdcx:runtime/http': { start: 'start', getResponse: 'get-response', readBody: 'read-body', close: 'close' },
-    'dbdcx:runtime/secrets': { read: 'read' },
     'dbdcx:runtime/logging': { log: 'log' },
     'dbdcx:functions/execution': { reportMetrics: 'report-metrics' },
 };

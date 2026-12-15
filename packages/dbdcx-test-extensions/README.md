@@ -10,7 +10,7 @@ as jco transpiled them. Each extension covers one topic, so a test loads only wh
 - `logging`: logs at every level while the call is planned, in `run` and in a worker
 - `preemption`: a function that spins without suspending
 - `scheduler`: workers that wait on HTTP and for a yield request, read the state of their task, return results and fail
-- `secrets`: reads a field of a secret
+- `settings`: reads a setting
 - `simple`: scalar functions, and a table function without inputs, with Arrow outputs
 
 `cpp/` has the same extensions in C++, with the same functions. Both test hosts run the same tests on them: the tests

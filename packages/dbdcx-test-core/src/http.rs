@@ -16,8 +16,6 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// The secret binding to apply
-    pub secret: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

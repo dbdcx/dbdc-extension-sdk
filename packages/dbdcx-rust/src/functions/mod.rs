@@ -110,10 +110,10 @@ use crate::bindings::dbdcx::functions::execution;
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
+use crate::runtime::Error;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
 use crate::runtime::task::{self, Operation};
-use crate::runtime::{Error, secrets};
 
 /// A table function with any number of inputs. Scalar functions are a [`ScalarFunction`].
 pub trait Function: 'static {
@@ -171,13 +171,6 @@ impl HostContext {
     /// Opens an external source to read it from its beginning to its end, also if it has no random access.
     pub async fn stream_external_source(&self, source: &ExternalSource) -> Result<ExternalSourceStream, Error> {
         external_sources::stream(source).await
-    }
-
-    /// Reads a field of a secret, e.g. for a login whose request body holds it; the type of the secret and the secret
-    /// must be readable. `binding` is from [`Metadata::secret`], `url` is what the value is used for: it selects the
-    /// secret unless the user named one. Prefer [`Request::secret`], which keeps the value out of the extension.
-    pub fn read_secret(&self, binding: u32, field: &str, url: &str) -> Result<String, Error> {
-        secrets::read(binding, field, url)
     }
 }
 

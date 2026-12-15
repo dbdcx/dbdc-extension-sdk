@@ -6,7 +6,7 @@ use std::pin::Pin;
 use dbdcx_test_core::{Error, HttpRequest, HttpResponse, Result, Transport};
 use ureq::{Agent, http};
 
-/// Sends requests as they are: it follows no redirects, decodes no bodies and applies no secrets. A request that cannot
+/// Sends requests as they are: it follows no redirects, decodes no bodies. A request that cannot
 /// be sent gets the status 599 with the reason as its body, like in the browser test host.
 pub struct HttpClient(Agent);
 
@@ -22,9 +22,6 @@ impl Default for HttpClient {
 }
 
 fn send(agent: &Agent, request: &HttpRequest) -> Result<HttpResponse> {
-    if request.secret.is_some() {
-        return Err(Error::new("the HTTP client of the test host applies no secrets"));
-    }
     let mut builder = http::Request::builder()
         .method(request.method.as_str())
         .uri(&request.url);

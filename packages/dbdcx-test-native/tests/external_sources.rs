@@ -16,7 +16,7 @@ const BINDING: u32 = 7;
 fn call(runtime: &Runtime, name: &str, sources: Option<&[ExternalSourceFile]>, arguments: &[&str]) -> Vec<u8> {
     let table = runtime.external_sources();
     table.lock().unwrap().bind(BINDING, sources.map(<[_]>::to_vec));
-    let metadata = table_metadata(name, arguments, &[], &[]).unwrap();
+    let metadata = table_metadata(name, arguments, &[]).unwrap();
     with_external_sources(&metadata, 0, BINDING, sources).unwrap()
 }
 
@@ -143,7 +143,7 @@ fn arguments_are_checked() {
         "{error}"
     );
     let runtime = load("external_sources", RuntimeOptions::default());
-    let string = table_metadata("read_external_sources", &["s3://bucket/a"], &[], &[]).unwrap();
+    let string = table_metadata("read_external_sources", &["s3://bucket/a"], &[]).unwrap();
     let error = run(&runtime, &string, 1).unwrap_err();
     assert!(error.0.contains("argument 1 is not an external source"), "{error}");
 }

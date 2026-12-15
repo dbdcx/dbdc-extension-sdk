@@ -67,11 +67,6 @@ class HostContext {
     Future<ExternalSourceStream> stream_external_source(const ExternalSource& source) const {
         return detail::open_stream(source);
     }
-
-    /// Reads a field of a secret, e.g. for a login whose request body holds it; the type of the secret and the secret
-    /// must be readable. `binding` is from `Metadata::secret`, `url` is what the value is used for: it selects the
-    /// secret unless the user named one. Prefer `http::Request::secret`, which keeps the value out of the extension.
-    Result<std::string> read_secret(uint32_t binding, std::string_view field, std::string_view url) const;
 };
 
 /// What the execution reports. The host gets the reports with the next morsel, batch or task, or with `report`.

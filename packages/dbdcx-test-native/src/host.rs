@@ -15,7 +15,6 @@ use crate::bindings::dbdcx::runtime::external_sources::{
 };
 use crate::bindings::dbdcx::runtime::http::{self, BodyState, Request, Response, ResponseState, StartError};
 use crate::bindings::dbdcx::runtime::logging::{self, Level};
-use crate::bindings::dbdcx::runtime::secrets::{self, Value};
 use crate::bindings::dbdcx::runtime::{scheduler, tasks, types as runtime};
 use crate::convert;
 
@@ -75,13 +74,11 @@ impl http::Host for State {
             url: request.url,
             headers: request.headers,
             body: request.body.unwrap_or_default(),
-            secret: request.secret,
         };
         let started = trap(self.imports.http())?.start(request);
         Ok(started.map_err(|error| match error {
             types::StartError::Failed => StartError::Failed,
             types::StartError::Denied => StartError::Denied,
-            types::StartError::NoSecret => StartError::NoSecret,
         }))
     }
 
@@ -105,19 +102,6 @@ impl http::Host for State {
     fn close(&mut self, id: u32) -> Result<()> {
         trap(self.imports.http())?.close(id);
         Ok(())
-    }
-}
-
-impl secrets::Host for State {
-    fn read(&mut self, binding: u32, field: String, url: Option<String>) -> Result<Value> {
-        Ok(
-            match trap(self.imports.secrets())?.read(binding, &field, url.as_deref()) {
-                types::SecretValue::Read(value) => Value::Read(value),
-                types::SecretValue::NoSecret => Value::NoSecret,
-                types::SecretValue::NotReadable => Value::NotReadable,
-                types::SecretValue::UnknownField => Value::UnknownField,
-            },
-        )
     }
 }
 
