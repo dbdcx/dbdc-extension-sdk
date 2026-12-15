@@ -80,8 +80,9 @@ interface task-execution {
     }
 
     /// Produces the morsels of a task, one after the other, while its workers consume them. The host creates one for a
-    /// task whose work is `morsels`, on any instance, and calls it whenever it wants another morsel: when a worker waits
-    /// for one, or ahead of time. It stays on its instance and keeps its state between calls, e.g. downloads in flight.
+    /// task whose work is `morsels`, on the instance of the call that returned the task, and calls it whenever it wants
+    /// another morsel: when a worker waits for one, or ahead of time. It stays there and keeps its state between calls,
+    /// e.g. downloads in flight.
     /// Dropping it cancels a call that waits.
     resource morsel-generator {
         /// Gets the body and the state of the generator.

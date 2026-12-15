@@ -1,11 +1,12 @@
 //! Runs a call as one coroutine, for any engine and any HTTP transport.
 //!
 //! The executor is on instance 0. It returns one task after the other. While a task has work that nobody took, every
-//! instance that is idle starts another worker, also instance 0, because the executor does nothing meanwhile. There are at
-//! most `parallelism` workers at a time. The morsel generator of a task starts first, on any instance, and keeps
-//! `parallelism` morsels ahead of the workers that wait. Workers take the morsels that the host set aside for them, and give output when
-//! they return. When the task is finished, the executor gets their results. Calls on different instances run at the same
-//! time, each instance runs one call at a time.
+//! instance that is idle starts another worker, also instance 0, because the executor does nothing meanwhile. There are
+//! at most `parallelism` workers at a time. The morsel generator of a task starts first, on instance 0 like the executor,
+//! and keeps `parallelism` morsels ahead of the workers that wait, so that it need not wait for its instance while a
+//! worker runs there. Workers take the morsels that the host set aside for them, and give output when they return. When
+//! the task is finished, the executor gets their results. Calls on different instances run at the same time, each
+//! instance runs one call at a time.
 //!
 //! What waits holds no instance: other workers run meanwhile, or begin. So more workers than instances are useful if they
 //! wait for HTTP. Their requests run concurrently as futures of the transport. A call is ready again when one of its
@@ -326,7 +327,9 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                 Some(first)
             } else if let Some(routine) = ready[instance].pop_front() {
                 Some(Next::Resume(routine))
-            } else if let Some(new) = host.imports.execution()?.start_generator() {
+            } else if instance == 0
+                && let Some(new) = host.imports.execution()?.start_generator()
+            {
                 Some(Next::MorselGenerator(new))
             } else if workers < most_workers {
                 host.imports.execution()?.join().map(|worker| {
