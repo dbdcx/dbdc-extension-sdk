@@ -21,7 +21,8 @@ def jco_transpile(name, component, visibility = None, tags = []):
             "transpile",
             "$(rootpath {})".format(component),
             "--out-dir",
-            "{}/{}".format(native.package_name(), name),
+            # Relative to the output folder of the repository; the root package has no name
+            "/".join([part for part in [native.package_name(), name] if part]),
             "--name",
             "extension",
             "--instantiation",
