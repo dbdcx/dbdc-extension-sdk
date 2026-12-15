@@ -237,8 +237,7 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
     let outputs: Array = run
         .outputs
         .iter()
-        .filter_map(|output| functions::text_output(output).ok())
-        .map(JsValue::from)
+        .map(|output| functions::text_output(output).map_or(JsValue::NULL, JsValue::from))
         .collect();
     set(&summary, "outputs", outputs);
     let values: Array = run

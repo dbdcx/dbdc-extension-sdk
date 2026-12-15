@@ -6,8 +6,8 @@ import type { HostRequest, HostResponse } from './protocol';
 export interface RunSummary {
     /// The output columns that `describe` returned
     columns: string[];
-    /// The texts of the outputs that are Arrow streams with one row of text
-    outputs: string[];
+    /// Every output: its text if it is one row of text, as the test extensions emit, otherwise null
+    outputs: (string | null)[];
     /// The values of the outputs that are Arrow streams with a BigInt column
     values: (number | null)[][];
     progress: number;
