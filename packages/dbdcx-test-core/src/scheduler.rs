@@ -2,13 +2,15 @@
 //!
 //! The executor is on instance 0. It returns one task after the other. While a task has work that nobody took, every
 //! instance that is idle starts another worker, also instance 0, because the executor does nothing meanwhile. There are at
-//! most `parallelism` workers at a time. When the task is finished, the executor gets their results. Calls on different
-//! instances run at the same time, each instance runs one call at a time.
+//! most `parallelism` workers at a time. The morsel generator of a task starts first, on any instance, and keeps
+//! `parallelism` morsels ahead of the workers that wait. Workers get morsels with `consume`, and give output when
+//! they return. When the task is finished, the executor gets their results. Calls on different instances run at the same
+//! time, each instance runs one call at a time.
 //!
 //! What waits holds no instance: other workers run meanwhile, or begin. So more workers than instances are useful if they
 //! wait for HTTP. Their requests run concurrently as futures of the transport. A call is ready again when one of its
-//! reasons is gone. The scheduler then does everything that it waits for and that can be done, e.g. copies the next batch
-//! into its memory, and resumes it. Between events the coroutine hands the thread back: to tokio natively, to the event
+//! reasons is gone. The scheduler then does everything that it waits for and that can be done, and resumes it, or gives it
+//! the next batch of its input. Between events the coroutine hands the thread back: to tokio natively, to the event
 //! loop of a Web Worker in browsers.
 
 use std::collections::VecDeque;
@@ -81,6 +83,7 @@ enum Called {
     TablePlanner(Resource<table_function::Planner>),
     TableExecutor(Resource<table_function::Executor>),
     Worker(Resource<task_execution::Worker>),
+    MorselGenerator(Resource<task_execution::MorselGenerator>),
 }
 
 /// Evaluates an expression with the resource and the function of a [`Called`].
@@ -107,6 +110,10 @@ macro_rules! with_called {
                 let $function = task_execution::worker::RUN;
                 $value
             }
+            Called::MorselGenerator($resource) => {
+                let $function = task_execution::morsel_generator::RUN;
+                $value
+            }
         }
     };
 }
@@ -126,6 +133,7 @@ enum Next {
     Describe(Vec<u8>),
     Run(Vec<u8>),
     Worker(NewWorker),
+    MorselGenerator(NewWorker),
     Resume(Routine),
     /// The task of the executor is finished, with these results
     Advance(Routine, Vec<Vec<u8>>),
@@ -136,6 +144,10 @@ enum Outcome {
     Waiting(Routine),
     /// The executor, until the task is finished
     Scheduled(Routine, Task),
+    /// A worker, with its output and what it waits for then
+    Output(Routine, Vec<u8>),
+    /// The morsel generator, until the host wants another morsel
+    Morsel(Routine, Vec<u8>),
     /// The resource was dropped; with its result if it has one
     Ended(Option<Vec<u8>>),
 }
@@ -145,7 +157,6 @@ struct Returned {
     instance: usize,
     caller: Caller,
     outcome: Outcome,
-    outputs: Vec<Vec<u8>>,
 }
 
 type Running<'a> = Pin<Box<dyn Future<Output = Result<Returned>> + 'a>>;
@@ -168,13 +179,14 @@ impl Host<'_> {
 
     /// Runs the next call of an idle instance.
     async fn run_next(&self, options: &Options, instance: usize, next: Next) -> Result<Returned> {
-        let (kind, mut outputs) = (options.kind, Vec::new());
+        let kind = options.kind;
         let (mut routine, resume) = match next {
             Next::Describe(metadata) => (self.begin(kind, true, instance, &metadata).await?, false),
             Next::Run(metadata) => (self.begin(kind, false, instance, &metadata).await?, false),
-            Next::Worker(worker) => (self.begin_worker(instance, &worker).await?, false),
+            Next::Worker(worker) => (self.begin_worker(instance, &worker, false).await?, false),
+            Next::MorselGenerator(generator) => (self.begin_worker(instance, &generator, true).await?, false),
             Next::Resume(routine) => {
-                self.fulfill(&routine, options, &mut outputs).await?;
+                self.fulfill(&routine)?;
                 (routine, true)
             }
             Next::Advance(routine, results) => {
@@ -187,15 +199,52 @@ impl Host<'_> {
             }
         };
         let (caller, called) = (routine.caller, routine.called);
+        // A worker that waits for a morsel gets it, if there is one
+        let morsel = match called {
+            Called::Worker(worker) if resume && routine.waits.contains(&Wait::Morsel) => {
+                let morsel = self.imports.execution()?.next_morsel(caller, options.work_per_worker);
+                match morsel {
+                    Some(morsel) => Some((worker, morsel)),
+                    // Nothing else is ready either: it was another worker's morsel
+                    None if !self.is_ready(&routine, None)? => {
+                        return Ok(Returned {
+                            instance,
+                            caller,
+                            outcome: Outcome::Waiting(routine),
+                        });
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        let morsel = match morsel {
+            Some((worker, Some(bytes))) => Some((worker, Some(self.give(instance, &bytes).await?))),
+            Some((worker, None)) => Some((worker, None)),
+            None => None,
+        };
         self.imports.enter(instance, caller)?;
-        let status = with_called!(called, |resource, function| match resume {
-            true => self.engine.resume(instance, function, resource).await,
-            false => self.engine.start(instance, function, resource).await,
-        });
+        let status = match morsel {
+            Some((worker, morsel)) => self.engine.consume(instance, worker, morsel).await,
+            None => with_called!(called, |resource, function| match resume {
+                true => self.engine.resume(instance, function, resource).await,
+                false => self.engine.start(instance, function, resource).await,
+            }),
+        };
         let outcome = match status? {
             Status::Waiting(waits) => {
+                self.imports.execution()?.returned(caller, &waits, None)?;
                 routine.waits = waits;
                 Outcome::Waiting(routine)
+            }
+            Status::Output(output, waits) => {
+                self.imports.execution()?.returned(caller, &waits, Some(&output))?;
+                routine.waits = waits;
+                Outcome::Output(routine, output)
+            }
+            Status::Morsel(morsel) => {
+                routine.waits = vec![];
+                Outcome::Morsel(routine, morsel)
             }
             Status::Scheduled(task) => Outcome::Scheduled(routine, task),
             Status::Done(result) => {
@@ -208,7 +257,6 @@ impl Host<'_> {
             instance,
             caller,
             outcome,
-            outputs,
         })
     }
 
@@ -231,52 +279,42 @@ impl Host<'_> {
         })
     }
 
-    async fn begin_worker(&self, instance: usize, worker: &NewWorker) -> Result<Routine> {
+    /// Creates a worker or a morsel generator with its state.
+    async fn begin_worker(&self, instance: usize, worker: &NewWorker, generates: bool) -> Result<Routine> {
         let Buffer { offset, length } = self.give(instance, &worker.state).await?;
         let arguments: [Value; 3] = [worker.body.into(), offset.into(), length.into()];
         Ok(Routine {
-            caller: worker.worker,
+            caller: worker.caller,
             instance,
-            called: Called::Worker(self.engine.construct(instance, &arguments).await?),
+            called: match generates {
+                true => Called::MorselGenerator(self.engine.construct(instance, &arguments).await?),
+                false => Called::Worker(self.engine.construct(instance, &arguments).await?),
+            },
             argument: offset,
             waits: vec![],
         })
     }
 
-    /// Whether one of the reasons of a call is gone, or goes when the host does something.
-    fn is_ready(&self, routine: &Routine) -> Result<bool> {
+    /// Whether one of the reasons of a call is gone, or goes when the host does something; with `most`, also a morsel. A
+    /// call that waits for nothing goes on at once.
+    fn is_ready(&self, routine: &Routine, most: Option<Option<usize>>) -> Result<bool> {
         let http = self.imports.http()?;
-        Ok(routine.waits.iter().any(|wait| match wait {
-            Wait::Http(request) => !http.is_pending(*request),
-            Wait::Turn | Wait::ExternalSource(_) | Wait::Morsel | Wait::Output | Wait::Metrics => true,
-        }))
+        let execution = self.imports.execution()?;
+        Ok(routine.waits.is_empty()
+            || routine.waits.iter().any(|wait| match wait {
+                Wait::Http(request) => !http.is_pending(*request),
+                Wait::Morsel => most.is_some_and(|most| execution.has_morsel(routine.caller, most)),
+                Wait::Turn | Wait::ExternalSource(_) | Wait::Metrics => true,
+            }))
     }
 
     /// Does what a call waits for, as far as it can be done. The instance runs no call.
-    async fn fulfill(&self, routine: &Routine, options: &Options, outputs: &mut Vec<Vec<u8>>) -> Result<()> {
-        let &Routine { caller, instance, .. } = routine;
+    fn fulfill(&self, routine: &Routine) -> Result<()> {
         for wait in &routine.waits {
             match *wait {
-                Wait::Turn | Wait::Http(_) => {}
+                Wait::Turn | Wait::Http(_) | Wait::Morsel => {}
                 Wait::ExternalSource(handle) => self.imports.external_sources()?.complete(handle),
-                Wait::Metrics => self.imports.execution()?.take_report(caller),
-                Wait::Morsel => {
-                    let work = self.imports.execution()?.next_work(caller, options.work_per_worker);
-                    if let Some(work) = work {
-                        let buffer = match work {
-                            Some(work) => Some(self.give(instance, &work).await?),
-                            None => None,
-                        };
-                        self.imports.execution()?.deliver_work(caller, buffer);
-                    }
-                }
-                Wait::Output => {
-                    let offered = self.imports.execution()?.offered(caller);
-                    if let Some(Buffer { offset, length }) = offered {
-                        outputs.push(self.engine.heap().read(offset, length)?);
-                        self.imports.execution()?.take_output(caller);
-                    }
-                }
+                Wait::Metrics => self.imports.execution()?.take_report(routine.caller),
             }
         }
         Ok(())
@@ -361,6 +399,8 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
     let mut first = Some(first);
     // The executor while its task runs
     let mut paused: Option<Routine> = None;
+    // The morsel generator until the host wants another morsel
+    let mut generator: Option<Routine> = None;
     // The calls that can go on, by instance
     let mut ready: Vec<VecDeque<Routine>> = (0..instances).map(|_| VecDeque::new()).collect();
     let mut waiting: Vec<Routine> = Vec::new();
@@ -379,6 +419,8 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                 Some(first)
             } else if let Some(routine) = ready[instance].pop_front() {
                 Some(Next::Resume(routine))
+            } else if let Some(new) = host.imports.execution()?.start_generator() {
+                Some(Next::MorselGenerator(new))
             } else if workers < most_workers {
                 host.imports.execution()?.join().map(|worker| {
                     (workers, run.workers) = (workers + 1, run.workers + 1);
@@ -417,7 +459,6 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
             Some(Event::Returned(returned)) => {
                 let returned = returned?;
                 idle[returned.instance] = true;
-                run.outputs.extend(returned.outputs);
                 // Send the requests that the call started; they run while other calls do
                 for (id, request) in host.imports.http()?.take_started() {
                     let response = host.transport.send(request);
@@ -437,6 +478,14 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                         }
                         waiting.push(routine);
                     }
+                    Outcome::Output(routine, output) => {
+                        run.outputs.push(output);
+                        waiting.push(routine);
+                    }
+                    Outcome::Morsel(routine, morsel) => {
+                        execution.generated(routine.caller, morsel)?;
+                        generator = Some(routine);
+                    }
                     Outcome::Scheduled(routine, task) => {
                         run.tasks += 1;
                         execution.schedule(task)?;
@@ -445,7 +494,10 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                     // Its tasks are finished, so nobody else is there
                     Outcome::Ended(result) if returned.caller == MAIN => return Ok(result),
                     Outcome::Ended(result) => {
-                        workers -= 1;
+                        // The generator is no worker
+                        if !execution.is_generator(returned.caller) {
+                            workers -= 1;
+                        }
                         execution.leave(returned.caller, result)?;
                         if let Some(results) = execution.finish_task() {
                             first = paused.take().map(|executor| Next::Advance(executor, results));
@@ -454,8 +506,14 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                 }
             }
         }
+        // Ahead, so that the generator need not wait for its instance while workers run there
+        if host.imports.execution()?.wants_morsel(most_workers)
+            && let Some(routine) = generator.take()
+        {
+            ready[routine.instance].push_back(routine);
+        }
         for routine in std::mem::take(&mut waiting) {
-            match host.is_ready(&routine)? {
+            match host.is_ready(&routine, Some(options.work_per_worker))? {
                 true => ready[routine.instance].push_back(routine),
                 false => waiting.push(routine),
             }

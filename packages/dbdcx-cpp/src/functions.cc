@@ -89,15 +89,50 @@ Future<void> Reporter::wait(Wait::Reason reason) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Workers
 
+Future<void> detail::Exchange::offer(Buffer bytes) {
+    co_await taken_by_host();
+    offered_ = std::move(bytes);
+}
+
+Future<void> detail::Exchange::taken_by_host() {
+    while (offered_) {
+        blocked_ = true;
+        // Without a reason: the call hands the bytes over
+        co_await Suspension({});
+    }
+}
+
+const Buffer* detail::Exchange::hand_over(bool& blocked) {
+    if (!offered_ || handed_) return nullptr;
+    handed_ = true;
+    blocked = std::exchange(blocked_, false);
+    return &*offered_;
+}
+
+void detail::Exchange::called() {
+    if (std::exchange(handed_, false)) offered_.reset();
+}
+
+Result<void> detail::Exchange::deliver(std::optional<Buffer> morsel) {
+    if (morsel_ || ended_) return fail("the host gave a morsel that the worker did not ask for");
+    if (morsel) {
+        morsel_ = std::move(morsel);
+    } else {
+        ended_ = true;
+    }
+    return {};
+}
+
+std::optional<std::optional<Buffer>> detail::Exchange::take_morsel() {
+    if (morsel_) return std::optional<Buffer>(*std::exchange(morsel_, std::nullopt));
+    if (ended_) return std::optional<Buffer>();
+    return std::nullopt;
+}
+
 Future<std::optional<Buffer>> Worker::next_morsel() {
     start_report();
     for (;;) {
-        dbdcx_runtime_tasks_morsel_state_t state;
-        dbdcx_runtime_tasks_produce_morsel(&state);
-        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_END) co_return std::nullopt;
-        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_READY) {
-            co_return co_await detail::take_allocation(state.val.ready);
-        }
+        if (auto morsel = exchange_.take_morsel()) co_return std::move(*morsel);
         co_await wait(Wait::Morsel);
     }
 }
@@ -110,22 +145,40 @@ Future<std::optional<Array>> Worker::next_input() {
 
 Future<void> Worker::emit_stream(Buffer stream) {
     if (stream.empty()) co_await fail("output must not be empty");
-    co_await settle_output();
     start_report();
-    offered_ = std::move(stream);
-    auto batch = detail::lower(offered_);
-    if (dbdcx_functions_execution_consume_batch(&batch) == DBDCX_FUNCTIONS_EXECUTION_CALL_STATE_DONE) offered_ = {};
-    co_await settle_output();
+    co_await exchange_.offer(std::move(stream));
 }
 
 Future<void> Worker::emit_rows(Array batch) { co_await emit_stream(co_await batch.to_stream()); }
 
-Future<void> Worker::settle_output() {
-    while (!offered_.empty()) {
-        co_await wait(Wait::Output);
-        if (dbdcx_functions_execution_consume_batch_resume() == DBDCX_FUNCTIONS_EXECUTION_CALL_STATE_DONE) {
-            offered_ = {};
-        }
+// ---------------------------------------------------------------------------------------------------------------------
+// Morsel generators
+
+Future<void> MorselGenerator::yield_morsel(Buffer morsel) {
+    co_await exchange_.offer(std::move(morsel));
+    co_await exchange_.taken_by_host();
+}
+
+Buffer detail::list_of_morsels(const std::vector<Buffer>& morsels) {
+    std::vector<uint8_t> list;
+    for (const auto& morsel : morsels) {
+        auto length = static_cast<uint32_t>(morsel.size());
+        auto* bytes = reinterpret_cast<const uint8_t*>(&length);
+        list.insert(list.end(), bytes, bytes + sizeof(length));
+        list.insert(list.end(), morsel.data(), morsel.data() + morsel.size());
+    }
+    return list;
+}
+
+Future<void> detail::each_of_list(const Buffer& list, MorselGenerator& generator) {
+    for (size_t at = 0; at < list.size();) {
+        uint32_t length = 0;
+        if (list.size() - at < sizeof(length)) co_await fail("the list of morsels is cut off");
+        std::memcpy(&length, list.data() + at, sizeof(length));
+        at += sizeof(length);
+        if (list.size() - at < length) co_await fail("the list of morsels is cut off");
+        co_await generator.yield_morsel(list.slice(at, length));
+        at += length;
     }
 }
 

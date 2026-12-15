@@ -21,7 +21,9 @@ impl Function for ReadSecret {
         let (field, url) = (metadata.string_argument(0)?, metadata.string_argument(1)?);
         let binding = metadata.secret("credentials").ok_or("the call has no credentials")?;
         let value = scheduler.read_secret(binding, &field, &url)?;
-        scheduler.schedule_task(&mut Task::new(emit_value).state(value)).await
+        scheduler
+            .schedule_task(&mut Task::new(emit_value).produces_output().constant_state(value))
+            .await
     }
 }
 

@@ -24,7 +24,7 @@
 ///     struct Echo {
 ///         static Future<Description> describe_call(const Metadata& metadata, const HostContext& cx);
 ///         static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
-///             co_yield Task(echo).input(0);
+///             co_yield Task(echo).consumes_input(0).produces_output();
 ///         }
 ///     };
 ///     Future<Buffer> echo(const Buffer& state, Worker& worker) {
@@ -34,8 +34,9 @@
 ///     DBDCX_TABLE("echo", Echo)
 ///
 /// `run` yields one task after the other, and goes on when a task is finished. A task is work that any number of
-/// workers share. The host decides how many there are, and can change that while they work. They may be on other
-/// instances, so the state that they get, the morsels and the results are bytes.
+/// workers share: the batches of an input, or morsels that a `MorselGenerator` produces. The host decides how many
+/// workers there are, and can change that while they work. Only those of a task that produces output emit. They may be
+/// on other instances, so the state that they get, the morsels and the results are bytes.
 namespace dbdcx {
 
 /// What every operation can ask of the host: HTTP, external sources and yielding. `describe_call` gets only this: it
@@ -119,32 +120,92 @@ class Reporter : public HostContext {
     std::optional<Report> sent_;
 };
 
-/// What the workers of a task can do besides a `Reporter`: wait for morsels, which the host produces, and emit rows,
-/// which it consumes.
+namespace detail {
+
+/// What a worker or a morsel generator and the host exchange besides calls: bytes that the call hands over when it
+/// returns, and the morsel that the host gives with `consume`.
+class Exchange {
+   public:
+    /// Hands bytes over when the call returns.
+    Future<void> offer(Buffer bytes);
+    /// Returns when the host has taken what was offered.
+    Future<void> taken_by_host();
+
+    /// What the call that returns now hands over, if anything, and whether it has to be resumed at once.
+    const Buffer* hand_over(bool& blocked);
+    /// The host calls again: it has taken what it got.
+    void called();
+    /// The morsel that the host gave, or its end.
+    Result<void> deliver(std::optional<Buffer> morsel);
+    /// The next morsel, or none at the end; nothing while the host did not give it yet.
+    std::optional<std::optional<Buffer>> take_morsel();
+
+   private:
+    /// Output or a morsel, until the host has taken it
+    std::optional<Buffer> offered_;
+    /// Whether the host has the bytes, since the last call returned
+    bool handed_ = false;
+    /// Whether the call waits until the host took them, and so has to be resumed at once
+    bool blocked_ = false;
+    /// The morsel from the host, until the worker takes it
+    std::optional<Buffer> morsel_;
+    /// Whether the host said that there are no more
+    bool ended_ = false;
+};
+
+}  // namespace detail
+
+/// What the workers of a task can do besides a `Reporter`: take morsels, which the host gives, and emit rows, which it
+/// takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So destroying such a
 /// future loses nothing: the next call goes on with it.
 class Worker : public Reporter {
    public:
-    /// The next morsel of the task, aligned to 16 bytes: bytes of `Task::morsels`, or the Arrow stream of a batch of
-    /// `Task::input`. None if there are no more for this worker. It has to work until then, because others may have
-    /// left already.
+    explicit Worker(detail::Exchange& exchange) : exchange_(exchange) {}
+
+    /// The next morsel of the task, aligned to 16 bytes: one of `Task::consumes_morsels`, or the Arrow stream of a
+    /// batch of `Task::consumes_input`. None if there are no more for this worker. It has to work until then, because
+    /// others may have left already.
     Future<std::optional<Buffer>> next_morsel();
-    /// The next batch of the input that the task reads, `Task::input`. None if there are no more for this worker. It
-    /// has to work until then, because others may have left already.
+    /// The next batch of the input that the task reads, `Task::consumes_input`. None if there are no more for this
+    /// worker. It has to work until then, because others may have left already.
     Future<std::optional<Array>> next_input();
-    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; returns when the host
-    /// has taken it.
+    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in an output
+    /// task. The host takes it when the call returns, so this returns at once, unless the last batch is not taken yet.
     Future<void> emit_stream(Buffer stream);
-    /// Emits a record batch; returns when the host has taken it.
+    /// Emits a record batch, like `emit_stream`.
     Future<void> emit_rows(Array batch);
 
    private:
-    Future<void> settle_output();
-
-    /// Output that the host did not take yet
-    Buffer offered_;
+    detail::Exchange& exchange_;
 };
+
+/// What the morsel generator of a task has: it hands the morsels over, one after the other, and can report and use HTTP
+/// through the `Reporter`. What it keeps between morsels, e.g. downloads in flight, stays in its coroutine: the host
+/// calls it again for the next one.
+///
+///     Future<void> downloads(const Buffer& urls, MorselGenerator& generator) {
+///         FutureSet<http::Response> responses;
+///         ...
+///         while (auto response = co_await responses.next()) co_await generator.yield_morsel(response->body);
+///     }
+class MorselGenerator : public Reporter {
+   public:
+    explicit MorselGenerator(detail::Exchange& exchange) : exchange_(exchange) {}
+
+    /// Hands the next morsel to the host, and returns when the host wants the one after it.
+    Future<void> yield_morsel(Buffer morsel);
+
+   private:
+    detail::Exchange& exchange_;
+};
+
+namespace detail {
+/// The generator of `Task::consumes_morsels` with a list: each morsel with its length before it.
+Future<void> each_of_list(const Buffer& list, MorselGenerator& generator);
+Buffer list_of_morsels(const std::vector<Buffer>& morsels);
+}  // namespace detail
 
 /// Work for any number of workers, which all run the same function. The host decides how many there are, and can change
 /// that while they work. `run` yields it.
@@ -153,28 +214,42 @@ class Task {
     /// The code of a worker: gets the state of the task, returns the bytes of its result. A function or a lambda that
     /// captures nothing, because workers can be on other instances.
     using Body = Future<Buffer> (*)(const Buffer& state, Worker& worker);
+    /// The code of a morsel generator: gets its state, yields the morsels. The same holds as for `Body`.
+    using Generate = Future<void> (*)(const Buffer& state, MorselGenerator& generator);
 
-    /// A task with one worker, which runs this function. `morsels` or `input` give it work to share, and then any
-    /// number of workers.
+    /// A task with one worker, which runs this function. `consumes_morsels` or `consumes_input` give it work to share,
+    /// and then any number of workers.
     explicit Task(Body body) : body_(body) {}
 
     /// What every worker gets as its first argument, aligned to 16 bytes. So flat formats like Arrow IPC can be read in
     /// place.
-    template <typename Self> Self&& state(this Self&& self, Buffer state) {
+    template <typename Self> Self&& constant_state(this Self&& self, Buffer state) {
         self.state_ = std::move(state);
         return std::forward<Self>(self);
     }
-    /// Each of these goes to one worker, from `Worker::next_morsel`.
-    template <typename Self> Self&& morsels(this Self&& self, std::vector<Buffer> morsels) {
+    /// The morsels come from this generator, which gets the state, e.g. the URLs of what it downloads. Each goes to one
+    /// worker, from `Worker::next_morsel`, while the generator goes on.
+    template <typename Self> Self&& consumes_morsels(this Self&& self, Generate generator, Buffer state) {
         self.work_ = Work::Morsels;
-        self.morsels_ = std::move(morsels);
+        self.generator_ = generator;
+        self.generator_state_ = std::move(state);
         return std::forward<Self>(self);
+    }
+    /// The morsels are these, each to one worker, from `Worker::next_morsel`.
+    template <typename Self> Self&& consumes_morsels(this Self&& self, const std::vector<Buffer>& morsels) {
+        return std::forward<Self>(self).consumes_morsels(detail::each_of_list, detail::list_of_morsels(morsels));
     }
     /// The morsels are the batches of this table input, numbered from 0: `Worker::next_input`. A task reads it
     /// to its end. If the description says that the input is serial, there is one worker.
-    template <typename Self> Self&& input(this Self&& self, uint32_t input) {
+    template <typename Self> Self&& consumes_input(this Self&& self, uint32_t input) {
         self.work_ = Work::Input;
         self.input_ = input;
+        return std::forward<Self>(self);
+    }
+    /// The workers produce output, with `Worker::emit_rows`; those of other tasks do not. The host runs the task once
+    /// every breaking input has ended.
+    template <typename Self> Self&& produces_output(this Self&& self) {
+        self.output_ = true;
         return std::forward<Self>(self);
     }
     /// The most workers at a time, e.g. because of their memory; 0 for any number.
@@ -195,8 +270,10 @@ class Task {
     Body body_;
     Buffer state_;
     Work work_ = Work::Once;
-    std::vector<Buffer> morsels_;
+    Generate generator_ = nullptr;
+    Buffer generator_state_;
     uint32_t input_ = 0;
+    bool output_ = false;
     uint32_t max_workers_ = 0;
     std::vector<Buffer> results_;
 };
@@ -311,7 +388,7 @@ template <ScalarFunctionType S> Future<Buffer> evaluate(const Buffer& state, Wor
 /// Runs a scalar function: one task, whose workers are the evaluators.
 template <ScalarFunctionType S> TaskGenerator run_scalar(const Metadata& metadata, Scheduler& scheduler) {
     Buffer prepared = co_await S::prepare_call(metadata, scheduler);
-    co_yield Task(evaluate<S>).state(join_state(prepared, metadata)).input(0);
+    co_yield Task(evaluate<S>).constant_state(join_state(prepared, metadata)).consumes_input(0).produces_output();
 }
 
 /// A function of the extension. Static objects of it are the list of all of them.

@@ -166,7 +166,7 @@ impl Host<'_> {
         Ok(())
     }
 
-    /// The functions of a resource. All of them may wait, so each has a `-resume`.
+    /// The functions of a resource. All of them may wait, so each has a `-resume`, or continues another one.
     fn methods(&self, code: &mut String, interface: &Interface, id: &str, resource: &str) -> Result<()> {
         let prefix = format!("[method]{resource}.");
         let methods: Vec<(&str, &Function)> = interface
@@ -194,9 +194,17 @@ impl Host<'_> {
                 continue;
             }
             let result = function.result.as_ref().context("a method without a result")?;
-            let resume = format!("{name}-resume");
-            ensure!(names.contains(resume.as_str()), "{resource}.{name} has no {resume}");
             let (export, result) = (format!("{id}#{prefix}{name}"), self.type_name(result)?);
+            // Without a `-resume`, it continues another function, with arguments
+            if !names.contains(format!("{name}-resume").as_str()) {
+                writeln!(
+                    code,
+                    "{}pub const {}: &str = {export:?};",
+                    comment(&function.docs),
+                    constant(name)
+                )?;
+                continue;
+            }
             writeln!(
                 code,
                 "{}pub const {}: crate::Function<This, {result}> = crate::Function::new({export:?}, \"{export}-resume\");",

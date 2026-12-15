@@ -177,7 +177,8 @@ impl Function for Integers {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {
         let batches = /* read `batches` */;
         let numbers = (0..batches).map(i64::to_le_bytes);
-        scheduler.schedule_task(&mut Task::new(emit_integers).morsels(numbers)).await
+        let mut task = Task::new(emit_integers).consumes_morsel_list(numbers).produces_output();
+        scheduler.schedule_task(&mut task).await
     }
 }
 
@@ -197,25 +198,30 @@ dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 
 | Need | |
 | --- | --- |
-| Work for any number of workers | `Task::new(function)` with `.morsels(…)` or `.input(number)`; without either, it has one worker |
-| What every worker reads | `.state(bytes)`, its first argument |
-| The settings or external sources in a worker | `.state(metadata.bytes())`, and `Metadata::parse` in the worker |
+| Work for any number of workers | `Task::new(function)` with `.consumes_morsels(generator, state)`, `.consumes_morsel_list(…)` or `.consumes_input(number)`; without either, it has one worker |
+| Morsels that are produced while workers consume them, e.g. downloads | `.consumes_morsels(generator, state)`: a `MorselGenerator` with `yield_morsel`, which keeps what it started between morsels |
+| Output | `.produces_output()`; workers of other tasks cannot emit |
+| What every worker reads | `.constant_state(bytes)`, its first argument |
+| The settings or external sources in a worker | `.constant_state(metadata.bytes())`, and `Metadata::parse` in the worker |
 | At most n workers | `.max_workers(n)` |
 | What the workers returned | `task.results()`, after `scheduler.schedule_task(&mut task).await?` |
 | Work that was found while working | The results of the workers, as morsels of the next task |
 
-A worker has `next_morsel` or `next_input`, which decodes a batch of an input, and `emit_stream` and
-`emit_rows`. Like in the contract, the names of those for output say what the host does. `run` has none of
-them, so reading or emitting there does not compile. Here the workers of one task read footers, and those of the
-next one the row groups:
+A worker has `next_morsel` or `next_input`, which decodes a batch of an input, and `emit_stream` and `emit_rows`. The
+host consumes morsels into the worker, and takes what it emits when the call returns, so emitting returns at once. `run`
+has none of them, so reading or emitting there does not compile. Here the workers of one task read footers, and those
+of the next one the row groups:
 
 ```rust
 async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {
-    let mut footers = Task::new(read_footers).state(metadata.bytes()).morsels(files(metadata)?);
+    let mut footers = Task::new(read_footers).constant_state(metadata.bytes()).consumes_morsel_list(files(metadata)?);
     scheduler.schedule_task(&mut footers).await?;
 
     let row_groups = plan(footers.results())?;               // alone, e.g. skips some by their statistics
-    let mut read = Task::new(read_row_groups).state(metadata.bytes()).morsels(row_groups);
+    let mut read = Task::new(read_row_groups)
+        .constant_state(metadata.bytes())
+        .consumes_morsel_list(row_groups)
+        .produces_output();
     scheduler.schedule_task(&mut read).await
 }
 ```

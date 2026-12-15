@@ -28,7 +28,8 @@ impl Function for Integers {
     /// While the query runs: schedules one task after the other, here only one
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let batches = metadata.setting_i64("batches").ok_or("set batches")?;
-        let mut task = Task::new(emit_integers).morsels((0..batches).map(i64::to_le_bytes));
+        let morsels = (0..batches).map(i64::to_le_bytes);
+        let mut task = Task::new(emit_integers).consumes_morsel_list(morsels).produces_output();
         scheduler.schedule_task(&mut task).await
     }
 }
@@ -75,7 +76,7 @@ struct Integers {
         if (!batches) co_await fail("set batches");
         std::vector<Buffer> morsels;
         for (int64_t number = 0; number < *batches; number++) morsels.push_back(std::vector{number});
-        co_yield Task(emit_integers).morsels(morsels);
+        co_yield Task(emit_integers).consumes_morsels(morsels).produces_output();
     }
 };
 
@@ -92,10 +93,10 @@ task after the other. For an author, that is a generator. A join of two inputs, 
 
 ```python
 def run(metadata):
-    build = Task(collect, input=1)
+    build = Task(collect, consumes_input=1)
     yield build                                          # any number of workers, until input 1 ends
     table = build_hash_table(build.results)              # alone
-    yield Task(probe, input=0, state=table)              # any number of workers again
+    yield Task(probe, consumes_input=0, constant_state=table, produces_output=True)  # any number again
 
 async def collect(state, worker):
     rows = []
@@ -105,13 +106,17 @@ async def collect(state, worker):
 
 async def probe(table, worker):
     while batch := await worker.next_input():
-        await worker.emit_stream(table.join(batch))   # rows for the query
+        await worker.emit_stream(table.join(batch))   # rows for the query, which the host takes when it returns
 ```
 
 - **Nothing blocks.** What waits, e.g. for HTTP or a batch, returns to the host, which resumes it later. Until then it
   holds no thread.
 - **The host decides the parallelism.** It can let more workers join a task, or take them back, while the task runs. On
   a single thread, one worker does everything.
+- **Data go in as arguments and come out as results.** The host consumes each batch into a worker, and takes the output
+  from what it returns. A worker in the pipeline of its input is called once per batch, like an operator.
+- **Morsels can be generated.** The morsels of a task can come from a morsel generator, which runs while the workers
+  do, e.g. starts downloads and hands each over as it begins, while workers decode the ones before.
 - **Scalar functions** have the same shape: one task, whose workers answer each batch of arguments with one column.
 
 ## Build And Test

@@ -16,7 +16,7 @@ Future<Buffer> spin(const Buffer&, Worker& worker) {
 /// Only preemption lets anything else run on its thread meanwhile.
 struct SpinUntilFlag {
     static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
-    static TaskGenerator run(const Metadata&, Scheduler&) { co_yield Task(spin); }
+    static TaskGenerator run(const Metadata&, Scheduler&) { co_yield Task(spin).produces_output(); }
 };
 
 }  // namespace

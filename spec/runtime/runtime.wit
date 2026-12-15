@@ -5,13 +5,13 @@
 /// No call waits, in either direction: a function that has to wait returns, and its `...-resume` continues it.
 ///
 /// - A function of the extension returns `waiting` with its reasons. The host resumes it when one of them is gone, on
-///   the same instance.
+///   the same instance; for `morsel` with `worker.consume`, which gives the morsel.
 /// - A function of the host returns `pending`. The extension waits with the reason that belongs to the function, and
 ///   resumes it then. It may be `pending` again. What the arguments refer to must not change until it is done.
 ///
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
-/// What only asks for a state, e.g. `produce-morsel`, has no `...-resume`: it is called again.
+/// What only asks for a state, e.g. `http.get-response`, has no `...-resume`: it is called again.
 ///
 /// The host calls `heap.alloc` only while the instance runs no call. So a function of the host that returns a buffer is
 /// `pending` unless the host allocated it before it called the extension.
@@ -35,10 +35,8 @@ interface types {
         http(u32),
         /// The resource of the interface `external-sources` with this handle.
         external-source(u32),
-        /// `tasks.produce-morsel`.
+        /// The next morsel of a worker's task, which the host gives with `worker.consume`.
         morsel,
-        /// `execution.consume-batch`.
-        output,
         /// `execution.report-metrics`.
         metrics,
     }
@@ -54,16 +52,29 @@ interface heap {
     free: func(address: u32);
 }
 
-/// Exported by the extension: works on its tasks.
+/// Exported by the extension: works on its tasks. Morsels go into a worker as arguments, its output comes back as what
+/// it returns.
 interface task-execution {
     use types.{buffer, wait};
 
-    /// What `run` of a worker returns.
+    /// A batch of the output of a worker.
+    record output-batch {
+        /// An Arrow stream with one record batch. It is unchanged until the host calls the worker again.
+        batch: buffer,
+        /// What the worker waits for once the host has taken the batch, as with `waiting`; none if the host calls
+        /// `run-resume` at once.
+        waiting: list<wait>,
+    }
+
+    /// What the functions of a worker return.
     variant worker-result {
+        /// A batch of the output; only in a task that produces output.
+        output(output-batch),
         /// There is nothing left to do for the worker. Its result, unchanged until the worker is dropped, is for the one
         /// who scheduled the task.
         done(option<buffer>),
-        /// The worker waits for one of these. The host calls `run-resume` when one of them is gone.
+        /// The worker waits for one of these. The host calls `run-resume` when one of them is gone, or `consume` if one
+        /// of them is `morsel`.
         waiting(list<wait>),
         /// The worker failed with this message, which is for users. The call of the function fails.
         failed(string),
@@ -76,33 +87,53 @@ interface task-execution {
         /// dropped the worker. Workers on the same instance can get the same memory, so nobody changes it.
         constructor(body: u32, state: buffer);
 
-        /// Works until the host has nothing left for this worker: until `end`, unless it is the only worker of a task
-        /// without work to share. Called once. If it fails, the call of the function fails.
+        /// Works until there is nothing left for this worker: until `consume` gave it none, unless its task has no work
+        /// to share. Called once. If it fails, the call of the function fails.
         run: func() -> worker-result;
-        /// Continues `run` after it waited.
+        /// Continues `run` after it waited or gave output.
         run-resume: func() -> worker-result;
+        /// Continues `run` with the next morsel of the task, while the worker waits for `morsel`. Every morsel goes to
+        /// one worker. None: there are no more for this worker, because all are taken or the host wants fewer workers;
+        /// then it does not wait for `morsel` again. The bytes are in memory of `alloc`, and belong to the extension, which
+        /// frees them. What they are depends on the work of the task, e.g. a batch of an input.
+        ///
+        /// A worker that waits for `morsel` is demand: the host may produce a morsel only then, e.g. with the pipeline of
+        /// an input. So a worker that does not ask holds it up.
+        consume: func(morsel: option<buffer>) -> worker-result;
+    }
+
+    /// What the functions of a morsel generator return.
+    variant morsel-generator-result {
+        /// The next morsel of the task. It is unchanged until the host calls the generator again, which it does when it
+        /// wants the next one.
+        morsel(buffer),
+        /// There are no more morsels.
+        done,
+        /// The generator waits for one of these. The host calls `run-resume` when one of them is gone.
+        waiting(list<wait>),
+        /// The generator failed with this message, which is for users. The call of the function fails.
+        failed(string),
+    }
+
+    /// Produces the morsels of a task, one after the other, while its workers consume them. The host creates one for a
+    /// task whose work is `morsels`, on any instance, and calls it whenever it wants another morsel: when a worker waits
+    /// for one, or ahead of time. It stays on its instance and keeps its state between calls, e.g. downloads in flight.
+    /// Dropping it cancels a call that waits.
+    resource morsel-generator {
+        /// Gets the body and the state of the generator. The state is in memory of `alloc`, which the host frees after
+        /// it dropped the generator.
+        constructor(body: u32, state: buffer);
+
+        /// Runs until the next morsel or the end. Called once. If it fails, the call of the function fails.
+        run: func() -> morsel-generator-result;
+        /// Continues `run` after it waited, or for the next morsel.
+        run-resume: func() -> morsel-generator-result;
     }
 }
 
-/// Implemented by the host: the work of a task for its workers, and their results for the one who scheduled it.
+/// Implemented by the host: the results of the workers of a task, for the one who scheduled it.
 interface tasks {
     use types.{buffer};
-
-    /// What `produce-morsel` returns.
-    variant morsel-state {
-        /// The host produces the morsel. The worker waits for `morsel` and calls `produce-morsel` again.
-        pending,
-        /// The bytes, in memory of `alloc`. They belong to the extension, which frees them. What they are depends on
-        /// the work of the task, e.g. a batch of an input.
-        ready(buffer),
-        /// There are no more morsels for this worker: all are taken, or the host wants fewer workers.
-        end,
-    }
-
-    /// For workers: produces the next morsel of the task for this worker. Every morsel goes to one worker. A call that
-    /// is `pending` is demand: the host may produce the morsel only then, e.g. with the pipeline of an input. So a worker
-    /// that does not ask holds it up.
-    produce-morsel: func() -> morsel-state;
 
     /// For the one who scheduled the last task: returns the result of one of its workers, in memory of `alloc`. It belongs
     /// to the extension, which frees it. Every result is returned once, in any order, then none.

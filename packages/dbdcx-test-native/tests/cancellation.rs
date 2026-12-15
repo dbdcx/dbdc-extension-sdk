@@ -6,8 +6,8 @@ mod common;
 use dbdcx_test_core::execution::MAIN;
 use dbdcx_test_core::functions::{Input, text_output};
 use dbdcx_test_core::interfaces::runtime::task_execution::worker;
+use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::functions::table_function::{executor, planner};
-use dbdcx_test_native::functions::{WORKER, metadata};
 use dbdcx_test_native::{Runtime, RuntimeOptions, Status, Wait};
 
 use common::{YieldSetter, load};
@@ -67,9 +67,9 @@ fn a_worker_is_canceled_while_it_reads_and_emits() {
     for _ in 0..3 {
         let live = metadata("live_calls", &[]);
         let (call, worker, started) = runtime.begin_worker(&mut owner, &live, vec![]).unwrap();
-        assert_eq!(started.wait(), Some(Wait::Output));
-        let offered = runtime.imports().execution().unwrap().offered(WORKER).unwrap();
-        let output = runtime.heap().read(offered.offset, offered.length).unwrap();
+        let Status::Output(output, _) = started else {
+            panic!("expected output: {started:?}");
+        };
         assert_eq!(text_output(&output).unwrap(), "2", "the executor and its worker live");
         owner.drop(worker).unwrap();
         owner.drop(call).unwrap();

@@ -76,7 +76,7 @@ impl Runtime {
         let new = execution.join().context("the task wants no worker")?;
         drop(execution);
         let state = owner.put(&new.state)?;
-        self.imports().enter(0, new.worker)?;
+        self.imports().enter(0, new.caller)?;
         owner.construct(&[new.body.into(), state.into(), (new.state.len() as u32).into()])
     }
 }

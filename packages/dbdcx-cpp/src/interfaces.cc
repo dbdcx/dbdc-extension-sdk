@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -65,18 +66,19 @@ struct TaskLowering {
         const Task& task = *scheduler.task_;
         lowered.body = detail::address(reinterpret_cast<const void*>(task.body_));
         lowered.state = detail::lower(task.state_);
+        lowered.produces_output = task.output_;
         lowered.max_workers = task.max_workers_;
         switch (task.work_) {
             case Task::Work::Once:
                 lowered.work.tag = DBDCX_FUNCTIONS_TYPES_WORK_ONCE;
                 break;
-            case Task::Work::Morsels: {
+            case Task::Work::Morsels:
                 lowered.work.tag = DBDCX_FUNCTIONS_TYPES_WORK_MORSELS;
-                auto& morsels = lowered.work.val.morsels;
-                morsels = {allocate<HostBuffer>(task.morsels_.size()), task.morsels_.size()};
-                for (size_t i = 0; i < morsels.len; i++) morsels.ptr[i] = detail::lower(task.morsels_[i]);
+                lowered.work.val.morsels = {
+                    .body = detail::address(reinterpret_cast<const void*>(task.generator_)),
+                    .state = detail::lower(task.generator_state_),
+                };
                 break;
-            }
             case Task::Work::Input:
                 lowered.work.tag = DBDCX_FUNCTIONS_TYPES_WORK_INPUT;
                 lowered.work.val.input = task.input_;
@@ -179,35 +181,95 @@ template <bool IS_SCALAR> class Executor {
 }  // namespace
 }  // namespace dbdcx
 
-struct exports_dbdcx_runtime_task_execution_worker_t {
+namespace dbdcx {
+namespace {
+
+using WorkerResult = exports_dbdcx_runtime_task_execution_worker_result_t;
+using GeneratorResult = exports_dbdcx_runtime_task_execution_morsel_generator_result_t;
+
+/// A worker or a morsel generator, as the host sees it.
+template <typename T, typename Handle> struct Running {
+    using Body = Future<T> (*)(const Buffer& state, Handle& handle);
+
     uint32_t body;
-    dbdcx_runtime_types_buffer_t state;
-    dbdcx::detail::Call<dbdcx::Buffer> call;
+    HostBuffer state;
+    detail::Exchange exchange;
+    detail::Call<T> call;
+
+    Running(uint32_t body, HostBuffer state) : body(body), state(state) {}
+
+    /// What the host passes on is what `TaskLowering` gave it, and every instance has the same functions.
+    static Future<T> run(uint32_t address, HostBuffer buffer, detail::Exchange& exchange) {
+        auto body = reinterpret_cast<Body>(static_cast<uintptr_t>(address));
+        Buffer state = buffer.length ? co_await detail::find_allocation(buffer) : Buffer();
+        Handle handle(exchange);
+        if constexpr (std::is_void_v<T>) {
+            co_await body(state, handle);
+            co_await handle.report();
+        } else {
+            T result = co_await body(state, handle);
+            co_await handle.report();
+            co_await exchange.taken_by_host();
+            co_return result;
+        }
+    }
+
+    detail::Progress<T> start() { return call.start(run(body, state, exchange)); }
+    detail::Progress<T> resume() {
+        exchange.called();
+        return call.resume();
+    }
+};
+
+}  // namespace
+}  // namespace dbdcx
+
+struct exports_dbdcx_runtime_task_execution_worker_t : dbdcx::Running<dbdcx::Buffer, dbdcx::Worker> {
+    using Running::Running;
     /// Until the host dropped the worker
     dbdcx::Buffer result;
 
-    /// What the host passes on is what `TaskLowering` gave it, and every instance has the same functions.
-    static dbdcx::Future<dbdcx::Buffer> run(uint32_t address, dbdcx_runtime_types_buffer_t buffer) {
-        auto body = reinterpret_cast<dbdcx::Task::Body>(static_cast<uintptr_t>(address));
-        dbdcx::Buffer state = buffer.length ? co_await dbdcx::detail::find_allocation(buffer) : dbdcx::Buffer();
-        dbdcx::Worker worker;
-        dbdcx::Buffer result = co_await body(state, worker);
-        co_await worker.report();
-        co_return result;
-    }
-
-    void finish(dbdcx::detail::Progress<dbdcx::Buffer> progress,
-                exports_dbdcx_runtime_task_execution_worker_result_t* lowered) {
+    void finish(dbdcx::detail::Progress<dbdcx::Buffer> progress, dbdcx::WorkerResult* lowered) {
         if (auto* done = std::get_if<dbdcx::detail::Done<dbdcx::Buffer>>(&progress)) {
             result = std::move(done->value);
             lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_DONE;
             lowered->val.done = {!result.empty(), dbdcx::detail::lower(result)};
         } else if (auto* waiting = std::get_if<dbdcx::detail::Waiting>(&progress)) {
-            auto waits = dbdcx::lower_waits(*waiting);
-            lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_WAITING;
-            lowered->val.waiting = {waits.ptr, waits.len};
+            bool blocked = false;
+            const auto* batch = exchange.hand_over(blocked);
+            auto waits = dbdcx::lower_waits(blocked ? dbdcx::detail::Waiting() : *waiting);
+            if (batch) {
+                lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_OUTPUT;
+                lowered->val.output = {dbdcx::detail::lower(*batch), {waits.ptr, waits.len}};
+            } else {
+                lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_WAITING;
+                lowered->val.waiting = {waits.ptr, waits.len};
+            }
         } else {
             lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_FAILED;
+            lowered->val.failed = dbdcx::lower_error(std::get<dbdcx::Error>(progress));
+        }
+    }
+};
+
+struct exports_dbdcx_runtime_task_execution_morsel_generator_t : dbdcx::Running<void, dbdcx::MorselGenerator> {
+    using Running::Running;
+
+    void finish(dbdcx::detail::Progress<void> progress, dbdcx::GeneratorResult* lowered) {
+        if (std::holds_alternative<dbdcx::detail::Done<void>>(progress)) {
+            lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_MORSEL_GENERATOR_RESULT_DONE;
+        } else if (auto* waiting = std::get_if<dbdcx::detail::Waiting>(&progress)) {
+            bool blocked = false;
+            if (const auto* morsel = exchange.hand_over(blocked)) {
+                lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_MORSEL_GENERATOR_RESULT_MORSEL;
+                lowered->val.morsel = dbdcx::detail::lower(*morsel);
+            } else {
+                auto waits = dbdcx::lower_waits(*waiting);
+                lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_MORSEL_GENERATOR_RESULT_WAITING;
+                lowered->val.waiting = {waits.ptr, waits.len};
+            }
+        } else {
+            lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_MORSEL_GENERATOR_RESULT_FAILED;
             lowered->val.failed = dbdcx::lower_error(std::get<dbdcx::Error>(progress));
         }
     }
@@ -218,19 +280,49 @@ extern "C" {
 exports_dbdcx_runtime_task_execution_own_worker_t exports_dbdcx_runtime_task_execution_constructor_worker(
     uint32_t body, exports_dbdcx_runtime_task_execution_buffer_t* state) {
     return exports_dbdcx_runtime_task_execution_worker_new(
-        new exports_dbdcx_runtime_task_execution_worker_t{body, *state, {}, {}});
+        new exports_dbdcx_runtime_task_execution_worker_t(body, *state));
 }
-void exports_dbdcx_runtime_task_execution_method_worker_run(
-    exports_dbdcx_runtime_task_execution_borrow_worker_t self,
-    exports_dbdcx_runtime_task_execution_worker_result_t* result) {
-    self->finish(self->call.start(self->run(self->body, self->state)), result);
+void exports_dbdcx_runtime_task_execution_method_worker_run(exports_dbdcx_runtime_task_execution_borrow_worker_t self,
+                                                            dbdcx::WorkerResult* result) {
+    self->finish(self->start(), result);
 }
 void exports_dbdcx_runtime_task_execution_method_worker_run_resume(
-    exports_dbdcx_runtime_task_execution_borrow_worker_t self,
-    exports_dbdcx_runtime_task_execution_worker_result_t* result) {
-    self->finish(self->call.resume(), result);
+    exports_dbdcx_runtime_task_execution_borrow_worker_t self, dbdcx::WorkerResult* result) {
+    self->finish(self->resume(), result);
+}
+void exports_dbdcx_runtime_task_execution_method_worker_consume(
+    exports_dbdcx_runtime_task_execution_borrow_worker_t self, exports_dbdcx_runtime_task_execution_buffer_t* morsel,
+    dbdcx::WorkerResult* result) {
+    std::optional<dbdcx::Buffer> given;
+    if (morsel) {
+        auto taken = dbdcx::detail::take_allocation(*morsel);
+        if (!taken) return self->finish(std::move(taken.error()), result);
+        given = std::move(*taken);
+    }
+    auto delivered = self->exchange.deliver(std::move(given));
+    if (!delivered) return self->finish(std::move(delivered.error()), result);
+    self->finish(self->resume(), result);
 }
 void exports_dbdcx_runtime_task_execution_worker_destructor(exports_dbdcx_runtime_task_execution_worker_t* self) {
+    delete self;
+}
+
+exports_dbdcx_runtime_task_execution_own_morsel_generator_t
+exports_dbdcx_runtime_task_execution_constructor_morsel_generator(
+    uint32_t body, exports_dbdcx_runtime_task_execution_buffer_t* state) {
+    return exports_dbdcx_runtime_task_execution_morsel_generator_new(
+        new exports_dbdcx_runtime_task_execution_morsel_generator_t(body, *state));
+}
+void exports_dbdcx_runtime_task_execution_method_morsel_generator_run(
+    exports_dbdcx_runtime_task_execution_borrow_morsel_generator_t self, dbdcx::GeneratorResult* result) {
+    self->finish(self->start(), result);
+}
+void exports_dbdcx_runtime_task_execution_method_morsel_generator_run_resume(
+    exports_dbdcx_runtime_task_execution_borrow_morsel_generator_t self, dbdcx::GeneratorResult* result) {
+    self->finish(self->resume(), result);
+}
+void exports_dbdcx_runtime_task_execution_morsel_generator_destructor(
+    exports_dbdcx_runtime_task_execution_morsel_generator_t* self) {
     delete self;
 }
 

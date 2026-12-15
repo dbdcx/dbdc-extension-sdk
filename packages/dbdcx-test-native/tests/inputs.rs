@@ -49,7 +49,9 @@ fn the_host_refuses_mistakes() {
     let pages = GatedPages::new(0);
     let error = try_run(&pool, &pages, &sum_rows(0, 1), 1, &[vec![vec![1]]]).unwrap_err();
     assert!(
-        error.0.contains("must not emit before the end of its breaking input 0"),
+        error
+            .0
+            .contains("must not produce output before the end of its breaking input 0"),
         "{error:?}"
     );
 

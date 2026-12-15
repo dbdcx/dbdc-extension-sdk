@@ -12,9 +12,9 @@ use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
 
 use crate::canonical::Lift;
-use crate::execution::{Task, Work};
+use crate::execution::{MorselGenerator, Task, Work};
 use crate::interfaces::functions::types::{self, Described, RunResult};
-use crate::interfaces::runtime::task_execution::WorkerResult;
+use crate::interfaces::runtime::task_execution::{MorselGeneratorResult, WorkerResult};
 use crate::interfaces::runtime::types::{Buffer, Wait};
 use crate::{Error, ExternalSourceFile, Heap, Result};
 
@@ -27,6 +27,10 @@ pub enum Status {
     Scheduled(Task),
     /// For one of these.
     Waiting(Vec<Wait>),
+    /// A worker gave a batch of output, copied, and then waits for these; for nothing if it goes on at once.
+    Output(Vec<u8>, Vec<Wait>),
+    /// A morsel generator produced a morsel, copied.
+    Morsel(Vec<u8>),
 }
 
 impl Status {
@@ -34,7 +38,7 @@ impl Status {
     pub fn wait(&self) -> Option<Wait> {
         match self {
             Self::Waiting(waits) => <[Wait; 1]>::try_from(&waits[..]).ok().map(|[wait]| wait),
-            Self::Done(_) | Self::Scheduled(_) => None,
+            Self::Done(_) | Self::Scheduled(_) | Self::Output(..) | Self::Morsel(_) => None,
         }
     }
 }
@@ -66,12 +70,13 @@ impl Outcome for RunResult {
                 state: copy(heap, task.state)?,
                 work: match task.work {
                     types::Work::Once => Work::Once,
-                    types::Work::Morsels(morsels) => {
-                        let morsels = morsels.into_iter().map(|morsel| copy(heap, morsel));
-                        Work::Morsels(morsels.collect::<Result<_>>()?)
-                    }
+                    types::Work::Morsels(generator) => Work::Morsels(MorselGenerator {
+                        body: generator.body,
+                        state: copy(heap, generator.state)?,
+                    }),
                     types::Work::Input(input) => Work::Input(input),
                 },
+                produces_output: task.produces_output,
                 max_workers: task.max_workers,
             })),
             Self::Done => Ok(Status::Done(None)),
@@ -84,7 +89,19 @@ impl Outcome for RunResult {
 impl Outcome for WorkerResult {
     fn status(self, heap: &dyn Heap) -> Result<Status> {
         match self {
+            Self::Output(output) => Ok(Status::Output(copy(heap, output.batch)?, output.waiting)),
             Self::Done(result) => Ok(Status::Done(result.map(|result| copy(heap, result)).transpose()?)),
+            Self::Waiting(waits) => Ok(Status::Waiting(waits)),
+            Self::Failed(message) => Err(Error(message)),
+        }
+    }
+}
+
+impl Outcome for MorselGeneratorResult {
+    fn status(self, heap: &dyn Heap) -> Result<Status> {
+        match self {
+            Self::Morsel(morsel) => Ok(Status::Morsel(copy(heap, morsel)?)),
+            Self::Done => Ok(Status::Done(None)),
             Self::Waiting(waits) => Ok(Status::Waiting(waits)),
             Self::Failed(message) => Err(Error(message)),
         }

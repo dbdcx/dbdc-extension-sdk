@@ -35,9 +35,13 @@ impl Function for SumRows {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        let emit_early = setting(metadata, "emit_early")?;
         let mut parts = Task::new(sum_input)
-            .input(0)
-            .state(to_bytes([setting(metadata, "emit_early")?]));
+            .consumes_input(0)
+            .constant_state(to_bytes([emit_early]));
+        if emit_early == 1 {
+            parts = parts.produces_output();
+        }
         scheduler.schedule_task(&mut parts).await?;
         // The sum, and the numbers of rows and batches
         let mut totals = [0u64; 3];
@@ -49,7 +53,9 @@ impl Function for SumRows {
         }
         let [sum, rows, batches] = totals;
         let output = format!("sum {}, {rows} rows, {batches} batches", sum as i64);
-        scheduler.schedule_task(&mut Task::new(emit_state).state(output)).await
+        scheduler
+            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state(output))
+            .await
     }
 }
 
@@ -83,16 +89,20 @@ impl Function for EnrichRows {
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         if setting(metadata, "probe_first")? == 1 {
-            scheduler.schedule_task(&mut Task::new(probe).input(0)).await?;
+            scheduler
+                .schedule_task(&mut Task::new(probe).produces_output().consumes_input(0))
+                .await?;
         }
-        let mut build = Task::new(collect).input(1);
+        let mut build = Task::new(collect).consumes_input(1);
         scheduler.schedule_task(&mut build).await?;
         let mut set = BTreeSet::new();
         for part in build.results() {
             set.extend(numbers(part)?);
         }
         let set: Vec<u8> = set.into_iter().flat_map(u64::to_le_bytes).collect();
-        scheduler.schedule_task(&mut Task::new(probe).input(0).state(set)).await
+        scheduler
+            .schedule_task(&mut Task::new(probe).produces_output().consumes_input(0).constant_state(set))
+            .await
     }
 }
 
@@ -130,7 +140,9 @@ impl Function for FetchRows {
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        scheduler.schedule_task(&mut Task::new(fetch_rows).input(0)).await
+        scheduler
+            .schedule_task(&mut Task::new(fetch_rows).produces_output().consumes_input(0))
+            .await
     }
 }
 

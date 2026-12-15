@@ -80,7 +80,10 @@ struct ReadExternalSources {
     static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
         auto sources = (co_await metadata.external_sources(0)).size();
         scheduler.estimate(sources);
-        co_yield Task(read_sources).state(metadata.bytes()).morsels(number_morsels(sources));
+        co_yield Task(read_sources)
+            .produces_output()
+            .constant_state(metadata.bytes())
+            .consumes_morsels(number_morsels(sources));
     }
 };
 
@@ -119,7 +122,7 @@ struct ReadExternalRange {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        co_yield Task(read_range).state(metadata.bytes());
+        co_yield Task(read_range).produces_output().constant_state(metadata.bytes());
     }
 };
 

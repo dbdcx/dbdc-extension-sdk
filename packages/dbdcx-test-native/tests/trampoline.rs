@@ -1,12 +1,13 @@
 //! Extensions through their trampoline. Any number of threads, each with an instance of the module, run one call: the
-//! executor on the first, and workers on all of them. Each of these has a trampoline of its own and stays on its instance.
+//! executor and the morsel generators on the first, and workers on all of them. Each of these has a trampoline of its own
+//! and stays on its instance. A generator produces its morsels as fast as it can, ahead of the workers.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
-use dbdcx_test_core::execution::{Caller, MAIN, NewWorker, Phase, Task, Work};
+use dbdcx_test_core::execution::{Caller, MAIN, MorselGenerator, NewWorker, Phase, Task, Work};
 use dbdcx_test_core::functions::{
     self, Input, Kind, batch, int64_output, metadata, string_output, table_metadata, text_output,
     with_external_sources, with_inputs,
@@ -15,7 +16,9 @@ use dbdcx_test_core::interfaces::runtime::types::Buffer as Given;
 use dbdcx_test_core::{ExternalSourceFile, HttpResponse};
 use dbdcx_test_native::trampoline::bindings::dbdcx::functions::types::{self, Described, RunResult};
 use dbdcx_test_native::trampoline::bindings::dbdcx::runtime::types::{Buffer, Wait};
-use dbdcx_test_native::trampoline::bindings::exports::dbdcx::runtime::task_execution::WorkerResult;
+use dbdcx_test_native::trampoline::bindings::exports::dbdcx::runtime::task_execution::{
+    MorselGeneratorResult, WorkerResult,
+};
 use dbdcx_test_native::trampoline::{Trampoline, TrampolineRuntime};
 use dbdcx_test_native::{Instance, YieldFlag};
 use wasmtime::component::ResourceAny;
@@ -39,9 +42,10 @@ enum Role {
     Scalar,
     Table,
     Worker,
+    MorselGenerator,
 }
 
-/// An executor or a worker, in a trampoline of its own.
+/// An executor, a worker or a morsel generator, in a trampoline of its own.
 struct Coroutine {
     caller: Caller,
     role: Role,
@@ -55,6 +59,8 @@ enum Returned {
     Waiting(Vec<Wait>),
     Scheduled(types::Task),
     Done(Option<Buffer>),
+    Output(Buffer, Vec<Wait>),
+    Morsel(Buffer),
 }
 
 impl Coroutine {
@@ -87,15 +93,18 @@ impl Coroutine {
         }
     }
 
-    fn worker(component: &TrampolineRuntime, instance: &mut Option<Instance>, new: &NewWorker) -> Self {
+    fn worker(component: &TrampolineRuntime, instance: &mut Option<Instance>, new: &NewWorker, role: Role) -> Self {
         let (mut trampoline, state) = (component.trampoline().unwrap(), put(instance, &new.state));
         let resource = trampoline.on(instance, |trampoline, store| {
-            let workers = trampoline.dbdcx_runtime_task_execution().worker();
-            workers.call_constructor(store, new.body, state)
+            let execution = trampoline.dbdcx_runtime_task_execution();
+            match role {
+                Role::MorselGenerator => execution.morsel_generator().call_constructor(store, new.body, state),
+                _ => execution.worker().call_constructor(store, new.body, state),
+            }
         });
         Self {
-            caller: new.worker,
-            role: Role::Worker,
+            caller: new.caller,
+            role,
             trampoline,
             resource: resource.unwrap(),
             started: false,
@@ -103,8 +112,8 @@ impl Coroutine {
         }
     }
 
-    /// Calls it on its instance: begins to run it, or continues.
-    fn call(&mut self, instance: &mut Option<Instance>) -> Returned {
+    /// Calls it on its instance: begins to run it, or continues, with a morsel for a worker that waits for one.
+    fn call(&mut self, instance: &mut Option<Instance>, morsel: Option<Option<Buffer>>) -> Returned {
         let (role, resource, resume) = (self.role, self.resource, std::mem::replace(&mut self.started, true));
         let returned = self.trampoline.on(instance, |trampoline, store| {
             let result = match role {
@@ -124,14 +133,29 @@ impl Coroutine {
                 }
                 Role::Worker => {
                     let workers = trampoline.dbdcx_runtime_task_execution().worker();
-                    let result = match resume {
-                        true => workers.call_run_resume(store, resource)?,
-                        false => workers.call_run(store, resource)?,
+                    let result = match (morsel, resume) {
+                        (Some(morsel), _) => workers.call_consume(store, resource, morsel)?,
+                        (None, true) => workers.call_run_resume(store, resource)?,
+                        (None, false) => workers.call_run(store, resource)?,
                     };
                     return Ok(match result {
+                        WorkerResult::Output(output) => Returned::Output(output.batch, output.waiting),
                         WorkerResult::Done(result) => Returned::Done(result),
                         WorkerResult::Waiting(waits) => Returned::Waiting(waits),
                         WorkerResult::Failed(message) => panic!("{message}"),
+                    });
+                }
+                Role::MorselGenerator => {
+                    let generators = trampoline.dbdcx_runtime_task_execution().morsel_generator();
+                    let result = match resume {
+                        true => generators.call_run_resume(store, resource)?,
+                        false => generators.call_run(store, resource)?,
+                    };
+                    return Ok(match result {
+                        MorselGeneratorResult::Morsel(morsel) => Returned::Morsel(morsel),
+                        MorselGeneratorResult::Done => Returned::Done(None),
+                        MorselGeneratorResult::Waiting(waits) => Returned::Waiting(waits),
+                        MorselGeneratorResult::Failed(message) => panic!("{message}"),
                     });
                 }
             };
@@ -166,32 +190,29 @@ fn answer_requests(component: &TrampolineRuntime) {
     }
 }
 
-/// Does what a coroutine waits for; returns its output.
-fn fulfill(component: &TrampolineRuntime, instance: &mut Option<Instance>, coroutine: &Coroutine) -> Vec<Vec<u8>> {
-    let (runtime, caller) = (component.runtime(), coroutine.caller);
-    let execution = || runtime.imports().execution().unwrap();
-    let mut outputs = vec![];
+/// Does what a coroutine waits for, besides morsels.
+fn fulfill(component: &TrampolineRuntime, coroutine: &Coroutine) {
+    let runtime = component.runtime();
     for wait in &coroutine.waits {
         match *wait {
-            Wait::Turn => {}
+            Wait::Turn | Wait::Morsel => {}
             Wait::Http(_) => answer_requests(component),
             Wait::ExternalSource(handle) => runtime.external_sources().lock().unwrap().complete(handle),
-            Wait::Metrics => execution().take_report(caller),
-            Wait::Output => {
-                let offered = execution().offered(caller).unwrap();
-                outputs.push(runtime.heap().read(offered.offset, offered.length).unwrap());
-                execution().take_output(caller);
-            }
-            Wait::Morsel => {
-                let work = execution().next_work(caller, None);
-                if let Some(work) = work {
-                    let work = work.map(|work| give(instance, &work));
-                    execution().deliver_work(caller, work);
-                }
-            }
+            Wait::Metrics => runtime.imports().execution().unwrap().take_report(coroutine.caller),
         }
     }
-    outputs
+}
+
+/// The waits of the trampoline as those of the host core.
+fn waits(waits: &[Wait]) -> Vec<dbdcx_test_core::Wait> {
+    let wait = |wait: &Wait| match *wait {
+        Wait::Turn => dbdcx_test_core::Wait::Turn,
+        Wait::Http(id) => dbdcx_test_core::Wait::Http(id),
+        Wait::ExternalSource(handle) => dbdcx_test_core::Wait::ExternalSource(handle),
+        Wait::Morsel => dbdcx_test_core::Wait::Morsel,
+        Wait::Metrics => dbdcx_test_core::Wait::Metrics,
+    };
+    waits.iter().map(wait).collect()
 }
 
 /// The same as `put`, with the type of the host core.
@@ -208,9 +229,13 @@ fn copy(component: &TrampolineRuntime, task: types::Task) -> Task {
         state: read(task.state),
         work: match task.work {
             types::Work::Once => Work::Once,
-            types::Work::Morsels(morsels) => Work::Morsels(morsels.into_iter().map(read).collect()),
+            types::Work::Morsels(generator) => Work::Morsels(MorselGenerator {
+                body: generator.body,
+                state: read(generator.state),
+            }),
             types::Work::Input(input) => Work::Input(input),
         },
+        produces_output: task.produces_output,
         max_workers: task.max_workers,
     }
 }
@@ -264,26 +289,40 @@ fn run(
         // The executor while its task runs, on the first thread
         let mut paused: Option<Coroutine> = None;
         loop {
-            // One of its own goes on, or the executor with the results of its task, or another worker joins the task;
-            // otherwise it waits until something changed
-            let mut coroutine = {
+            // One of its own goes on if what it waits for is there, or the executor with the results of its task, or
+            // another worker joins the task; otherwise it waits until something changed
+            let (mut coroutine, morsel) = {
                 let mut shared = state.lock().unwrap();
                 loop {
-                    if let Some(coroutine) = mine.pop() {
-                        break coroutine;
-                    }
                     let mut execution = imports.execution().unwrap();
+                    let ready = mine.iter().position(|coroutine| {
+                        let morsel = execution.has_morsel(coroutine.caller, None);
+                        coroutine.waits.is_empty()
+                            || coroutine
+                                .waits
+                                .iter()
+                                .any(|wait| !matches!(wait, Wait::Morsel) || morsel)
+                    });
+                    if let Some(ready) = ready {
+                        let coroutine = mine.remove(ready);
+                        let morsel = match coroutine.role {
+                            Role::Worker => execution.next_morsel(coroutine.caller, None),
+                            _ => None,
+                        };
+                        drop(execution);
+                        break (coroutine, morsel);
+                    }
                     if paused.is_some()
                         && let Some(results) = execution.finish_task()
                     {
                         drop(execution);
                         let results = results.iter().map(|result| give(&mut instance, result)).collect();
                         imports.execution().unwrap().deliver_results(results);
-                        break paused.take().unwrap();
+                        break (paused.take().unwrap(), None);
                     }
                     if let Some(worker) = execution.join() {
                         drop(execution);
-                        break Coroutine::worker(component, &mut instance, &worker);
+                        break (Coroutine::worker(component, &mut instance, &worker, Role::Worker), None);
                     }
                     drop(execution);
                     if shared.1 {
@@ -292,31 +331,64 @@ fn run(
                     shared = changed.wait(shared).unwrap();
                 }
             };
-            let outputs = fulfill(component, &mut instance, &coroutine);
+            fulfill(component, &coroutine);
+            let morsel = morsel.map(|morsel| morsel.map(|morsel| put(&mut instance, &morsel)));
             imports.enter(thread, coroutine.caller).unwrap();
             running.fetch_add(1, Ordering::SeqCst);
-            let returned = coroutine.call(&mut instance);
+            let returned = coroutine.call(&mut instance, morsel);
             running.fetch_sub(1, Ordering::SeqCst);
             let mut shared = state.lock().unwrap();
-            shared.0.outputs.extend(outputs);
             shared.0.threads.insert(thread);
+            let (heap, caller) = (component.runtime().heap(), coroutine.caller);
+            let read = |buffer: Buffer| heap.read(buffer.offset, buffer.length).unwrap();
             match returned {
                 Returned::Waiting(waits) => {
+                    imports
+                        .execution()
+                        .unwrap()
+                        .returned(caller, &self::waits(&waits), None)
+                        .unwrap();
                     coroutine.waits = waits;
+                    mine.push(coroutine);
+                }
+                Returned::Output(output, waits) => {
+                    let output = read(output);
+                    let execution = imports.execution();
+                    execution
+                        .unwrap()
+                        .returned(caller, &self::waits(&waits), Some(&output))
+                        .unwrap();
+                    shared.0.outputs.push(output);
+                    coroutine.waits = waits;
+                    mine.push(coroutine);
+                }
+                Returned::Morsel(morsel) => {
+                    imports.execution().unwrap().generated(caller, read(morsel)).unwrap();
+                    coroutine.waits = vec![];
                     mine.push(coroutine);
                 }
                 Returned::Scheduled(task) => {
                     let task = copy(component, task);
-                    imports.execution().unwrap().schedule(task).unwrap();
+                    let mut execution = imports.execution().unwrap();
+                    execution.schedule(task).unwrap();
+                    let generator = execution.start_generator();
+                    drop(execution);
+                    if let Some(generator) = generator {
+                        mine.push(Coroutine::worker(
+                            component,
+                            &mut instance,
+                            &generator,
+                            Role::MorselGenerator,
+                        ));
+                    }
                     coroutine.waits = vec![];
                     paused = Some(coroutine);
                 }
                 Returned::Done(result) => {
-                    let heap = component.runtime().heap();
-                    let result = result.map(|result| heap.read(result.offset, result.length).unwrap());
-                    match coroutine.caller {
+                    let result = result.map(read);
+                    match caller {
                         MAIN => shared.1 = true,
-                        worker => imports.execution().unwrap().leave(worker, result).unwrap(),
+                        caller => imports.execution().unwrap().leave(caller, result).unwrap(),
                     }
                     coroutine.drop(&mut instance);
                 }
@@ -514,7 +586,7 @@ fn wasmtime_keeps_the_resources() {
     // Dropping the resource cancels the call
     begin();
     let mut waiting = Coroutine::executor(&component, &mut owner, Kind::Table, &call);
-    assert!(matches!(waiting.call(&mut owner), Returned::Waiting(waits) if matches!(waits[..], [Wait::Http(_)])));
+    assert!(matches!(waiting.call(&mut owner, None), Returned::Waiting(waits) if matches!(waits[..], [Wait::Http(_)])));
     assert_eq!(component.runtime().http().lock().unwrap().live(), 1);
     waiting.drop(&mut owner);
     assert_eq!(component.runtime().http().lock().unwrap().live(), 0);
@@ -531,6 +603,6 @@ fn wasmtime_keeps_the_resources() {
         assert!(result.is_err());
     }
     let mut other = Coroutine::executor(&component, &mut owner, Kind::Table, &call);
-    assert!(matches!(other.call(&mut owner), Returned::Waiting(_)));
+    assert!(matches!(other.call(&mut owner, None), Returned::Waiting(_)));
     other.drop(&mut owner);
 }

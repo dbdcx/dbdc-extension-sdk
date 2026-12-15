@@ -7,7 +7,7 @@ use dbdcx_test_core::HttpResponse;
 use dbdcx_test_core::functions::text_output;
 use dbdcx_test_core::interfaces::runtime::task_execution::worker;
 use dbdcx_test_native::functions::table_function::{Executor, executor};
-use dbdcx_test_native::functions::{WORKER, metadata, with_plan_data};
+use dbdcx_test_native::functions::{metadata, with_plan_data};
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
@@ -59,11 +59,11 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
     let mut owner = other.owner().unwrap();
     let planned = with_plan_data(&infer, run.description.plan_data.as_deref()).unwrap();
     let (call, worker, started) = other.begin_worker(&mut owner, &planned, vec![]).unwrap();
-    assert_eq!(started.wait(), Some(Wait::Output));
-    let offered = other.imports().execution().unwrap().offered(WORKER).unwrap();
-    let output = other.heap().read(offered.offset, offered.length).unwrap();
+    let Status::Output(output, waits) = started else {
+        panic!("expected output: {started:?}");
+    };
     assert_eq!(text_output(&output).unwrap(), "planned page 0");
-    other.imports().execution().unwrap().take_output(WORKER);
+    assert!(waits.is_empty(), "it goes on once the host took the output");
     assert_eq!(owner.resume(worker::RUN, worker).unwrap(), Status::Done(None));
     owner.drop(worker).unwrap();
     owner.drop(call).unwrap();

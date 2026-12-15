@@ -43,7 +43,9 @@ struct SumRows {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        Task parts = Task(sum_input).input(0).state(to_bytes(co_await setting(metadata, "emit_early")));
+        auto emit_early = co_await setting(metadata, "emit_early");
+        Task parts = Task(sum_input).consumes_input(0).constant_state(to_bytes(emit_early));
+        if (emit_early == 1) parts.produces_output();
         co_yield parts;
         uint64_t sum = 0, rows = 0, batches = 0;
         for (const auto& result : parts.results()) {
@@ -53,8 +55,9 @@ struct SumRows {
             batches += part[2];
         }
         co_yield Task(emit_state)
-            .state("sum " + std::to_string(static_cast<int64_t>(sum)) + ", " + std::to_string(rows) + " rows, " +
-                   std::to_string(batches) + " batches");
+            .produces_output()
+            .constant_state("sum " + std::to_string(static_cast<int64_t>(sum)) + ", " + std::to_string(rows) +
+                            " rows, " + std::to_string(batches) + " batches");
     }
 };
 
@@ -89,12 +92,12 @@ struct EnrichRows {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        if (co_await setting(metadata, "probe_first") == 1) co_yield Task(probe).input(0);
-        Task build = Task(collect).input(1);
+        if (co_await setting(metadata, "probe_first") == 1) co_yield Task(probe).produces_output().consumes_input(0);
+        Task build = Task(collect).consumes_input(1);
         co_yield build;
         std::set<int64_t> set;
         for (const auto& part : build.results()) set.insert_range(part.values<int64_t>());
-        co_yield Task(probe).input(0).state(std::vector(set.begin(), set.end()));
+        co_yield Task(probe).produces_output().consumes_input(0).constant_state(std::vector(set.begin(), set.end()));
     }
 };
 
@@ -118,7 +121,9 @@ struct FetchRows {
         co_return description;
     }
 
-    static TaskGenerator run(const Metadata&, Scheduler&) { co_yield Task(fetch_rows).input(0); }
+    static TaskGenerator run(const Metadata&, Scheduler&) {
+        co_yield Task(fetch_rows).produces_output().consumes_input(0);
+    }
 };
 
 /// Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.

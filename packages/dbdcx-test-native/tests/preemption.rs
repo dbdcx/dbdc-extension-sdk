@@ -13,7 +13,7 @@ use std::time::Duration;
 use dbdcx_test_core::Resource;
 use dbdcx_test_core::interfaces::runtime::task_execution::{Worker, worker};
 use dbdcx_test_native::functions::metadata;
-use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Wait};
+use dbdcx_test_native::{Instance, Runtime, RuntimeOptions, Status};
 use wasmtime::UpdateDeadline;
 
 use common::{YieldSetter, load};
@@ -78,7 +78,7 @@ fn without_preemption_a_spinning_call_keeps_the_thread() {
         task.abort();
         (status, turns.load(Ordering::Relaxed))
     });
-    assert_eq!(status.wait(), Some(Wait::Output));
+    assert!(matches!(status, Status::Output(..)), "{status:?}");
     assert_eq!(seen, 0, "the task ran although nothing preempted the call");
 }
 
@@ -107,7 +107,7 @@ fn epoch_preemption_parks_a_spinning_call_and_frees_the_thread() {
         release.abort();
         status
     });
-    assert_eq!(status.wait(), Some(Wait::Output));
+    assert!(matches!(status, Status::Output(..)), "{status:?}");
 }
 
 #[test]

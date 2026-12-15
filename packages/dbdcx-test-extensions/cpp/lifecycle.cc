@@ -22,7 +22,10 @@ struct Phases {
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
         auto phases = co_await setting(metadata, "phases");
         for (uint64_t phase = 1; phase <= phases; phase++) {
-            co_yield Task(emit_phase).state(to_bytes(phase)).morsels({"first", "second"});
+            co_yield Task(emit_phase)
+                .produces_output()
+                .constant_state(to_bytes(phase))
+                .consumes_morsels({"first", "second"});
         }
     }
 };
@@ -38,11 +41,13 @@ struct FetchAroundTask {
 
     static TaskGenerator run(const Metadata&, Scheduler& scheduler) {
         auto before = co_await fetch_page(scheduler, 0);
-        Task during = Task(fetch).state(to_bytes(1));
+        Task during = Task(fetch).constant_state(to_bytes(1));
         co_yield during;
         co_await scheduler.yield_now();
         auto after = co_await fetch_page(scheduler, 2);
-        co_yield Task(emit_state).state(before + ", " + std::string(during.results()[0].text()) + ", " + after);
+        co_yield Task(emit_state)
+            .produces_output()
+            .constant_state(before + ", " + std::string(during.results()[0].text()) + ", " + after);
     }
 };
 
@@ -60,7 +65,7 @@ struct InferSchema {
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
         auto page = metadata.plan_data();
         if (!page) co_await fail("the plan data is missing");
-        co_yield Task(emit_state).state("planned " + std::string(page->text()));
+        co_yield Task(emit_state).produces_output().constant_state("planned " + std::string(page->text()));
     }
 };
 
@@ -84,7 +89,7 @@ struct LiveCalls {
 
     static TaskGenerator run(const Metadata&, Scheduler&) {
         Counted counted;
-        co_yield Task(count_live);
+        co_yield Task(count_live).produces_output();
     }
 };
 

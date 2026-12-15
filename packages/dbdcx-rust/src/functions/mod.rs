@@ -15,7 +15,7 @@
 //! #         Description::scalar(DataType::Int64)
 //! #     }
 //!     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-//!         scheduler.schedule_task(&mut Task::new(echo).input(0)).await
+//!         scheduler.schedule_task(&mut Task::new(echo).consumes_input(0).produces_output()).await
 //!     }
 //! }
 //!
@@ -29,10 +29,10 @@
 //!
 //! # Tasks
 //!
-//! The workers of a task share an [input](Task::input) or [morsels](Task::morsels), and work until there is nothing left.
-//! Each returns a result, and `run` goes on with the [results](Task::results) of all of them. They may be on other
-//! instances, so the [state](Task::state) that they get, the morsels and the results are bytes, in whatever format the
-//! extension chooses:
+//! The workers of a task share an [input](Task::consumes_input) or [morsels](Task::consumes_morsels), and work until
+//! there is nothing left. Only those of a task that [produces output](Task::produces_output) emit. Each returns a result, and `run` goes on with the
+//! [results](Task::results) of all of them. They may be on other instances, so the [state](Task::constant_state) that they get, the
+//! morsels and the results are bytes, in whatever format the extension chooses:
 //!
 //! ```
 //! # use dbdcx::{Error, arrow_buffer::Buffer};
@@ -47,7 +47,7 @@
 //! }
 //!
 //! async fn count_vowels(text: &str, scheduler: &mut Scheduler) -> Result<u64, Error> {
-//!     let mut vowels = Task::new(count).state(text).morsels(b"aeiou".map(|vowel| [vowel]));
+//!     let mut vowels = Task::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
 //!     scheduler.schedule_task(&mut vowels).await?;
 //!     let mut total = 0;
 //!     for count in vowels.results() {
@@ -72,7 +72,7 @@
 //!
 //! A worker can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests in
 //! flight to a server that answers in Arrow IPC, and emits each response as it is when it is there. [`Reporter::host`]
-//! sends them, because `emit_stream` needs the worker for itself:
+//! sends them, because `emit_stream` needs the worker for itself. A [`MorselGenerator`] can do the same:
 //!
 //! ```
 //! # use dbdcx::{Error, functions::Worker, runtime::http::Request};
@@ -97,22 +97,22 @@ mod tasks;
 use std::future::Future;
 use std::mem;
 use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
 
 pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind, Unit, read_batch};
 pub use scalar::ScalarFunction;
-pub use tasks::{Scheduler, Task};
+pub use tasks::{MorselGenerator, Scheduler, Task};
 
 use crate::bindings::dbdcx::functions::execution::{self, CallState};
 use crate::bindings::dbdcx::functions::types as wit;
-use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
 use crate::runtime::task::{self, Operation};
-use crate::runtime::{Error, memory, secrets};
+use crate::runtime::{Error, secrets};
 
 /// A table function with any number of inputs. Scalar functions are a [`ScalarFunction`].
 pub trait Function: 'static {
@@ -251,36 +251,41 @@ impl Deref for Reporter {
     }
 }
 
-/// What the workers of a task can do besides a [`Reporter`]: wait for morsels, which the host produces, and emit rows,
-/// which it consumes.
+/// What the workers of a task can do besides a [`Reporter`]: take morsels, which the host gives, and emit rows, which it
+/// takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
 /// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
 #[derive(Debug, Default)]
 pub struct Worker {
     reporter: Reporter,
-    /// Output that the host did not take yet
-    offered: Option<Vec<u8>>,
     /// The report that the host did not take yet. It must not change until then, as the host reads it in place.
     reporting: Option<wit::Report>,
+    exchange: Rc<tasks::Exchange>,
 }
 
 impl Worker {
-    /// The next morsel of the task, aligned to 16 bytes: bytes of [`Task::morsels`], or the Arrow stream of a batch of
-    /// [`Task::input`]. None if there are no more for this worker. It has to work until then, because others may have
+    fn new(exchange: Rc<tasks::Exchange>) -> Self {
+        Self {
+            exchange,
+            ..Self::default()
+        }
+    }
+
+    /// The next morsel of the task, aligned to 16 bytes: one of [`Task::consumes_morsels`], or the Arrow stream of a batch of
+    /// [`Task::consumes_input`]. None if there are no more for this worker. It has to work until then, because others may have
     /// left already.
     pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.start_report();
         loop {
-            match host_tasks::produce_morsel() {
-                MorselState::Pending => self.wait(Wait::Morsel).await,
-                MorselState::Ready(morsel) => return memory::take(morsel).map(Some),
-                MorselState::End => return Ok(None),
+            match self.exchange.take_morsel() {
+                Some(morsel) => return Ok(morsel),
+                None => self.wait(Wait::Morsel).await,
             }
         }
     }
 
-    /// The next batch of the input that the task reads, [`Task::input`]. None if there are no more for this worker. It
+    /// The next batch of the input that the task reads, [`Task::consumes_input`]. None if there are no more for this worker. It
     /// has to work until then, because others may have left already.
     pub async fn next_input(&mut self) -> Result<Option<RecordBatch>, Error> {
         match self.next_morsel().await? {
@@ -289,28 +294,25 @@ impl Worker {
         }
     }
 
-    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; returns when the host
-    /// has taken it.
+    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in a task that
+    /// [produces output](Task::produces_output). The host takes it when the call returns, so this returns at once, unless the last
+    /// batch is not taken yet.
     pub async fn emit_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {
             return Err(Error::new("output must not be empty"));
         }
-        self.settle().await;
         self.start_report();
-        if execution::consume_batch(task::buffer(&stream)?) == CallState::Pending {
-            self.offered = Some(stream);
-        }
-        self.settle().await;
+        self.exchange.offer(stream).await;
         Ok(())
     }
 
-    /// Emits a record batch; returns when the host has taken it.
+    /// Emits a record batch, like [`emit_stream`](Self::emit_stream).
     pub async fn emit_rows(&mut self, batch: &RecordBatch) -> Result<(), Error> {
         self.emit_stream(model::write_stream(&batch.schema(), Some(batch))?)
             .await
     }
 
-    /// Sends what was reported. For long computations: otherwise it goes with the next batch.
+    /// Sends what was reported. For long computations: otherwise it goes with the next morsel or batch.
     pub async fn report(&mut self) {
         self.settle().await;
         self.start_report();
@@ -340,15 +342,10 @@ impl Worker {
         }
     }
 
-    /// Waits until the host took the output and the report.
+    /// Waits until the host took the report.
     async fn settle(&mut self) {
-        while self.offered.is_some() || self.reporting.is_some() {
-            let output = self.offered.is_some().then_some(Wait::Output);
-            let metrics = self.reporting.is_some().then_some(Wait::Metrics);
-            task::wait(output.into_iter().chain(metrics).collect()).await;
-            if self.offered.is_some() && execution::consume_batch_resume() == CallState::Done {
-                self.offered = None;
-            }
+        while self.reporting.is_some() {
+            task::wait(vec![Wait::Metrics]).await;
             self.resume_report();
         }
     }

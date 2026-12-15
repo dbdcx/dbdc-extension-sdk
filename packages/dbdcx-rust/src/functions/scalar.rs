@@ -52,7 +52,10 @@ pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, scheduler: &mut 
     let prepared = u32::try_from(state.len()).map_err(|_| "what was prepared exceeds 4 GiB")?;
     state.extend(metadata.bytes());
     state.extend(prepared.to_le_bytes());
-    let mut task = Task::new(evaluate::<S>).state(state).input(0);
+    let mut task = Task::new(evaluate::<S>)
+        .constant_state(state)
+        .consumes_input(0)
+        .produces_output();
     scheduler.schedule_task(&mut task).await
 }
 

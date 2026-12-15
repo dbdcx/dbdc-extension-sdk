@@ -50,7 +50,7 @@ sequenceDiagram
         H->>R: executor: run-resume
     end
     loop until there are no more tasks
-        R-->>H: task(body, state, work, max-workers)
+        R-->>H: task(body, state, work, produces-output, max-workers)
         Note over H: workers do the work, see A Task
         H->>R: heap: alloc(n), write the results of the workers
         H->>R: executor: run-resume
@@ -62,57 +62,67 @@ sequenceDiagram
 
 ## A Task
 
-The host creates workers on the instances that it chooses, as long as there is work that nobody took.
+The host creates workers on the instances that it chooses, as long as there is work that nobody took. The morsels come
+from the morsel generator of the task, which the host calls when workers wait for more than it has. Between its calls,
+its downloads go on.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
+    participant G as Morsel generator
     participant A as Instance A
     participant B as Instance B
-    Note over H: the task has morsels 1, 2 and 3
+    H->>G: morsel-generator: constructor(body, state), run
+    G->>H: http.start → 1, http.start → 2
+    G-->>H: waiting(http 1, http 2)
     H->>A: heap: alloc(n), write the state
     H->>A: worker: constructor(body, state), run
-    A->>H: tasks.produce-morsel → pending
     A-->>H: waiting(morsel)
+    Note over H: request 1 is there
+    H->>G: run-resume
+    G-->>H: morsel(1)
     H->>A: heap: alloc(n), write morsel 1
-    H->>A: worker: run-resume
-    A->>H: tasks.produce-morsel → ready(morsel 1)
+    H->>A: worker: consume(morsel 1)
     Note over H: a thread is free: another worker joins
-    H->>B: the same with morsel 2
-    A->>H: tasks.produce-morsel, like above → ready(morsel 3)
-    B->>H: tasks.produce-morsel, like above → end
+    H->>B: the same; the generator hands morsel 2 over, it starts request 3
+    H->>G: run-resume, when request 3 is there
+    G-->>H: morsel(3)
+    H->>A: worker: consume(morsel 3)
+    H->>G: run-resume
+    G-->>H: done
+    Note over H: copies the morsels it needed, drops the generator
+    H->>B: worker: consume(none)
     B-->>H: done(result)
     Note over H: copies the result, drops the worker
-    A->>H: tasks.produce-morsel, like above → end
+    H->>A: worker: consume(none)
     A-->>H: done(result)
     Note over H: no work and no workers are left: the task is finished
 ```
 
 ## A Batch And Its Output
 
-A worker of a task that reads an input takes a morsel, which is a batch of the input. The host writes it into the
-memory of the instance before it resumes the worker, and the guest decodes it in place. The output is offered in the memory of the guest: the host can
-pass it on without a copy, because it does not change until the host says that it is taken.
+A worker of a task that reads an input waits for a morsel, which is a batch of the input. The host writes it into the
+memory of the instance and consumes it into the worker, which decodes it in place. The worker returns its output in its
+own memory: the host can pass it on without a copy, because it does not change until the host calls the worker again.
+With the output, the worker says what it waits for next, so a worker that answers every batch needs one call per batch,
+like an operator in the pipeline.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
     participant M as Memory of the instance
     participant R as Worker
-    R->>H: tasks.produce-morsel → pending
     R-->>H: waiting(morsel)
     Note over H: takes a batch of the input's pipeline
     H->>M: heap: alloc(n), write the batch (Arrow IPC stream)
-    H->>R: run-resume
-    R->>H: produce-morsel → ready(buffer)
+    H->>R: consume(batch)
     R->>M: decode the batch in place, build an output stream
-    R->>H: consume-batch(output) → pending
-    R-->>H: waiting(output)
+    R-->>H: output(stream, waiting: morsel)
     H->>M: pass the output downstream
-    H->>R: run-resume
-    R->>H: consume-batch-resume → done
-    R->>M: free the output
-    R->>H: produce-morsel → pending
+    Note over H: takes the next batch
+    H->>M: heap: alloc(n), write the batch
+    H->>R: consume(batch)
+    R->>M: free the last output
 ```
 
 ## Instances

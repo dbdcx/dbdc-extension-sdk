@@ -355,14 +355,14 @@ mod tests {
     #[test]
     fn a_future_can_wait_for_several_reasons() {
         let (call, started) = start(async {
-            join(wait(vec![Wait::Output, Wait::Metrics]), yield_now()).await;
+            join(wait(vec![Wait::Morsel, Wait::Metrics]), yield_now()).await;
             Ok(())
         });
         let Progress::Waiting(waits) = started else {
             panic!("expected a wait")
         };
         assert!(
-            matches!(waits[..], [Wait::Output, Wait::Metrics, Wait::Turn]),
+            matches!(waits[..], [Wait::Morsel, Wait::Metrics, Wait::Turn]),
             "{waits:?}"
         );
         done(call.resume());

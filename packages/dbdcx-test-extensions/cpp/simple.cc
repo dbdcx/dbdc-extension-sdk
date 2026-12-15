@@ -167,7 +167,7 @@ struct Integers {
         for (uint64_t first = 0; first < count; first += BATCH) {
             ranges.push_back(to_bytes(first, std::min(count, first + BATCH)));
         }
-        co_yield Task(emit_integers).morsels(std::move(ranges));
+        co_yield Task(emit_integers).produces_output().consumes_morsels(std::move(ranges));
     }
 };
 

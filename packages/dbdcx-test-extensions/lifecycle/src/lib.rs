@@ -20,8 +20,9 @@ impl Function for Phases {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         for phase in 1..=setting(metadata, "phases")? {
             let mut task = Task::new(emit_phase)
-                .state(to_bytes([phase]))
-                .morsels(["first", "second"]);
+                .produces_output()
+                .constant_state(to_bytes([phase]))
+                .consumes_morsel_list(["first", "second"]);
             scheduler.schedule_task(&mut task).await?;
         }
         Ok(())
@@ -46,13 +47,15 @@ impl Function for FetchAroundTask {
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let before = fetch_page(scheduler, 0).await?;
-        let mut during = Task::new(fetch).state(to_bytes([1]));
+        let mut during = Task::new(fetch).constant_state(to_bytes([1]));
         scheduler.schedule_task(&mut during).await?;
         scheduler.yield_now().await;
         let after = fetch_page(scheduler, 2).await?;
         let during = String::from_utf8_lossy(&during.results()[0]);
         let pages = format!("{before}, {during}, {after}");
-        scheduler.schedule_task(&mut Task::new(emit_state).state(pages)).await
+        scheduler
+            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state(pages))
+            .await
     }
 }
 
@@ -79,7 +82,9 @@ impl Function for InferSchema {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let page = metadata.plan_data().ok_or("the plan data is missing")?;
         let output = [b"planned ", page].concat();
-        scheduler.schedule_task(&mut Task::new(emit_state).state(output)).await
+        scheduler
+            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state(output))
+            .await
     }
 }
 
@@ -111,7 +116,9 @@ impl Function for LiveCalls {
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let _counted = Counted::new();
-        scheduler.schedule_task(&mut Task::new(count_live)).await
+        scheduler
+            .schedule_task(&mut Task::new(count_live).produces_output())
+            .await
     }
 }
 

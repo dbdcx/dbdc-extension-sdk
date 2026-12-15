@@ -5,12 +5,19 @@ package dbdcx:functions@0.1.0;
 interface types {
     use dbdcx:runtime/types@0.1.0.{buffer, wait};
 
-    /// What the workers of a task share among them: `tasks.produce-morsel` gives each morsel to one worker.
+    /// The code and the state of a `task-execution.morsel-generator`.
+    record morsel-generator {
+        /// What tells the extension which function it is. It means nothing to the host.
+        body: u32,
+        /// What the generator gets, e.g. the URLs of the files that it downloads.
+        state: buffer,
+    }
+    /// What the workers of a task share among them: `worker.consume` gives each morsel to one worker.
     variant work {
         /// Nothing: the task has one worker.
         once,
-        /// The morsels are these bytes.
-        morsels(list<buffer>),
+        /// The morsels come from this generator.
+        morsels(morsel-generator),
         /// The morsels are the batches of this table input, each an Arrow stream. If the description says that the input
         /// is serial, the task has one worker. A task reads an input to its end, so no other task reads it.
         input(u32),
@@ -24,13 +31,16 @@ interface types {
         state: buffer,
         /// What the workers share.
         work: work,
+        /// Whether the workers produce output, with `worker-result.output`; no others do. The host runs such a task only
+        /// once every breaking input has ended.
+        produces-output: bool,
         /// 0 for any number.
         max-workers: u32,
     }
     /// What `run` of an executor returns.
     variant run-result {
         /// A task for the host, which resumes the call when the task is finished. Its buffers are unchanged until then,
-        /// or until the executor is dropped.
+        /// or until the executor is dropped; the host creates the morsel generator with a copy of its state.
         task(task),
         /// The call is done: there are no more tasks.
         done,
@@ -71,8 +81,8 @@ interface types {
 
 /// Scalar functions: one value per row. Input 0 are the batches of the arguments.
 ///
-/// A worker answers a morsel of input 0 before it takes the next one: with one `consume-batch`, of one column with as
-/// many rows. Every batch is answered before the call site is done.
+/// A worker answers a morsel of input 0 before it waits for the next one: with one `output`, of one column with as many
+/// rows. Every batch is answered before the call site is done.
 interface scalar-function {
     use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{described, run-result};
@@ -134,9 +144,9 @@ interface table-function {
     }
 }
 
-/// Implemented by the host: the output of the function, for workers, and reports. The names say what the host does.
+/// Implemented by the host: the reports of the executor, the workers and the morsel generators. The names say what the host
+/// does.
 interface execution {
-    use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{report};
 
     /// What the functions that the host takes its time with return.
@@ -147,14 +157,7 @@ interface execution {
         done,
     }
 
-    /// Consumes a batch of the output, an Arrow stream. It is done when the host needs the memory no longer. Every worker
-    /// has one at a time.
-    consume-batch: func(batch: buffer) -> call-state;
-    /// Continues `consume-batch` after it was pending.
-    consume-batch-resume: func() -> call-state;
-
-    /// Adds to the metrics and the progress of the call, and replaces its status text if it has one. Also for the
-    /// executor.
+    /// Adds to the metrics and the progress of the call, and replaces its status text if it has one.
     report-metrics: func(report: report) -> call-state;
     /// Continues `report-metrics` after it was pending.
     report-metrics-resume: func() -> call-state;

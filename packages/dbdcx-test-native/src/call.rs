@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use dbdcx_test_core::functions::Outcome;
 use dbdcx_test_core::interfaces::runtime::heap;
+use dbdcx_test_core::interfaces::runtime::task_execution::{Worker, WorkerResult, worker};
 use dbdcx_test_core::{Function, Resource, ResourceType, Status, Value, address};
 use wasmtime::error::Context;
 use wasmtime::{Func, Result, Val, ensure};
@@ -71,8 +72,8 @@ impl Instance {
         Ok(T::lift(&self.heap, address)?.status(&self.heap)?)
     }
 
-    fn outcome<T: Outcome>(&mut self, export: &str, resource: Value) -> Result<Status> {
-        let address = self.call_export(export, &[resource])?;
+    fn outcome<T: Outcome>(&mut self, export: &str, arguments: &[Value]) -> Result<Status> {
+        let address = self.call_export(export, arguments)?;
         let status = self.lift::<T>(address);
         if T::OWNS {
             self.call_export(&format!("cabi_post_{export}"), &[address.into()])?;
@@ -100,7 +101,7 @@ impl Instance {
         resource: Resource<R>,
     ) -> Result<Status> {
         let address = address(&self.resources, resource)?;
-        self.outcome::<T>(function.name, address)
+        self.outcome::<T>(function.name, &[address])
     }
 
     /// Continues the call of a function that waits.
@@ -110,7 +111,23 @@ impl Instance {
         resource: Resource<R>,
     ) -> Result<Status> {
         let address = address(&self.resources, resource)?;
-        self.outcome::<T>(function.resume, address)
+        self.outcome::<T>(function.resume, &[address])
+    }
+
+    /// Continues a worker that waits for a morsel with a copy of these bytes, or with the end.
+    pub fn consume(&mut self, worker: Resource<Worker>, morsel: Option<&[u8]>) -> Result<Status> {
+        let address = address(&self.resources, worker)?;
+        let (offset, length) = match morsel {
+            Some(morsel) => (self.put(morsel)?, morsel.len() as u32),
+            None => (0, 0),
+        };
+        let arguments = [
+            address,
+            u32::from(morsel.is_some()).into(),
+            offset.into(),
+            length.into(),
+        ];
+        self.outcome::<WorkerResult>(worker::CONSUME, &arguments)
     }
 
     /// Like `start`, as an async call: with epoch interruption the call can be parked and resumed.

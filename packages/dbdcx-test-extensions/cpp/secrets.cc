@@ -23,7 +23,9 @@ struct ReadSecret {
         auto url = co_await metadata.string_argument(1);
         auto binding = metadata.secret("credentials");
         if (!binding) co_await fail("the call has no credentials");
-        co_yield Task(emit_value).state(co_await scheduler.read_secret(*binding, field, url));
+        co_yield Task(emit_value)
+            .produces_output()
+            .constant_state(co_await scheduler.read_secret(*binding, field, url));
     }
 };
 

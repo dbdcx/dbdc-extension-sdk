@@ -144,6 +144,14 @@ impl Host<'_> {
                     values.push(format!("i32(u32::from({value}.is_some()))"));
                     self.flatten(element, &format!("{value}.unwrap_or(0)"), values)?;
                 }
+                // Zeros for none
+                TypeDefKind::Option(element) => {
+                    values.push(format!("i32(u32::from({value}.is_some()))"));
+                    let mut payload = Vec::new();
+                    self.flatten(element, "value", &mut payload)?;
+                    let payload = payload.into_iter();
+                    values.extend(payload.map(|payload| format!("{value}.as_ref().map_or(i32(0), |value| {payload})")));
+                }
                 other => bail!("the host does not pass a {} to the module", other.as_str()),
             },
             other => bail!("the host does not pass the type {other:?} to the module"),

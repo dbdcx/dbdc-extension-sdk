@@ -5,9 +5,9 @@ mod common;
 
 use dbdcx_test_core::HttpResponse;
 use dbdcx_test_core::functions::{Kind, text_output};
-use dbdcx_test_core::interfaces::runtime::task_execution::worker;
+use dbdcx_test_core::interfaces::runtime::task_execution::{MorselGenerator, Worker, morsel_generator, worker};
 use dbdcx_test_core::scheduler::Options;
-use dbdcx_test_native::functions::{WORKER, metadata};
+use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::pool::Pool;
 use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 
@@ -104,6 +104,96 @@ fn a_worker_waits_for_several_requests() {
 }
 
 #[test]
+fn workers_consume_downloads_while_a_generator_downloads() {
+    const PAGES: usize = 12;
+    const AHEAD: usize = 4;
+    for attached in [0, 2] {
+        let runtime = load("scheduler", RuntimeOptions::default());
+        let pool = Pool::new(&runtime, attached).unwrap();
+        let gate = GatedPages::new(AHEAD);
+        let settings = [("pages", PAGES as i64), ("ahead", AHEAD as i64)];
+        let run = run(&pool, &gate, &metadata("download_pages", &settings), 3);
+
+        assert_eq!(sorted(&run), pages(PAGES), "every page is emitted once");
+        assert!(gate.opened(), "{AHEAD} downloads were in flight: {run:?}");
+        assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), PAGES as u64);
+        let http = runtime.http().lock().unwrap();
+        assert_eq!((http.max_pending(), http.live()), (AHEAD, 0));
+        drop(http);
+        assert_eq!(
+            runtime.resources().lock().unwrap().live(),
+            0,
+            "the host dropped the generator"
+        );
+        pool.release().unwrap();
+    }
+}
+
+#[test]
+fn a_morsel_is_consumed_while_the_others_download() {
+    let runtime = load("scheduler", RuntimeOptions::default());
+    let mut owner = runtime.owner().unwrap();
+    let call = metadata("download_pages", &[("pages", 3), ("ahead", 2)]);
+    let (call, status) = runtime.begin(&mut owner, &call, vec![]).unwrap();
+    let Status::Scheduled(task) = status else {
+        panic!("expected a task: {status:?}");
+    };
+    let mut execution = runtime.imports().execution().unwrap();
+    execution.schedule(task).unwrap();
+    let new = execution.start_generator().unwrap();
+    drop(execution);
+
+    // The generator downloads two pages at a time, and hands the second over as it arrives
+    let state = owner.put(&new.state).unwrap();
+    let arguments = [new.body.into(), state.into(), (new.state.len() as u32).into()];
+    let generator = owner.construct::<MorselGenerator>(&arguments).unwrap();
+    runtime.imports().enter(0, new.caller).unwrap();
+    let started = owner.start(morsel_generator::RUN, generator).unwrap();
+    assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
+    let response = HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: b"page 1".to_vec(),
+    };
+    runtime.http().lock().unwrap().complete(2, response);
+    let morsel = owner.resume(morsel_generator::RUN, generator).unwrap();
+    assert_eq!(morsel, Status::Morsel(b"page 1".to_vec()));
+
+    // A worker emits it while the first page is still on its way
+    let worker = runtime.imports().execution().unwrap().join().unwrap();
+    let state = owner.put(&worker.state).unwrap();
+    let arguments = [worker.body.into(), state.into(), (worker.state.len() as u32).into()];
+    let consumer = owner.construct::<Worker>(&arguments).unwrap();
+    runtime.imports().enter(0, worker.caller).unwrap();
+    assert_eq!(
+        owner.start(worker::RUN, consumer).unwrap(),
+        Status::Waiting(vec![Wait::Morsel])
+    );
+    let Status::Output(output, waits) = owner.consume(consumer, Some(b"page 1")).unwrap() else {
+        panic!("expected output");
+    };
+    assert_eq!(
+        (text_output(&output).unwrap().as_str(), &waits[..]),
+        ("page 1", &[Wait::Morsel][..])
+    );
+    assert_eq!(runtime.http().lock().unwrap().live(), 1, "page 0 is on its way");
+
+    // Asked for the next morsel, the generator downloads the last page
+    runtime.imports().enter(0, new.caller).unwrap();
+    let status = owner.resume(morsel_generator::RUN, generator).unwrap();
+    assert_eq!(status, Status::Waiting(vec![Wait::Http(1), Wait::Http(3)]));
+
+    owner.drop(consumer).unwrap();
+    owner.drop(generator).unwrap();
+    assert_eq!(
+        runtime.http().lock().unwrap().live(),
+        0,
+        "dropping the generator canceled its downloads"
+    );
+    owner.drop(call).unwrap();
+}
+
+#[test]
 fn a_worker_goes_on_with_the_first_response() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.owner().unwrap();
@@ -111,7 +201,8 @@ fn a_worker_goes_on_with_the_first_response() {
     let (call, worker, started) = runtime.begin_worker(&mut owner, &call, vec![]).unwrap();
     assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
 
-    // The second response is the first to arrive: its page is emitted, while the worker still waits for the first
+    // The second response is the first to arrive: its page is output, and a third request takes its place, while the
+    // worker still waits for the first
     let response = HttpResponse {
         status: 200,
         headers: vec![],
@@ -119,27 +210,19 @@ fn a_worker_goes_on_with_the_first_response() {
     };
     runtime.http().lock().unwrap().complete(2, response);
     let status = owner.resume(worker::RUN, worker).unwrap();
-    let Status::Waiting(waits) = &status else {
-        panic!("expected a wait: {status:?}");
+    let Status::Output(output, waits) = &status else {
+        panic!("expected output: {status:?}");
     };
-    assert!(waits.contains(&Wait::Output), "{status:?}");
-    let offered = runtime.imports().execution().unwrap().offered(WORKER).unwrap();
-    let output = runtime.heap().read(offered.offset, offered.length).unwrap();
-    assert_eq!(text_output(&output).unwrap(), "page 1");
-
-    // Resumed for something else, the output is still offered, unchanged
-    assert!(
-        matches!(owner.resume(worker::RUN, worker).unwrap(), Status::Waiting(waits) if waits.contains(&Wait::Output))
+    assert_eq!(text_output(output).unwrap(), "page 1");
+    assert_eq!(
+        waits,
+        &[Wait::Http(1), Wait::Http(3)],
+        "it goes on when one of them is there"
     );
-    assert_eq!(runtime.heap().read(offered.offset, offered.length).unwrap(), output);
 
-    // Once it is taken, a third request takes the place of the second
-    runtime.imports().execution().unwrap().take_output(WORKER);
+    // Resumed early, it waits for them again, without output
     let status = owner.resume(worker::RUN, worker).unwrap();
-    let Status::Waiting(waits) = &status else {
-        panic!("expected a wait: {status:?}");
-    };
-    assert!([1, 3].iter().all(|id| waits.contains(&Wait::Http(*id))), "{status:?}");
+    assert_eq!(status, Status::Waiting(vec![Wait::Http(1), Wait::Http(3)]));
 
     owner.drop(worker).unwrap();
     owner.drop(call).unwrap();

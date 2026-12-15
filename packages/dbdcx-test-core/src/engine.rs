@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use crate::canonical::Layout;
 use crate::functions::{Outcome, Status};
 use crate::interfaces::runtime::heap;
+use crate::interfaces::runtime::task_execution::{Worker, WorkerResult, worker};
+use crate::interfaces::runtime::types::Buffer;
 use crate::resources::{Resource, ResourceTable, ResourceType};
 use crate::{Error, Heap, Result};
 
@@ -100,7 +102,7 @@ pub trait EngineExt: Engine {
         resource: Resource<R>,
     ) -> Result<Status> {
         let address = address(self.resources(), resource)?;
-        self.outcome::<T>(instance, function.name, address).await
+        self.outcome::<T>(instance, function.name, &[address]).await
     }
 
     /// Continues the call of a function that waits, on the same instance.
@@ -111,11 +113,25 @@ pub trait EngineExt: Engine {
         resource: Resource<R>,
     ) -> Result<Status> {
         let address = address(self.resources(), resource)?;
-        self.outcome::<T>(instance, function.resume, address).await
+        self.outcome::<T>(instance, function.resume, &[address]).await
     }
 
-    async fn outcome<T: Outcome>(&self, instance: usize, export: &str, resource: Value) -> Result<Status> {
-        let address = self.call(instance, export, &[resource]).await?;
+    /// Continues a worker that waits for a morsel with the next one, in its memory, or with the end.
+    async fn consume(&self, instance: usize, worker: Resource<Worker>, morsel: Option<Buffer>) -> Result<Status> {
+        let address = address(self.resources(), worker)?;
+        let Buffer { offset, length } = morsel.unwrap_or(Buffer { offset: 0, length: 0 });
+        let arguments = [
+            address,
+            u32::from(morsel.is_some()).into(),
+            offset.into(),
+            length.into(),
+        ];
+        self.outcome::<WorkerResult>(instance, worker::CONSUME, &arguments)
+            .await
+    }
+
+    async fn outcome<T: Outcome>(&self, instance: usize, export: &str, arguments: &[Value]) -> Result<Status> {
+        let address = self.call(instance, export, arguments).await?;
         let status = T::lift(self.heap(), address).and_then(|outcome| outcome.status(self.heap()));
         if <T as Layout>::OWNS {
             self.call(instance, &format!("cabi_post_{export}"), &[address.into()])
