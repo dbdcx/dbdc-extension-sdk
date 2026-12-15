@@ -113,8 +113,11 @@ impl Pool<'_> {
                 let mut instance = target.lock().map_err(|_| Error::new("an instance panicked"))?;
                 running.fetch_add(1, Ordering::SeqCst);
                 let result = call(&mut instance);
-                // The cause is what a function of the host refused, or a trap
-                let result = result.map_err(|error| Error::new(format!("{error}: {}", error.root_cause())));
+                // The cause is what a function of the host refused, or a trap; a failure of the extension is its own cause
+                let result = result.map_err(|error| match error.root_cause().to_string() {
+                    cause if cause == error.to_string() => Error(cause),
+                    cause => Error::new(format!("{error}: {cause}")),
+                });
                 running.fetch_sub(1, Ordering::SeqCst);
                 result
             })

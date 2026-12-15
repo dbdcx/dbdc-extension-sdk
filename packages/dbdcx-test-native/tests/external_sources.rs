@@ -106,7 +106,8 @@ fn errors_name_the_source() {
     }
     for access in ["random", "stream"] {
         let error = read_range(ExternalSourceFile::missing("s3://bucket/b"), access, 0, 1).unwrap_err();
-        assert!(error.contains("s3://bucket/b does not exist"), "{error}");
+        // The message of the extension, once
+        assert_eq!(error, "the source s3://bucket/b does not exist");
     }
     let error = read_range(ExternalSourceFile::sequential("c", "0"), "random", 0, 1).unwrap_err();
     assert!(error.contains("c has no random access"), "{error}");
