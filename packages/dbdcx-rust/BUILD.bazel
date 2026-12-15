@@ -20,6 +20,7 @@ rust_library(
         "@crates//:arrow-ipc",
         "@crates//:arrow-schema",
         "@crates//:flatbuffers",
+        "@crates//:log",
         "@crates//:wit-bindgen",
     ],
 )

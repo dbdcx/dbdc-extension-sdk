@@ -84,7 +84,7 @@ each with a memory of its own. [Packaging](packaging.md) explains the file, how 
 The production host is the SQL engine (C++); the hosts in this repository exist to test the SDKs and to show the host
 side of the contracts. `dbdcx-test-core` is the part that does not depend on an engine: its types are those of the WIT
 (`types`), it keeps what the extension asked for (`ExecutionTable`, `HttpTable`, `SecretTable`,
-`ExternalSourceTable`) and runs a call as one coroutine, on any `Engine` and HTTP `Transport`: the executor and the
+`ExternalSourceTable`) and what it logged, and runs a call as one coroutine, on any `Engine` and HTTP `Transport`: the executor and the
 morsel generator on the first instance, workers on all of them. An `Engine` creates the resources of the extension,
 calls their functions and drops them, and converts the types of its bindings into those of the host core. Its calls are
 asynchronous: the scheduler keeps every idle instance busy, so calls on different instances run in parallel. It runs
@@ -250,6 +250,15 @@ while let Some(piece) = stream.next().await? { /* … */ }
 Workers get the metadata as the state of their task, and the number of a source in a morsel, e.g. with that of a row
 group. Each opens the source for itself.
 
+Events for the log of the host have a topic, what happened, and a JSON object, what there is to know about it. They
+are for those who run the host, not for users, and the host adds the time and the context, e.g. the call and the worker.
+What the extension and its dependencies log with the `log` crate goes there too, as `{"message": …}` under its target:
+
+```rust
+log(Level::Warning, "request-retried", &format!(r#"{{"url": "{url}", "status": {status}}}"#));
+dbdcx::log::trace!(target: "footer-read", "{} bytes", footer.len());
+```
+
 ### C++
 
 C++ has the same shapes and names. What differs:
@@ -263,6 +272,7 @@ C++ has the same shapes and names. What differs:
 | Bytes | `Vec<u8>`, `Buffer` | `Buffer`, which takes over vectors and strings |
 | Batches and columns | `RecordBatch`, `ArrayRef` | `Array` with the types of nanoarrow, and `ArrayBuilder` |
 | Waiting for several things | The combinators of `futures` | `FutureSet` |
+| Logging | `logging::log`, and the macros of `log` | `log::info(topic, json)` and the other levels |
 
 - **Errors without exceptions.** When a coroutine fails, the SDK never resumes those that await it, and destroys them
   from the outermost one. So everything that they own is released, like at a `return`.

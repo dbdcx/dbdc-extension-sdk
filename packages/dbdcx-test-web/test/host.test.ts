@@ -155,6 +155,27 @@ describe('the host module', () => {
         assert(String(refused).includes('cannot be read'), `outside the scope: ${refused}`);
     });
 
+    it('keeps what the extension logs', async () => {
+        const run = await host.run<RunSummary>('runTableCall', {
+            extension: extension('logging'),
+            base,
+            instances: 2,
+            name: 'log',
+            arguments: ['naïve'],
+            settings: {},
+            secrets: {},
+            parallelism: 1,
+        });
+        const logs = [
+            ['info', 'planning', '{"message":"for \\"naïve\\""}'],
+            ['warning', 'running', '{"text":"naïve"}'],
+            ['trace', 'working', '{"message":"on naïve"}'],
+            ['trace', 'working', '{"message":"still"}'],
+            ['error', 'failed', '{"text":"naïve","retries":2}'],
+        ];
+        assertEqual(run.logs, logs, 'the events of the planner, the executor and the worker, in order');
+    });
+
     it('reads external sources in ranges and as streams', async () => {
         const call = (name: string, args: TableArgument[]) =>
             host.run<RunSummary & { rows: (string | null)[][] }>('runTableCall', {

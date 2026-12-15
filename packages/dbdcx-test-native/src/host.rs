@@ -14,6 +14,7 @@ use crate::bindings::dbdcx::runtime::external_sources::{
     StreamReader,
 };
 use crate::bindings::dbdcx::runtime::http::{self, BodyState, Request, Response, ResponseState, StartError};
+use crate::bindings::dbdcx::runtime::logging::{self, Level};
 use crate::bindings::dbdcx::runtime::secrets::{self, Value};
 use crate::bindings::dbdcx::runtime::{scheduler, tasks, types as runtime};
 use crate::convert;
@@ -52,6 +53,18 @@ impl execution::Host for State {
 impl scheduler::Host for State {
     fn should_yield(&mut self) -> Result<bool> {
         Ok(self.yield_flag.load(Ordering::Relaxed))
+    }
+}
+
+impl logging::Host for State {
+    fn log(&mut self, level: Level, topic: String, json: String) -> Result<()> {
+        let level = match level {
+            Level::Trace => types::LogLevel::Trace,
+            Level::Info => types::LogLevel::Info,
+            Level::Warning => types::LogLevel::Warning,
+            Level::Error => types::LogLevel::Error,
+        };
+        trap(self.imports.log(self.index, level, topic, json))
     }
 }
 

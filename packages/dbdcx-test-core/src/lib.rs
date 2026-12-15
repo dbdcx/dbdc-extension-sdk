@@ -7,8 +7,8 @@
 //! - [`HttpTable`]: the host side of `dbdcx:runtime/http`, independent of how requests are sent.
 //! - [`SecretTable`]: the host side of `dbdcx:runtime/secrets`.
 //! - [`ExternalSourceTable`]: the host side of `dbdcx:runtime/external-sources`, on files in memory.
-//! - [`Imports`]: these tables, and who runs on each instance. `dbdcx:runtime/scheduler` is up to the engine, which knows
-//!   its instances.
+//! - [`Imports`]: these tables, what the extension logged, and who runs on each instance. `dbdcx:runtime/scheduler` is
+//!   up to the engine, which knows its instances.
 //! - [`scheduler`]: runs a call as one coroutine: one task of the executor after the other, with workers on every
 //!   instance. It runs HTTP requests concurrently as futures, and resumes what waited on its instance.
 //!

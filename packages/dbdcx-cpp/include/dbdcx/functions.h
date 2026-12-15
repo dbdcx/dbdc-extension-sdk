@@ -15,6 +15,7 @@
 #include "dbdcx/external_sources.h"
 #include "dbdcx/future.h"
 #include "dbdcx/http.h"
+#include "dbdcx/log.h"
 #include "dbdcx/model.h"
 
 /// The functions capability: scalar and table functions (functions contract).

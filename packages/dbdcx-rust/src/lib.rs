@@ -1,8 +1,9 @@
 //! dbdcx: the SDK for WebAssembly extensions.
 //!
 //! The contracts in `docs/contract/` are normative. `runtime` implements the guest side of the runtime contract
-//! (calls that wait, HTTP, secrets, external sources), `functions` the functions capability. The interfaces are in
-//! `spec/*/*.wit`.
+//! (calls that wait, HTTP, secrets, external sources, logging), `functions` the functions capability. Events for the
+//! log of the host go through [`runtime::logging`], also what the extension and its dependencies log with the macros of
+//! [`log`]. The interfaces are in `spec/*/*.wit`.
 
 // Allowed only where the extension meets the host: the generated bindings and the names of exports
 #![deny(unsafe_code)]
@@ -24,8 +25,8 @@ pub mod bindings {
 pub mod functions;
 pub mod runtime;
 
-// The crates of the API: extensions must use the same ones, also in other repositories
-pub use {arrow_array, arrow_buffer, arrow_ipc, arrow_schema};
+// The crates of the API: extensions must use the same ones, also in other repositories. `log` is the logger of the host
+pub use {arrow_array, arrow_buffer, arrow_ipc, arrow_schema, log};
 
 pub use dbdcx_schemas as schemas;
 pub use runtime::Error;

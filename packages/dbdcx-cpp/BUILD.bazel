@@ -67,6 +67,7 @@ cc_library(
         "include/dbdcx/external_sources.h",
         "include/dbdcx/functions.h",
         "include/dbdcx/http.h",
+        "include/dbdcx/log.h",
         "include/dbdcx/model.h",
     ],
     copts = [

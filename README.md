@@ -8,10 +8,11 @@ after the other, and the host decides how many workers each gets, on one thread 
 
 A table function in C++ that runs a query in a remote database. The database answers with the URLs of the parts of the
 result, Arrow streams. A morsel generator downloads them, and as many workers as the host wants process those that are
-there:
+there. It logs every download for those who run the host:
 
 ```cpp
 #include <dbdcx/functions.h>
+#include <format>
 #include <sstream>
 
 using namespace dbdcx;
@@ -21,6 +22,7 @@ static Future<void> download_parts(const Buffer& urls, MorselGenerator& generato
     std::istringstream lines{std::string(urls.text())};
     for (std::string url; std::getline(lines, url);) {
         auto part = co_await generator.http({.url = url});
+        log::trace("part-downloaded", std::format(R"({{"url": "{}", "bytes": {}}})", url, part.body.size()));
         co_await generator.yield_morsel(part.body);
     }
 }
@@ -60,6 +62,7 @@ use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::{DataType, Field, Schema};
 use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, Scheduler, Task, Worker};
 use dbdcx::runtime::http::Request;
+use dbdcx::runtime::logging::{Level, log};
 
 /// `remote_query(sql)`: runs a query in a remote database, whose result comes in parts
 struct RemoteQuery;
@@ -88,6 +91,7 @@ impl Function for RemoteQuery {
 async fn download_parts(urls: &Buffer, generator: &mut MorselGenerator) -> Result<(), Error> {
     for url in String::from_utf8_lossy(urls).lines() {
         let part = generator.http(Request::get(url)).await?.body;
+        log(Level::Trace, "part-downloaded", &format!(r#"{{"url": "{url}", "bytes": {}}}"#, part.len()));
         generator.yield_morsel(part).await;
     }
     Ok(())

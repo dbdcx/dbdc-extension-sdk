@@ -23,6 +23,7 @@ use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::execution::Phase;
 use dbdcx_test_core::functions::{self, Kind};
 use dbdcx_test_core::scheduler::{self, Options, Run};
+use dbdcx_test_core::types::LogLevel;
 use dbdcx_test_core::{
     Call, Create, Engine, Error, ExternalSourceFile, Handle, Host, HttpRequest, HttpResponse, Imports, Status,
     Transport, Wait,
@@ -266,6 +267,25 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
             .map(|t| t.live())
             .unwrap_or_default() as u32,
     );
+    let logs = engine
+        .extension
+        .imports
+        .logs()
+        .map(|logs| logs.clone())
+        .unwrap_or_default();
+    let logs: Array = logs
+        .into_iter()
+        .map(|log| {
+            let level = match log.level {
+                LogLevel::Trace => "trace",
+                LogLevel::Info => "info",
+                LogLevel::Warning => "warning",
+                LogLevel::Error => "error",
+            };
+            JsValue::from(Array::of3(&level.into(), &log.topic.into(), &log.json.into()))
+        })
+        .collect();
+    set(&summary, "logs", logs);
     requests(engine, &summary);
     summary
 }

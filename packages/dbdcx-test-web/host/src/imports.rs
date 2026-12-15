@@ -3,8 +3,8 @@
 //! `dbdcx:runtime/scheduler` is in the instance worker, which reads the yield flag itself.
 
 use dbdcx_test_core::types::{
-    BodyState, MorselState, NextState, OpenState, ReadState, ResponseState, SecretValue, SizeState, SkipState,
-    StartError,
+    BodyState, LogLevel, MorselState, NextState, OpenState, ReadState, ResponseState, SecretValue, SizeState,
+    SkipState, StartError,
 };
 use dbdcx_test_core::{Error, HttpRequest, Imports, Result};
 use js_sys::Array;
@@ -44,6 +44,17 @@ pub(crate) fn call(imports: &Imports, instance: usize, name: &str, args: &Array)
         }),
         ("dbdcx:functions/execution", "report-metrics") => {
             imports.execution()?.report_metrics(report(&arg(0))?)?;
+            JsValue::UNDEFINED
+        }
+        ("dbdcx:runtime/logging", "log") => {
+            let level = match string(&arg(0))?.as_str() {
+                "trace" => LogLevel::Trace,
+                "info" => LogLevel::Info,
+                "warning" => LogLevel::Warning,
+                "error" => LogLevel::Error,
+                level => return Err(Error::new(format!("no level {level}"))),
+            };
+            imports.log(instance, level, string(&arg(1))?, string(&arg(2))?)?;
             JsValue::UNDEFINED
         }
         ("dbdcx:runtime/http", "start") => {

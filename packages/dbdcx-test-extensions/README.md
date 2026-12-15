@@ -7,6 +7,7 @@ as jco transpiled them. Each extension covers one topic, so a test loads only wh
 - `external_sources`: reads external sources in ranges and as streams, also while the call is planned
 - `inputs`: table functions that read breaking and pipelined table inputs
 - `lifecycle`: one task after the other, HTTP waits around a task and while the call is planned, plan data, live states
+- `logging`: logs at every level while the call is planned, in `run` and in a worker
 - `preemption`: a function that spins without suspending
 - `scheduler`: workers that wait on HTTP and for a yield request, read the state of their task, return results and fail
 - `secrets`: reads a field of a secret

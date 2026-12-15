@@ -116,6 +116,27 @@ interface scheduler {
     should-yield: func() -> bool;
 }
 
+/// Implemented by the host: events for those who run the host. They are not for users, who get the message of `failed`
+/// and the status of reports. The host adds what it knows, e.g. the time, the extension and the call.
+interface logging {
+    /// How severe an event is.
+    enum level {
+        /// Details for debugging, which the host keeps only if a setting asks for them.
+        trace,
+        /// Purely informational, e.g. what a call is going to read.
+        info,
+        /// Something unexpected that the extension got over, e.g. a request that it retried.
+        warning,
+        /// Why something failed, with what is not for users, e.g. the body of an error response.
+        error,
+    }
+
+    /// Adds an event to the log of the host. `topic` says what happened, e.g. `request-retried`, and `json` what there is
+    /// to know about it, a JSON object, e.g. `{"url": "https://example.com/", "status": 503}`. It never waits and never
+    /// fails: the host logs JSON that is invalid or beyond its limits as a string, and drops events beyond its budget.
+    log: func(level: level, topic: string, json: string);
+}
+
 /// Implemented by the host. Nothing waits: while something is `pending`, the extension waits for `http(id)`.
 ///
 /// An id belongs to the runtime: once the response began, any instance can read the response and close the request, e.g.

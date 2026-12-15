@@ -1,5 +1,5 @@
 {
-  "checksum": "d05e93d1ce7b24951c1b01fc9c1f19634f93fcecea898dfc1cdeaec7bf257d41",
+  "checksum": "3bb8fafa631b67a385035f5b7a5d1792a1490f925a17eebbf030b3124532bbbe",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -3063,6 +3063,10 @@
           {
             "id": "js-sys 0.3.98",
             "target": "js_sys"
+          },
+          {
+            "id": "log 0.4.35",
+            "target": "log"
           },
           {
             "id": "tokio 1.54.1",
@@ -14756,6 +14760,7 @@
     "flatbuffers 25.12.19",
     "futures 0.3.34",
     "js-sys 0.3.98",
+    "log 0.4.35",
     "tokio 1.54.1",
     "ureq 3.6.0",
     "wasm-bindgen 0.2.121",

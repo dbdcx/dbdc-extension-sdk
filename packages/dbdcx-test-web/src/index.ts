@@ -27,6 +27,8 @@ export interface RunSummary {
     liveResources: number;
     /// Whether the request gate opened because enough requests were in flight
     gateOpened: boolean;
+    /// What the extension logged, in order: `[level, topic, json]`
+    logs: [string, string, string][];
 }
 
 export class TestHost {

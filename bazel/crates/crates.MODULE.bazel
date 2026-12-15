@@ -26,6 +26,9 @@ crate.spec(package = "arrow-cast", default_features = False, version = "=60.1.0"
 crate.spec(package = "arrow-ipc", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-schema", default_features = False, version = "=60.1.0")
 
+# The log of the host (dbdcx:runtime/logging) behind the facade that extensions and their dependencies log to
+crate.spec(package = "log", version = "0.4")
+
 # The coroutine scheduler of the host core (FuturesUnordered), and functions that wait for several things at once
 crate.spec(package = "futures", default_features = False, features = ["alloc", "async-await"], version = "0.3")
 

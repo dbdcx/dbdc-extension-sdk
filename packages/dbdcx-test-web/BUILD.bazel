@@ -46,6 +46,7 @@ EXTENSIONS = [
     "external_sources",
     "inputs",
     "lifecycle",
+    "logging",
     "scheduler",
     "secrets",
     "simple",

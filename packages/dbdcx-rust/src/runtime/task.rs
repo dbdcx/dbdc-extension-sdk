@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
-use super::Error;
+use super::{Error, logging};
 use crate::bindings::dbdcx::runtime::scheduler;
 use crate::bindings::dbdcx::runtime::types::Wait;
 
@@ -153,6 +153,8 @@ impl<T> Default for Call<T> {
 impl<T> Call<T> {
     /// Calls the function, unless its arguments are invalid.
     pub(crate) fn start(&self, operation: impl FnOnce() -> Result<Operation<T>, Error>) -> Progress<T> {
+        // Every call of the extension starts here
+        logging::install();
         match self.0.replace(State::Ended) {
             State::New => match operation() {
                 Ok(operation) => self.poll(operation),

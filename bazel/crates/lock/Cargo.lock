@@ -612,6 +612,7 @@ dependencies = [
  "flatbuffers",
  "futures",
  "js-sys",
+ "log",
  "tokio",
  "ureq",
  "wasm-bindgen",

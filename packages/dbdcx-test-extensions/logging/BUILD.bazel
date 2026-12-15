@@ -1,0 +1,13 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# Logs while it is planned, executed and in a worker
+dbdcx_rust(
+    name = "logging",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_logging",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/dbdcx-test-extensions/common"],
+)
+
+rustfmt_test()

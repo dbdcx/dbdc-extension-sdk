@@ -34,6 +34,25 @@ pub struct Report {
     pub status: Option<String>,
 }
 
+/// How severe an event of `logging.log` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    Trace,
+    Info,
+    Warning,
+    Error,
+}
+
+/// An event that the extension logged, and who logged it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEvent {
+    pub caller: crate::execution::Caller,
+    pub level: LogLevel,
+    pub topic: String,
+    /// As the extension passed it, also if it is no valid JSON
+    pub json: String,
+}
+
 /// Why `http.start` did not start a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartError {

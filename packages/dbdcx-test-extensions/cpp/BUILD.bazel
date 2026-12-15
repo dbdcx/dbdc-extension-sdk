@@ -20,6 +20,7 @@ load("//bazel:lint.bzl", "clang_format_test")
         "external_sources",
         "inputs",
         "lifecycle",
+        "logging",
         "preemption",
         "scheduler",
         "secrets",
