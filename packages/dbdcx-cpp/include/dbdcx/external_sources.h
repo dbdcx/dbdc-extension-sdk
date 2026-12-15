@@ -46,7 +46,7 @@ class SourceHandle {
     uint32_t handle() const { return handle_; }
     const std::string& path() const { return path_; }
     /// Waits until something happened to the resource.
-    Suspension changed() const { return Suspension({{Wait::ExternalSource, handle_}}); }
+    Suspension changed() const { return Suspension({{Wait::ExternalSource}}); }
 
    private:
     uint32_t handle_;

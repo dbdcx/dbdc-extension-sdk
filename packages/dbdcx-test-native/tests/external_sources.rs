@@ -153,8 +153,8 @@ fn every_operation_waits_and_is_canceled_with_its_call() {
     for (access, expected) in [
         // Opening; the read
         ("random", vec![1, 2]),
-        // Opening; the skip; the next piece
-        ("stream", vec![1, 2, 1]),
+        // Opening; the skip, and the next piece with it: the host completes what is pending
+        ("stream", vec![1, 2]),
     ] {
         for canceled in 0..expected.len() {
             let runtime = load("external_sources", RuntimeOptions::default());
@@ -164,14 +164,14 @@ fn every_operation_waits_and_is_canceled_with_its_call() {
             let mut owner = runtime.instance().unwrap();
             let (call, worker, mut status) = runtime.begin_worker(&mut owner, &metadata, vec![]).unwrap();
             for (wait, live) in expected.iter().enumerate().take(canceled + 1) {
-                let Some(Wait::ExternalSource(handle)) = status.wait() else {
+                let Some(Wait::ExternalSource) = status.wait() else {
                     panic!("{access}, wait {wait}: {status:?}");
                 };
                 assert_eq!(table.lock().unwrap().live(), *live, "{access}, wait {wait}");
                 // Resumed early, it waits again
                 assert_eq!(owner.resume(worker).unwrap(), status);
                 if wait < canceled {
-                    table.lock().unwrap().complete(handle);
+                    table.lock().unwrap().complete();
                     status = owner.resume(worker).unwrap();
                 }
             }

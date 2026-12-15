@@ -215,7 +215,7 @@ impl Host<'_> {
             || routine.waits.iter().any(|wait| match wait {
                 Wait::Http(request) => !http.is_pending(*request),
                 Wait::Morsel => most.is_some_and(|most| execution.has_morsel(routine.caller, most)),
-                Wait::Turn | Wait::ExternalSource(_) => true,
+                Wait::Turn | Wait::ExternalSource => true,
             }))
     }
 
@@ -224,7 +224,7 @@ impl Host<'_> {
         for wait in &routine.waits {
             match *wait {
                 Wait::Turn | Wait::Http(_) | Wait::Morsel => {}
-                Wait::ExternalSource(handle) => self.imports.external_sources()?.complete(handle),
+                Wait::ExternalSource => self.imports.external_sources()?.complete(),
             }
         }
         Ok(())
@@ -381,7 +381,7 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                         for wait in &routine.waits {
                             match wait {
                                 Wait::Turn => run.yields += 1,
-                                Wait::ExternalSource(_) => run.external_source_waits += 1,
+                                Wait::ExternalSource => run.external_source_waits += 1,
                                 Wait::Http(_) => run.http_waits += 1,
                                 _ => {}
                             }

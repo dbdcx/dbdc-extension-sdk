@@ -108,8 +108,8 @@ pub(crate) async fn wait_for_http(request: u32) {
 }
 
 /// Waits until something happened to a resource of the host for external sources.
-pub(crate) async fn wait_for_external_source(handle: u32) {
-    wait(vec![Wait::ExternalSource(handle)]).await
+pub(crate) async fn wait_for_external_source() {
+    wait(vec![Wait::ExternalSource]).await
 }
 
 /// What a function does. It stays on its instance, so it can keep anything across an await.

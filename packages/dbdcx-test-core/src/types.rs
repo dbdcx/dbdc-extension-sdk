@@ -6,7 +6,7 @@
 pub enum Wait {
     Turn,
     Http(u32),
-    ExternalSource(u32),
+    ExternalSource,
     Morsel,
 }
 

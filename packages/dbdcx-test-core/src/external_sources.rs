@@ -89,9 +89,9 @@ impl ExternalSourceTable {
         self.sets.insert(binding, sources);
     }
 
-    /// Does what the extension waits for with this handle; ignored if it dropped it meanwhile.
-    pub fn complete(&mut self, handle: u32) {
-        if let Some(entry) = self.entries.get_mut(&handle) {
+    /// Does what the extension waits for: opens what is opening, and finishes what is pending.
+    pub fn complete(&mut self) {
+        for entry in self.entries.values_mut() {
             match entry.opening {
                 true => entry.opening = false,
                 false => entry.pending = false,

@@ -11,7 +11,7 @@ pub(crate) fn wait(wait: Wait) -> types::Wait {
     match wait {
         Wait::Turn => types::Wait::Turn,
         Wait::Http(id) => types::Wait::Http(id),
-        Wait::ExternalSource(handle) => types::Wait::ExternalSource(handle),
+        Wait::ExternalSource => types::Wait::ExternalSource,
         Wait::Morsel => types::Wait::Morsel,
     }
 }

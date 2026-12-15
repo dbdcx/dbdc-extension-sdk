@@ -67,7 +67,7 @@ macro_rules! wait_until_open {
     ($resource:expr, $path:expr) => {
         loop {
             match $resource.opened() {
-                OpenState::Pending => task::wait_for_external_source($resource.handle()).await,
+                OpenState::Pending => task::wait_for_external_source().await,
                 OpenState::Open => break,
                 OpenState::Failed(error) => return Err($path.error(error)),
             }
@@ -94,7 +94,7 @@ impl ExternalSourceReader {
     pub async fn size(&self) -> Result<u64, Error> {
         loop {
             match self.reader.size() {
-                SizeState::Pending => task::wait_for_external_source(self.reader.handle()).await,
+                SizeState::Pending => task::wait_for_external_source().await,
                 SizeState::Known(size) => return Ok(size),
                 SizeState::Failed(error) => return Err(self.path.error(error)),
             }
@@ -122,7 +122,7 @@ impl ExternalSourceRead {
     pub async fn finish(self) -> Result<Vec<u8>, Error> {
         loop {
             match self.read.get() {
-                ReadState::Pending => task::wait_for_external_source(self.read.handle()).await,
+                ReadState::Pending => task::wait_for_external_source().await,
                 ReadState::Read(bytes) => return Ok(bytes),
                 ReadState::Failed(error) => return Err(self.path.error(error)),
             }
@@ -135,7 +135,7 @@ impl ExternalSourceStream {
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
         loop {
             match self.stream.next() {
-                NextState::Pending => task::wait_for_external_source(self.stream.handle()).await,
+                NextState::Pending => task::wait_for_external_source().await,
                 NextState::Read(piece) => return Ok(Some(piece)),
                 NextState::End => return Ok(None),
                 NextState::Failed(error) => return Err(self.path.error(error)),
@@ -148,7 +148,7 @@ impl ExternalSourceStream {
         let skip = self.stream.start_skip(length);
         loop {
             match skip.get() {
-                SkipState::Pending => task::wait_for_external_source(skip.handle()).await,
+                SkipState::Pending => task::wait_for_external_source().await,
                 SkipState::Skipped(length) => return Ok(length),
                 SkipState::Failed(error) => return Err(self.path.error(error)),
             }
