@@ -8,8 +8,6 @@ use crate::bindings::dbdcx::runtime::external_sources::{
     self as wit, NextState, OpenState, ReadState, SizeState, SkipState, SourceError,
 };
 
-const CHUNK: usize = 65_536;
-
 /// The longest range that one read can have.
 pub const MAX_READ: u32 = 8 << 20;
 
@@ -122,17 +120,10 @@ impl ExternalSourceReader {
 impl ExternalSourceRead {
     /// Waits for the bytes.
     pub async fn finish(self) -> Result<Vec<u8>, Error> {
-        // Empty until the host has the bytes: many calls wait at the same time
-        let mut bytes = Vec::new();
         loop {
-            match self.read.get(task::buffer_mut(&mut bytes)?) {
+            match self.read.get() {
                 ReadState::Pending => task::wait_for_external_source(self.read.handle()).await,
-                ReadState::Read(length) => {
-                    bytes.truncate(length as usize);
-                    return Ok(bytes);
-                }
-                ReadState::TooSmall(length) if length as usize > bytes.len() => bytes.resize(length as usize, 0),
-                ReadState::TooSmall(_) => return Err(self.path.error(SourceError::Failed)),
+                ReadState::Read(bytes) => return Ok(bytes),
                 ReadState::Failed(error) => return Err(self.path.error(error)),
             }
         }
@@ -143,16 +134,9 @@ impl ExternalSourceStream {
     /// The next bytes, at most 64 KiB; None at the end of the source.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
         loop {
-            let mut piece = vec![0u8; CHUNK];
-            match self.stream.next(task::buffer_mut(&mut piece)?) {
-                NextState::Pending => {
-                    drop(piece);
-                    task::wait_for_external_source(self.stream.handle()).await
-                }
-                NextState::Read(length) => {
-                    piece.truncate(length as usize);
-                    return Ok(Some(piece));
-                }
+            match self.stream.next() {
+                NextState::Pending => task::wait_for_external_source(self.stream.handle()).await,
+                NextState::Read(piece) => return Ok(Some(piece)),
                 NextState::End => return Ok(None),
                 NextState::Failed(error) => return Err(self.path.error(error)),
             }

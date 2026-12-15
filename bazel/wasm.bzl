@@ -1,9 +1,8 @@
 """Extensions: modules for wasm32-wasip1 with the guest side of dbdcx.
 
 `dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1, `dbdcx_cc` a `cc_binary`
-for //bazel/platforms:wasm32_wasip1_cc. Both link an explicit memory maximum (runtime contract), and pack the trampoline
-of dbdcx-trampoline, which is built for wasm32-unknown-unknown, into a custom section of the module `<name>.wasm`
-(runtime contract, Artifact). BUILD files load them from defs.bzl.
+for //bazel/platforms:wasm32_wasip1_cc. Both link an explicit memory maximum (runtime contract), and pack the module into
+the component `<name>.wasm` with dbdcx-pack (runtime contract, Artifact). BUILD files load them from defs.bzl.
 """
 
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -11,11 +10,14 @@ load("@rules_rust//rust:defs.bzl", "rust_shared_library")
 
 _WASIP1 = Label("//bazel/platforms:wasm32_wasip1")
 _WASIP1_CC = Label("//bazel/platforms:wasm32_wasip1_cc")
-_WASM32 = Label("//bazel/platforms:wasm32_unknown_unknown")
 _DBDCX = Label("//packages/dbdcx-rust:dbdcx")
 _DBDCX_CC = Label("//packages/dbdcx-cpp:dbdcx")
-_TRAMPOLINE = Label("//packages/dbdcx-trampoline:dbdcx_trampoline")
-_PACK = Label("//packages/dbdcx-trampoline:pack")
+_PACK = Label("//packages/dbdcx-pack:pack")
+_ADAPTER = Label("@wasi_preview1_adapter//file")
+_INTERFACES = [
+    Label("//spec:runtime/runtime.wit"),
+    Label("//spec:functions/functions.wit"),
+]
 _TRIPLE = "wasm32-wasip1"
 
 def _wasip1_transition_impl(_settings, _attr):
@@ -36,15 +38,6 @@ _wasip1_cc_transition = transition(
     outputs = ["//command_line_option:platforms"],
 )
 
-def _wasm32_transition_impl(_settings, _attr):
-    return {"//command_line_option:platforms": str(_WASM32)}
-
-_wasm32_transition = transition(
-    implementation = _wasm32_transition_impl,
-    inputs = [],
-    outputs = ["//command_line_option:platforms"],
-)
-
 def _wasm_file(target):
     files = [f for f in target[DefaultInfo].files.to_list() if f.extension == "wasm"]
     if len(files) != 1:
@@ -52,22 +45,24 @@ def _wasm_file(target):
     return files[0]
 
 def _pack(ctx):
-    """Packs the trampoline into the module of `library`."""
-    trampoline = _wasm_file(ctx.attr._trampoline[0])
+    """Makes a component of the module of `library`."""
     module = _wasm_file(ctx.attr.library[0])
+    adapter = ctx.file._adapter
+    interfaces = ctx.files._interfaces
     output = ctx.actions.declare_file(ctx.label.name + ".wasm")
     ctx.actions.run(
         executable = ctx.executable._pack,
-        arguments = [trampoline.path, module.path, output.path],
-        inputs = [trampoline, module],
+        arguments = [module.path, adapter.path, output.path] + [file.path for file in interfaces],
+        inputs = [module, adapter] + interfaces,
         outputs = [output],
         mnemonic = "DbdcxPack",
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
 
 _PACK_ATTRS = {
-    "_trampoline": attr.label(default = _TRAMPOLINE, cfg = _wasm32_transition),
     "_pack": attr.label(default = _PACK, executable = True, cfg = "exec"),
+    "_adapter": attr.label(default = _ADAPTER, allow_single_file = True),
+    "_interfaces": attr.label_list(default = _INTERFACES, allow_files = True),
 }
 
 def _rust_extension_impl(ctx):
@@ -81,7 +76,7 @@ def _rust_extension_impl(ctx):
 
 rust_extension = rule(
     implementation = _rust_extension_impl,
-    doc = "The module of a rust_shared_library for wasm32-wasip1, with the trampoline.",
+    doc = "The component of a rust_shared_library for wasm32-wasip1.",
     attrs = dict(
         _PACK_ATTRS,
         library = attr.label(mandatory = True, cfg = _wasip1_transition),
@@ -94,7 +89,7 @@ rust_extension = rule(
 
 cc_extension = rule(
     implementation = _pack,
-    doc = "The module of a cc_binary for wasm32-wasip1, with the trampoline.",
+    doc = "The component of a cc_binary for wasm32-wasip1.",
     attrs = dict(
         _PACK_ATTRS,
         library = attr.label(mandatory = True, cfg = _wasip1_cc_transition),
@@ -133,7 +128,7 @@ def dbdcx_cc(name, srcs, deps = [], max_memory_bytes = 64 * 1024 * 1024, visibil
     """An extension `<name>.wasm` from C++ sources, in C++23 and without exceptions.
 
     Args:
-        name: The name of the extension; the module without the trampoline is `<name>_library`
+        name: The name of the extension; its module is `<name>_library`
         srcs: The C++ sources
         deps: C++ dependencies besides dbdcx. They are built with wasi-sdk
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB

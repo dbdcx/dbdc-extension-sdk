@@ -106,7 +106,7 @@ pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescrip
 pub use scalar::ScalarFunction;
 pub use tasks::{MorselGenerator, Scheduler, Task};
 
-use crate::bindings::dbdcx::functions::execution::{self, CallState};
+use crate::bindings::dbdcx::functions::execution;
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::types::Wait;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
@@ -181,7 +181,7 @@ impl HostContext {
 }
 
 /// What the execution reports, and the rest through [`HostContext`]. The host gets the reports with the next morsel, batch or
-/// task, or with [`Worker::report`].
+/// task, or with [`report`](Self::report).
 #[derive(Debug, Default)]
 pub struct Reporter {
     host: HostContext,
@@ -229,6 +229,13 @@ impl Reporter {
         self.status = Some(status.into());
     }
 
+    /// Sends what was reported. For long computations: otherwise it goes with the next morsel, batch or task.
+    pub fn report(&mut self) {
+        if let Some(report) = self.take() {
+            execution::report_metrics(&report);
+        }
+    }
+
     /// Takes what there is to report; None if it is nothing.
     fn take(&mut self) -> Option<wit::Report> {
         let Self {
@@ -262,37 +269,35 @@ impl Deref for Reporter {
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
 /// future, e.g. because something else was faster, loses nothing: the next call goes on with it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Worker {
     reporter: Reporter,
-    /// The report that the host did not take yet. It must not change until then, as the host reads it in place.
-    reporting: Option<wit::Report>,
     exchange: Rc<tasks::Exchange>,
 }
 
 impl Worker {
     fn new(exchange: Rc<tasks::Exchange>) -> Self {
         Self {
+            reporter: Reporter::default(),
             exchange,
-            ..Self::default()
         }
     }
 
-    /// The next morsel of the task, aligned to 16 bytes: one of [`Task::consumes_morsels`], or the Arrow stream of a batch of
-    /// [`Task::consumes_input`]. None if there are no more for this worker. It has to work until then, because others may have
-    /// left already.
+    /// The next morsel of the task: one of [`Task::consumes_morsels`], or the Arrow stream of a batch of
+    /// [`Task::consumes_input`]. None if there are no more for this worker. It has to work until then, because others
+    /// may have left already.
     pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
-        self.start_report();
+        self.report();
         loop {
             match self.exchange.take_morsel() {
                 Some(morsel) => return Ok(morsel),
-                None => self.wait(Wait::Morsel).await,
+                None => task::wait(vec![Wait::Morsel]).await,
             }
         }
     }
 
-    /// The next batch of the input that the task reads, [`Task::consumes_input`]. None if there are no more for this worker. It
-    /// has to work until then, because others may have left already.
+    /// The next batch of the input that the task reads, [`Task::consumes_input`]. None if there are no more for this
+    /// worker. It has to work until then, because others may have left already.
     pub async fn next_input(&mut self) -> Result<Option<RecordBatch>, Error> {
         match self.next_morsel().await? {
             Some(stream) => model::decode_batch(stream).map(Some),
@@ -301,13 +306,13 @@ impl Worker {
     }
 
     /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in a task that
-    /// [produces output](Task::produces_output). The host takes it when the call returns, so this returns at once, unless the last
-    /// batch is not taken yet.
+    /// [produces output](Task::produces_output). The host takes it when the call returns, so this returns at once,
+    /// unless the last batch is not taken yet.
     pub async fn emit_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {
             return Err(Error::new("output must not be empty"));
         }
-        self.start_report();
+        self.report();
         self.exchange.offer(stream).await;
         Ok(())
     }
@@ -316,44 +321,6 @@ impl Worker {
     pub async fn emit_rows(&mut self, batch: &RecordBatch) -> Result<(), Error> {
         self.emit_stream(model::write_stream(&batch.schema(), Some(batch))?)
             .await
-    }
-
-    /// Sends what was reported. For long computations: otherwise it goes with the next morsel or batch.
-    pub async fn report(&mut self) {
-        self.settle().await;
-        self.start_report();
-        self.settle().await;
-    }
-
-    /// Waits for this, and for the host to take the report.
-    async fn wait(&mut self, reason: Wait) {
-        let mut waits = vec![reason];
-        waits.extend(self.reporting.is_some().then_some(Wait::Metrics));
-        task::wait(waits).await;
-        self.resume_report();
-    }
-
-    fn start_report(&mut self) {
-        if self.reporting.is_none()
-            && let Some(report) = self.reporter.take()
-            && execution::report_metrics(&report) == CallState::Pending
-        {
-            self.reporting = Some(report);
-        }
-    }
-
-    fn resume_report(&mut self) {
-        if self.reporting.is_some() && execution::report_metrics_resume() == CallState::Done {
-            self.reporting = None;
-        }
-    }
-
-    /// Waits until the host took the report.
-    async fn settle(&mut self) {
-        while self.reporting.is_some() {
-            task::wait(vec![Wait::Metrics]).await;
-            self.resume_report();
-        }
     }
 }
 
@@ -392,7 +359,7 @@ impl Registration {
             run: |metadata, mut scheduler| {
                 Box::pin(async move {
                     F::run(&metadata, &mut scheduler).await?;
-                    scheduler.report().await;
+                    scheduler.report();
                     Ok(())
                 })
             },
@@ -410,7 +377,7 @@ impl Registration {
             run: |metadata, mut scheduler| {
                 Box::pin(async move {
                     scalar::run::<S>(&metadata, &mut scheduler).await?;
-                    scheduler.report().await;
+                    scheduler.report();
                     Ok(())
                 })
             },

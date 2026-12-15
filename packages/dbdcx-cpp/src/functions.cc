@@ -19,19 +19,10 @@ Future<void> HostContext::yield_now() const { co_await Suspension({{Wait::Turn}}
 Result<std::string> HostContext::read_secret(uint32_t binding, std::string_view field, std::string_view url) const {
     auto field_name = detail::lower_text(field);
     auto for_url = detail::lower_text(url);
-    for (std::vector<uint8_t> value(4096);;) {
-        auto into = detail::lower(value);
-        dbdcx_runtime_secrets_value_t state;
-        dbdcx_runtime_secrets_read(binding, &field_name, &for_url, &into, &state);
-        if (state.tag == DBDCX_RUNTIME_SECRETS_VALUE_READ) {
-            return std::string(reinterpret_cast<const char*>(value.data()), state.val.read);
-        }
-        if (state.tag != DBDCX_RUNTIME_SECRETS_VALUE_TOO_SMALL || state.val.too_small <= value.size()) {
-            return fail("the field " + std::string(field) + " of the secret for " + std::string(url) +
-                        " cannot be read");
-        }
-        value.resize(state.val.too_small);
-    }
+    dbdcx_runtime_secrets_value_t value;
+    dbdcx_runtime_secrets_read(binding, &field_name, &for_url, &value);
+    if (value.tag == DBDCX_RUNTIME_SECRETS_VALUE_READ) return detail::take_text(value.val.read);
+    return fail("the field " + std::string(field) + " of the secret for " + std::string(url) + " cannot be read");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -44,46 +35,19 @@ uint64_t& Reporter::metric(uint32_t id) {
     return next_.metrics.emplace_back(id, 0).value;
 }
 
-void Reporter::start_report() {
-    if (sent_ || next_.empty()) return;
-    sent_ = std::exchange(next_, {});
+void Reporter::report() {
+    if (next_.empty()) return;
+    Report sent = std::exchange(next_, {});
     static_assert(sizeof(Metric) == sizeof(dbdcx_functions_types_metric_t) &&
                   offsetof(Metric, value) == offsetof(dbdcx_functions_types_metric_t, value));
-    auto* metrics = reinterpret_cast<dbdcx_functions_types_metric_t*>(sent_->metrics.data());
+    auto* metrics = reinterpret_cast<dbdcx_functions_types_metric_t*>(sent.metrics.data());
     dbdcx_functions_types_report_t report{
-        .progress = sent_->progress,
-        .estimated_total = {sent_->estimated_total.has_value(), sent_->estimated_total.value_or(0)},
-        .metrics = {metrics, sent_->metrics.size()},
-        .status = {sent_->status.has_value(),
-                   detail::lower_text(sent_->status ? std::string_view(*sent_->status) : "")},
+        .progress = sent.progress,
+        .estimated_total = {sent.estimated_total.has_value(), sent.estimated_total.value_or(0)},
+        .metrics = {metrics, sent.metrics.size()},
+        .status = {sent.status.has_value(), detail::lower_text(sent.status ? std::string_view(*sent.status) : "")},
     };
-    if (dbdcx_functions_execution_report_metrics(&report) == DBDCX_FUNCTIONS_EXECUTION_CALL_STATE_DONE) sent_.reset();
-}
-
-void Reporter::resume_report() {
-    if (sent_ && dbdcx_functions_execution_report_metrics_resume() == DBDCX_FUNCTIONS_EXECUTION_CALL_STATE_DONE) {
-        sent_.reset();
-    }
-}
-
-Future<void> Reporter::settle_report() {
-    while (sent_) {
-        co_await Suspension({{Wait::Metrics}});
-        resume_report();
-    }
-}
-
-Future<void> Reporter::report() {
-    co_await settle_report();
-    start_report();
-    co_await settle_report();
-}
-
-Future<void> Reporter::wait(Wait::Reason reason) {
-    std::vector<Wait> waits{{reason}};
-    if (sent_) waits.push_back({Wait::Metrics});
-    co_await Suspension(std::move(waits));
-    resume_report();
+    dbdcx_functions_execution_report_metrics(&report);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -102,15 +66,10 @@ Future<void> detail::Exchange::taken_by_host() {
     }
 }
 
-const Buffer* detail::Exchange::hand_over(bool& blocked) {
-    if (!offered_ || handed_) return nullptr;
-    handed_ = true;
+std::optional<Buffer> detail::Exchange::hand_over(bool& blocked) {
+    if (!offered_) return std::nullopt;
     blocked = std::exchange(blocked_, false);
-    return &*offered_;
-}
-
-void detail::Exchange::called() {
-    if (std::exchange(handed_, false)) offered_.reset();
+    return std::exchange(offered_, std::nullopt);
 }
 
 Result<void> detail::Exchange::deliver(std::optional<Buffer> morsel) {
@@ -130,10 +89,10 @@ std::optional<std::optional<Buffer>> detail::Exchange::take_morsel() {
 }
 
 Future<std::optional<Buffer>> Worker::next_morsel() {
-    start_report();
+    report();
     for (;;) {
         if (auto morsel = exchange_.take_morsel()) co_return std::move(*morsel);
-        co_await wait(Wait::Morsel);
+        co_await Suspension({{Wait::Morsel}});
     }
 }
 
@@ -145,7 +104,7 @@ Future<std::optional<Array>> Worker::next_input() {
 
 Future<void> Worker::emit_stream(Buffer stream) {
     if (stream.empty()) co_await fail("output must not be empty");
-    start_report();
+    report();
     co_await exchange_.offer(std::move(stream));
 }
 
@@ -155,6 +114,7 @@ Future<void> Worker::emit_rows(Array batch) { co_await emit_stream(co_await batc
 // Morsel generators
 
 Future<void> MorselGenerator::yield_morsel(Buffer morsel) {
+    report();
     co_await exchange_.offer(std::move(morsel));
     co_await exchange_.taken_by_host();
 }
@@ -186,7 +146,7 @@ Future<void> detail::each_of_list(const Buffer& list, MorselGenerator& generator
 // Tasks
 
 Future<void> Scheduler::schedule(Task& task) {
-    co_await report();
+    report();
     /// Takes the task back if `run` does not wait for it anymore.
     struct Scheduled {
         Scheduler& scheduler;

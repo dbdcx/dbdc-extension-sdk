@@ -1,5 +1,5 @@
 {
-  "checksum": "1bc91b8a07c9b55dc9ccba5a210d8254b7469256be27a41eb4271cfbf7dd48dd",
+  "checksum": "fb29ee331754aca95d18935200eb1af290b7ffcf4cc6041928a0ddcef77d6b35",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2977,6 +2977,10 @@
           {
             "id": "wit-component 0.264.0",
             "target": "wit_component"
+          },
+          {
+            "id": "wit-parser 0.264.0",
+            "target": "wit_parser"
           }
         ],
         "edition": "2018"
@@ -12863,7 +12867,8 @@
     "wit-bindgen 0.64.0",
     "wit-bindgen-c 0.64.0",
     "wit-bindgen-core 0.64.0",
-    "wit-component 0.264.0"
+    "wit-component 0.264.0",
+    "wit-parser 0.264.0"
   ],
   "direct_dev_deps": [],
   "workspace_members": {

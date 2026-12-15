@@ -4,8 +4,6 @@
 use super::{Error, task};
 use crate::bindings::dbdcx::runtime::http::{self, BodyState, ResponseState, StartError};
 
-const CHUNK: usize = 65_536;
-
 /// An HTTP request to send through the host.
 #[derive(Clone, Debug, Default)]
 pub struct Request {
@@ -30,16 +28,14 @@ impl Request {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
-    /// Packed headers: `u32 name_len, u32 value_len, name, value` per entry.
-    pub headers: Vec<u8>,
+    /// Names may repeat.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 /// The guest's ownership of a host request: dropping it closes the request, also when the call is canceled.
 struct Started {
     id: u32,
-    /// The host may read it until the request is closed
-    _body: Vec<u8>,
 }
 
 impl Drop for Started {
@@ -54,8 +50,8 @@ impl Drop for Started {
 /// A response whose body is read piece by piece, so it need not fit into the heap. Dropping it ends the request.
 pub struct ResponseStream {
     pub status: u16,
-    /// Packed headers, like [`Response::headers`]
-    pub headers: Vec<u8>,
+    /// Names may repeat.
+    pub headers: Vec<(String, String)>,
     request: Started,
 }
 
@@ -80,30 +76,24 @@ pub async fn open(request: Request) -> Result<ResponseStream, Error> {
 
 /// Takes over a response that [`ResponseStream::hand_over`] gave up, also on another instance.
 pub async fn adopt(id: u32) -> Result<ResponseStream, Error> {
-    respond(Started { id, _body: Vec::new() }).await
+    respond(Started { id }).await
 }
 
 /// Waits for the status and the headers of the response.
 async fn respond(request: Started) -> Result<ResponseStream, Error> {
-    let (response, mut headers) = loop {
-        let mut headers = vec![0u8; CHUNK];
-        match http::get_response(request.id, task::buffer_mut(&mut headers)?) {
-            ResponseState::Pending => {
-                // Many calls wait at the same time: they keep no buffers
-                drop(headers);
-                task::wait_for_http(request.id).await
+    loop {
+        match http::get_response(request.id) {
+            ResponseState::Pending => task::wait_for_http(request.id).await,
+            ResponseState::Ready(response) => {
+                return Ok(ResponseStream {
+                    status: response.status,
+                    headers: response.headers,
+                    request,
+                });
             }
-            ResponseState::Ready(response) => break (response, headers),
             ResponseState::Failed => return Err(Error::new("the HTTP request failed")),
         }
-    };
-    headers.truncate(response.headers_length as usize);
-    headers.shrink_to_fit();
-    Ok(ResponseStream {
-        status: response.status,
-        headers,
-        request,
-    })
+    }
 }
 
 fn start(request: Request) -> Result<Started, Error> {
@@ -118,11 +108,11 @@ fn start(request: Request) -> Result<Started, Error> {
         method,
         url,
         headers,
-        body: (!body.is_empty()).then(|| task::buffer(&body)).transpose()?,
+        body: (!body.is_empty()).then_some(body),
         secret: (secret != 0).then_some(secret),
     });
     match started {
-        Ok(id) => Ok(Started { id, _body: body }),
+        Ok(id) => Ok(Started { id }),
         Err(StartError::Failed) => Err(Error::new("the HTTP request failed to start")),
         Err(StartError::Denied) => Err(Error::new("the HTTP request was denied")),
         Err(StartError::NoSecret) => Err(Error::new("no secret matches the HTTP request")),
@@ -141,16 +131,9 @@ impl ResponseStream {
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let id = self.request.id;
         loop {
-            let mut piece = vec![0u8; CHUNK];
-            match http::read_body(id, task::buffer_mut(&mut piece)?) {
-                BodyState::Pending => {
-                    drop(piece);
-                    task::wait_for_http(id).await
-                }
-                BodyState::Read(length) => {
-                    piece.truncate(length as usize);
-                    return Ok(Some(piece));
-                }
+            match http::read_body(id) {
+                BodyState::Pending => task::wait_for_http(id).await,
+                BodyState::Read(piece) => return Ok(Some(piece)),
                 BodyState::End => return Ok(None),
                 BodyState::Failed => return Err(Error::new("reading the HTTP body failed")),
             }

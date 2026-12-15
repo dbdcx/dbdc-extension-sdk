@@ -45,6 +45,17 @@ register_toolchains("@rust_toolchains//:all")
 
 include("//bazel/crates:crates.MODULE.bazel")
 
+# The adapter of WASI preview 1 to WASI 0.2, of the Wasmtime of the native test host: //packages/dbdcx-pack makes a
+# component of an extension with it
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "wasi_preview1_adapter",
+    downloaded_file_path = "wasi_snapshot_preview1.reactor.wasm",
+    sha256 = "ac5050a0b7f9a5054805fd8a4b8a11665f8f3ada018964b838f62fdc32fa0c25",
+    urls = ["https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.1/wasi_snapshot_preview1.reactor.wasm"],
+)
+
 # wasi-sdk: the toolchain of the C++ SDK. One archive per exec
 # platform, selected by //bazel:wasi_sdk and //bazel/toolchains.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")

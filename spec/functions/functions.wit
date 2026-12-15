@@ -3,14 +3,14 @@ package dbdcx:functions@0.1.0;
 
 /// The types that the other interfaces share.
 interface types {
-    use dbdcx:runtime/types@0.1.0.{buffer, wait};
+    use dbdcx:runtime/types@0.1.0.{wait};
 
     /// The code and the state of a `task-execution.morsel-generator`.
     record morsel-generator {
         /// What tells the extension which function it is. It means nothing to the host.
         body: u32,
         /// What the generator gets, e.g. the URLs of the files that it downloads.
-        state: buffer,
+        state: list<u8>,
     }
     /// What the workers of a task share among them: `worker.consume` gives each morsel to one worker.
     variant work {
@@ -28,7 +28,7 @@ interface types {
         /// What tells the extension which function it is. It means nothing to the host.
         body: u32,
         /// For every worker, on whatever instance.
-        state: buffer,
+        state: list<u8>,
         /// What the workers share.
         work: work,
         /// Whether the workers produce output, with `worker-result.output`; no others do. The host runs such a task only
@@ -39,8 +39,7 @@ interface types {
     }
     /// What `run` of an executor returns.
     variant run-result {
-        /// A task for the host, which resumes the call when the task is finished. Its buffers are unchanged until then,
-        /// or until the executor is dropped; the host creates the morsel generator with a copy of its state.
+        /// A task for the host, which resumes the call when the task is finished.
         task(task),
         /// The call is done: there are no more tasks.
         done,
@@ -51,8 +50,8 @@ interface types {
     }
     /// What `describe` of a planner returns.
     variant described {
-        /// A `Description` FlatBuffer, valid until the planner is dropped.
-        done(buffer),
+        /// A `Description` FlatBuffer.
+        done(list<u8>),
         /// The planner waits for one of these. The host calls `describe-resume` when one of them is gone.
         waiting(list<wait>),
         /// The call cannot be planned, with this message, which is for users.
@@ -84,13 +83,12 @@ interface types {
 /// A worker answers a morsel of input 0 before it waits for the next one: with one `output`, of one column with as many
 /// rows. Every batch is answered before the call site is done.
 interface scalar-function {
-    use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{described, run-result};
 
     /// Plans one call of a function. Only the plan data of its description get to the executor.
     resource planner {
-        /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the planner is dropped.
-        constructor(metadata: buffer);
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
 
         /// Returns the output schema, how the inputs are consumed, the metrics and the plan data. May wait, e.g. to
         /// infer the schema from a remote file.
@@ -101,8 +99,8 @@ interface scalar-function {
 
     /// Executes one call site, while the query runs.
     resource executor {
-        /// A `Metadata` FlatBuffer, which the host keeps until `run` is done or the executor is dropped.
-        constructor(metadata: buffer);
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
 
         /// Runs the call until it has a task for the host, waits or is done. So the extension decides what comes next,
         /// and the host how a task runs. It neither reads inputs nor gives output: that is for workers. Called once.
@@ -115,13 +113,12 @@ interface scalar-function {
 
 /// Table functions: any number of table inputs.
 interface table-function {
-    use dbdcx:runtime/types@0.1.0.{buffer};
     use types.{described, run-result};
 
     /// Plans one call of a function. Only the plan data of its description get to the executor.
     resource planner {
-        /// A `Metadata` FlatBuffer, which the host keeps until `describe` is done or the planner is dropped.
-        constructor(metadata: buffer);
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
 
         /// Returns the output schema, how the inputs are consumed, the metrics and the plan data. May wait, e.g. to
         /// infer the schema from a remote file.
@@ -132,8 +129,8 @@ interface table-function {
 
     /// Executes one call site, while the query runs.
     resource executor {
-        /// A `Metadata` FlatBuffer, which the host keeps until `run` is done or the executor is dropped.
-        constructor(metadata: buffer);
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
 
         /// Runs the call until it has a task for the host, waits or is done. So the extension decides what comes next,
         /// and the host how a task runs. It neither reads inputs nor gives output: that is for workers. Called once.
@@ -149,18 +146,8 @@ interface table-function {
 interface execution {
     use types.{report};
 
-    /// What the functions that the host takes its time with return.
-    enum call-state {
-        /// The host is not done. The extension waits with the reason of the function and calls its `-resume`.
-        pending,
-        /// The host is done: the memory of the arguments belongs to the extension again.
-        done,
-    }
-
     /// Adds to the metrics and the progress of the call, and replaces its status text if it has one.
-    report-metrics: func(report: report) -> call-state;
-    /// Continues `report-metrics` after it was pending.
-    report-metrics-resume: func() -> call-state;
+    report-metrics: func(report: report);
 }
 
 /// An extension with functions: what it imports from the host and exports to it.
@@ -171,7 +158,6 @@ world extension {
     import dbdcx:runtime/secrets@0.1.0;
     import dbdcx:runtime/external-sources@0.1.0;
     import execution;
-    export dbdcx:runtime/heap@0.1.0;
     export dbdcx:runtime/task-execution@0.1.0;
     export scalar-function;
     export table-function;

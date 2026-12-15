@@ -14,12 +14,10 @@ use arrow_buffer::Buffer;
 use super::{Extension, Reporter, Worker};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::tasks as host;
-use crate::bindings::dbdcx::runtime::types as runtime;
 use crate::bindings::exports::dbdcx::runtime::task_execution::{
     Guest, GuestMorselGenerator, GuestWorker, MorselGeneratorResult, OutputBatch, WorkerResult,
 };
 use crate::runtime::Error;
-use crate::runtime::memory;
 use crate::runtime::task::{self, Call, Operation, Progress};
 
 /// The code of a worker: gets the state of the task, returns the bytes of its result.
@@ -62,8 +60,7 @@ impl Task {
         }
     }
 
-    /// What every worker gets as its first argument, aligned to 16 bytes. So flat formats like Arrow IPC can be read in
-    /// place.
+    /// What every worker gets as its first argument.
     pub fn constant_state(mut self, state: impl Into<Vec<u8>>) -> Self {
         self.state = state.into();
         self
@@ -115,29 +112,29 @@ impl Task {
         &self.results
     }
 
-    /// The task for the host, which reads it where it is.
-    fn lower(&self) -> Result<wit::Task, Error> {
-        Ok(wit::Task {
+    /// The task for the host.
+    fn lower(&self) -> wit::Task {
+        wit::Task {
             body: self.body as usize as u32,
-            state: task::buffer(&self.state)?,
+            state: self.state.clone(),
             work: match &self.work {
                 Work::Once => wit::Work::Once,
                 Work::Morsels(body, state) => wit::Work::Morsels(wit::MorselGenerator {
                     body: *body as usize as u32,
-                    state: task::buffer(state)?,
+                    state: state.clone(),
                 }),
                 Work::Input(input) => wit::Work::Input(*input),
             },
             produces_output: self.output,
             max_workers: self.max_workers,
-        })
+        }
     }
 }
 
 /// What `run` and its executor exchange.
 #[derive(Default)]
 pub(super) struct Slot {
-    /// The task for the host. It refers to a [`Task`], which lives as long as [`Scheduled`]
+    /// The task for the host
     task: RefCell<Option<wit::Task>>,
     /// Whether the host has it
     running: Cell<bool>,
@@ -162,27 +159,25 @@ impl Slot {
     }
 
     /// Takes the results of the task if the host had one: it resumes the call when the task is finished.
-    pub(super) fn finish_task(&self) -> Result<(), Error> {
+    pub(super) fn finish_task(&self) {
         if self.running.replace(false) {
-            let results = std::iter::from_fn(host::take_result);
-            let results = results.map(memory::take).collect::<Result<_, _>>()?;
-            self.results.replace(Some(results));
+            let results = std::iter::from_fn(host::take_result).map(Buffer::from_vec);
+            self.results.replace(Some(results.collect()));
         }
-        Ok(())
     }
 }
 
 /// What `run` has: it schedules one task after the other. It can report and use HTTP through the [`Reporter`], but only
 /// workers read inputs and emit.
 pub struct Scheduler {
-    reports: Worker,
+    reports: Reporter,
     slot: Rc<Slot>,
 }
 
 impl Scheduler {
     pub(super) fn new(slot: Rc<Slot>) -> Self {
         Self {
-            reports: Worker::default(),
+            reports: Reporter::default(),
             slot,
         }
     }
@@ -190,9 +185,9 @@ impl Scheduler {
     /// Hands a task to the host, and returns when it is finished. Then it has the [results](Task::results) of its workers.
     /// If one of them fails, the call fails, and this does not return.
     pub async fn schedule_task(&mut self, task: &mut Task) -> Result<(), Error> {
-        self.report().await;
+        self.report();
         self.slot.results.take();
-        self.slot.task.replace(Some(task.lower()?));
+        self.slot.task.replace(Some(task.lower()));
         let scheduled = Scheduled(&self.slot);
         let results = loop {
             task::pause().await;
@@ -203,11 +198,6 @@ impl Scheduler {
         drop(scheduled);
         task.results = results;
         Ok(())
-    }
-
-    /// Sends what was reported. For long computations: otherwise it goes with the next task.
-    pub async fn report(&mut self) {
-        self.reports.report().await;
     }
 }
 
@@ -249,6 +239,7 @@ pub struct MorselGenerator(Worker);
 impl MorselGenerator {
     /// Hands the next morsel to the host, and returns when the host wants the one after it.
     pub async fn yield_morsel(&mut self, morsel: impl Into<Vec<u8>>) {
+        self.0.report();
         self.0.exchange.offer(morsel.into()).await;
         self.0.exchange.taken_by_host().await;
     }
@@ -268,15 +259,13 @@ impl DerefMut for MorselGenerator {
     }
 }
 
-/// What a worker or a generator and the host exchange besides calls: bytes that the call hands over when it returns, and
-/// the morsel that the host gives with `consume`.
+/// What a worker or a generator and the host exchange besides calls: bytes that the call returns, and the morsel that the
+/// host gives with `consume`.
 #[derive(Debug, Default)]
 pub(super) struct Exchange {
-    /// Output or a morsel, until the host has taken it
+    /// Output or a morsel, until the call returns it
     offered: RefCell<Option<Vec<u8>>>,
-    /// Whether the host has the bytes, since the last call returned
-    handed: Cell<bool>,
-    /// Whether the call waits until the host took them, and so has to be resumed at once
+    /// Whether the call waits until it returned them, and so has to be resumed at once
     blocked: Cell<bool>,
     /// The morsel from the host, until the worker takes it
     morsel: RefCell<Option<Buffer>>,
@@ -285,16 +274,13 @@ pub(super) struct Exchange {
 }
 
 impl Exchange {
-    /// Hands bytes over when the call returns.
+    /// Returns the bytes when the call returns.
     pub(super) async fn offer(&self, bytes: Vec<u8>) {
-        while self.offered.borrow().is_some() {
-            self.blocked.set(true);
-            task::pause().await;
-        }
+        self.taken_by_host().await;
         self.offered.replace(Some(bytes));
     }
 
-    /// Returns when the host has taken what was offered.
+    /// Returns when the call has returned what was offered.
     pub(super) async fn taken_by_host(&self) {
         while self.offered.borrow().is_some() {
             self.blocked.set(true);
@@ -302,30 +288,19 @@ impl Exchange {
         }
     }
 
-    /// What the call that returns now hands over, and whether it has to be resumed at once.
-    fn hand_over(&self) -> Result<Option<(runtime::Buffer, bool)>, Error> {
-        let offered = self.offered.borrow();
-        let Some(bytes) = offered.as_ref().filter(|_| !self.handed.get()) else {
-            return Ok(None);
-        };
-        self.handed.set(true);
-        Ok(Some((task::buffer(bytes)?, self.blocked.replace(false))))
-    }
-
-    /// The host calls again: it has taken what it got.
-    fn called(&self) {
-        if self.handed.replace(false) {
-            self.offered.take();
-        }
+    /// What the call that returns now returns, and whether it has to be resumed at once.
+    fn hand_over(&self) -> Option<(Vec<u8>, bool)> {
+        let bytes = self.offered.take()?;
+        Some((bytes, self.blocked.replace(false)))
     }
 
     /// The morsel that the host gave, or its end.
-    fn deliver(&self, morsel: Option<runtime::Buffer>) -> Result<(), Error> {
+    fn deliver(&self, morsel: Option<Vec<u8>>) -> Result<(), Error> {
         if self.morsel.borrow().is_some() || self.ended.get() {
             return Err(Error::new("the host gave a morsel that the worker did not ask for"));
         }
         match morsel {
-            Some(morsel) => drop(self.morsel.replace(Some(memory::take(morsel)?))),
+            Some(morsel) => drop(self.morsel.replace(Some(Buffer::from_vec(morsel)))),
             None => self.ended.set(true),
         }
         Ok(())
@@ -365,7 +340,7 @@ where
     Box::pin(async move {
         let mut worker = Worker::new(exchange);
         let result = function(&state, &mut worker).await?;
-        worker.report().await;
+        worker.report();
         worker.exchange.taken_by_host().await;
         Ok(result)
     })
@@ -380,7 +355,7 @@ where
     Box::pin(async move {
         let mut generator = MorselGenerator(Worker::new(exchange));
         function(&state, &mut generator).await?;
-        generator.0.report().await;
+        generator.0.report();
         Ok(())
     })
 }
@@ -400,16 +375,16 @@ async fn each_of_list(list: &Buffer, generator: &mut MorselGenerator) -> Result<
 /// A worker or a generator, as the host sees it.
 pub struct Running<T> {
     body: u32,
-    state: runtime::Buffer,
+    state: Buffer,
     call: Call<T>,
     exchange: Rc<Exchange>,
 }
 
 impl<T: 'static> Running<T> {
-    fn new(body: u32, state: runtime::Buffer) -> Self {
+    fn new(body: u32, state: Vec<u8>) -> Self {
         Self {
             body,
-            state,
+            state: Buffer::from_vec(state),
             call: Call::default(),
             exchange: Rc::default(),
         }
@@ -418,44 +393,30 @@ impl<T: 'static> Running<T> {
     #[allow(unsafe_code, reason = "the code of a worker or a generator has an address")]
     fn start(&self) -> Progress<T> {
         self.call.start(|| {
-            let state = memory::shared(self.state)?;
             // SAFETY: the host passes on what `Task::lower` gave it, and every instance has the same functions
             let body =
                 unsafe { std::mem::transmute::<usize, fn(Buffer, Rc<Exchange>) -> Operation<T>>(self.body as usize) };
-            Ok(body(state, self.exchange.clone()))
+            Ok(body(self.state.clone(), self.exchange.clone()))
         })
     }
 
     fn resume(&self) -> Progress<T> {
-        self.exchange.called();
         self.call.resume()
     }
 }
 
-pub struct RunningWorker {
-    running: Running<Vec<u8>>,
-    /// Until the host dropped the worker
-    result: RefCell<Vec<u8>>,
-}
+pub struct RunningWorker(Running<Vec<u8>>);
 
 impl RunningWorker {
     fn result(&self, progress: Progress<Vec<u8>>) -> WorkerResult {
         match progress {
-            Progress::Done(result) if result.is_empty() => WorkerResult::Done(None),
-            Progress::Done(result) => {
-                self.result.replace(result);
-                match task::buffer(&self.result.borrow()) {
-                    Ok(buffer) => WorkerResult::Done(Some(buffer)),
-                    Err(Error(message)) => WorkerResult::Failed(message),
-                }
-            }
-            Progress::Waiting(waits) => match self.running.exchange.hand_over() {
-                Ok(None) => WorkerResult::Waiting(waits),
-                Ok(Some((batch, blocked))) => WorkerResult::Output(OutputBatch {
+            Progress::Done(result) => WorkerResult::Done((!result.is_empty()).then_some(result)),
+            Progress::Waiting(waits) => match self.0.exchange.hand_over() {
+                None => WorkerResult::Waiting(waits),
+                Some((batch, blocked)) => WorkerResult::Output(OutputBatch {
                     batch,
                     waiting: if blocked { Vec::new() } else { waits },
                 }),
-                Err(Error(message)) => WorkerResult::Failed(message),
             },
             Progress::Failed(message) => WorkerResult::Failed(message),
         }
@@ -463,23 +424,20 @@ impl RunningWorker {
 }
 
 impl GuestWorker for RunningWorker {
-    fn new(body: u32, state: runtime::Buffer) -> Self {
-        Self {
-            running: Running::new(body, state),
-            result: RefCell::default(),
-        }
+    fn new(body: u32, state: Vec<u8>) -> Self {
+        Self(Running::new(body, state))
     }
 
     fn run(&self) -> WorkerResult {
-        self.result(self.running.start())
+        self.result(self.0.start())
     }
 
     fn run_resume(&self) -> WorkerResult {
-        self.result(self.running.resume())
+        self.result(self.0.resume())
     }
 
-    fn consume(&self, morsel: Option<runtime::Buffer>) -> WorkerResult {
-        match self.running.exchange.deliver(morsel) {
+    fn consume(&self, morsel: Option<Vec<u8>>) -> WorkerResult {
+        match self.0.exchange.deliver(morsel) {
             Ok(()) => self.run_resume(),
             Err(Error(message)) => WorkerResult::Failed(message),
         }
@@ -493,9 +451,8 @@ impl RunningMorselGenerator {
         match progress {
             Progress::Done(()) => MorselGeneratorResult::Done,
             Progress::Waiting(waits) => match self.0.exchange.hand_over() {
-                Ok(None) => MorselGeneratorResult::Waiting(waits),
-                Ok(Some((morsel, _))) => MorselGeneratorResult::Morsel(morsel),
-                Err(Error(message)) => MorselGeneratorResult::Failed(message),
+                None => MorselGeneratorResult::Waiting(waits),
+                Some((morsel, _)) => MorselGeneratorResult::Morsel(morsel),
             },
             Progress::Failed(message) => MorselGeneratorResult::Failed(message),
         }
@@ -503,7 +460,7 @@ impl RunningMorselGenerator {
 }
 
 impl GuestMorselGenerator for RunningMorselGenerator {
-    fn new(body: u32, state: runtime::Buffer) -> Self {
+    fn new(body: u32, state: Vec<u8>) -> Self {
         Self(Running::new(body, state))
     }
 

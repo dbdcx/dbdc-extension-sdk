@@ -22,7 +22,7 @@ namespace detail {
 
 /// Why a call returns before it is done: `wait` of spec/runtime/runtime.wit, in the same order.
 struct Wait {
-    enum Reason : uint8_t { Turn, Http, ExternalSource, Morsel, Metrics };
+    enum Reason : uint8_t { Turn, Http, ExternalSource, Morsel };
     Reason reason;
     /// The HTTP request or the resource
     uint32_t id = 0;

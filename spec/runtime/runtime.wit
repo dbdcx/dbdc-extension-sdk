@@ -1,7 +1,5 @@
 /// What every extension shares, whatever it provides.
 ///
-/// Every instance of the module has a memory of its own. Addresses are those of the instance that is called or calls.
-///
 /// No call waits, in either direction: a function that has to wait returns, and its `...-resume` continues it.
 ///
 /// - A function of the extension returns `waiting` with its reasons. The host resumes it when one of them is gone, on
@@ -12,21 +10,10 @@
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
 /// What only asks for a state, e.g. `http.get-response`, has no `...-resume`: it is called again.
-///
-/// The host calls `heap.alloc` only while the instance runs no call. So a function of the host that returns a buffer is
-/// `pending` unless the host allocated it before it called the extension.
 package dbdcx:runtime@0.1.0;
 
 /// The types that the other interfaces share.
 interface types {
-    /// A range of the memory of an instance: Arrow streams, FlatBuffers, arguments and results.
-    record buffer {
-        /// The address of the first byte.
-        offset: u32,
-        /// The number of bytes.
-        length: u32,
-    }
-
     /// Why a call returned before it was done. A call returns a list of them, which is not empty.
     variant wait {
         /// Nothing: the host asked for its thread.
@@ -37,30 +24,18 @@ interface types {
         external-source(u32),
         /// The next morsel of a worker's task, which the host gives with `worker.consume`.
         morsel,
-        /// `execution.report-metrics`.
-        metrics,
     }
-}
-
-/// Exported by the extension.
-interface heap {
-    /// Allocates memory for the host, e.g. for metadata, aligned to 16 bytes. Returns its address, or 0 if there is
-    /// none.
-    alloc: func(size: u32) -> u32;
-
-    /// Frees memory of `alloc`. Other addresses are ignored.
-    free: func(address: u32);
 }
 
 /// Exported by the extension: works on its tasks. Morsels go into a worker as arguments, its output comes back as what
 /// it returns.
 interface task-execution {
-    use types.{buffer, wait};
+    use types.{wait};
 
     /// A batch of the output of a worker.
     record output-batch {
-        /// An Arrow stream with one record batch. It is unchanged until the host calls the worker again.
-        batch: buffer,
+        /// An Arrow stream with one record batch.
+        batch: list<u8>,
         /// What the worker waits for once the host has taken the batch, as with `waiting`; none if the host calls
         /// `run-resume` at once.
         waiting: list<wait>,
@@ -70,9 +45,8 @@ interface task-execution {
     variant worker-result {
         /// A batch of the output; only in a task that produces output.
         output(output-batch),
-        /// There is nothing left to do for the worker. Its result, unchanged until the worker is dropped, is for the one
-        /// who scheduled the task.
-        done(option<buffer>),
+        /// There is nothing left to do for the worker. Its result is for the one who scheduled the task.
+        done(option<list<u8>>),
         /// The worker waits for one of these. The host calls `run-resume` when one of them is gone, or `consume` if one
         /// of them is `morsel`.
         waiting(list<wait>),
@@ -83,9 +57,8 @@ interface task-execution {
     /// One of those who work on a task. The host creates as many as it wants, when it wants, on any instance: at least
     /// one, and at most as many as the task allows. A worker stays on its instance. Dropping it cancels a call that waits.
     resource worker {
-        /// Gets the body and the state of the task. The state is in memory of `alloc`, which the host frees after it
-        /// dropped the worker. Workers on the same instance can get the same memory, so nobody changes it.
-        constructor(body: u32, state: buffer);
+        /// Gets the body and the state of the task.
+        constructor(body: u32, state: list<u8>);
 
         /// Works until there is nothing left for this worker: until `consume` gave it none, unless its task has no work
         /// to share. Called once. If it fails, the call of the function fails.
@@ -94,19 +67,18 @@ interface task-execution {
         run-resume: func() -> worker-result;
         /// Continues `run` with the next morsel of the task, while the worker waits for `morsel`. Every morsel goes to
         /// one worker. None: there are no more for this worker, because all are taken or the host wants fewer workers;
-        /// then it does not wait for `morsel` again. The bytes are in memory of `alloc`, and belong to the extension, which
-        /// frees them. What they are depends on the work of the task, e.g. a batch of an input.
+        /// then it does not wait for `morsel` again. What it is depends on the work of the task, e.g. a batch of an
+        /// input.
         ///
         /// A worker that waits for `morsel` is demand: the host may produce a morsel only then, e.g. with the pipeline of
         /// an input. So a worker that does not ask holds it up.
-        consume: func(morsel: option<buffer>) -> worker-result;
+        consume: func(morsel: option<list<u8>>) -> worker-result;
     }
 
     /// What the functions of a morsel generator return.
     variant morsel-generator-result {
-        /// The next morsel of the task. It is unchanged until the host calls the generator again, which it does when it
-        /// wants the next one.
-        morsel(buffer),
+        /// The next morsel of the task. The host calls the generator again when it wants the next one.
+        morsel(list<u8>),
         /// There are no more morsels.
         done,
         /// The generator waits for one of these. The host calls `run-resume` when one of them is gone.
@@ -120,9 +92,8 @@ interface task-execution {
     /// for one, or ahead of time. It stays on its instance and keeps its state between calls, e.g. downloads in flight.
     /// Dropping it cancels a call that waits.
     resource morsel-generator {
-        /// Gets the body and the state of the generator. The state is in memory of `alloc`, which the host frees after
-        /// it dropped the generator.
-        constructor(body: u32, state: buffer);
+        /// Gets the body and the state of the generator.
+        constructor(body: u32, state: list<u8>);
 
         /// Runs until the next morsel or the end. Called once. If it fails, the call of the function fails.
         run: func() -> morsel-generator-result;
@@ -133,11 +104,9 @@ interface task-execution {
 
 /// Implemented by the host: the results of the workers of a task, for the one who scheduled it.
 interface tasks {
-    use types.{buffer};
-
-    /// For the one who scheduled the last task: returns the result of one of its workers, in memory of `alloc`. It belongs
-    /// to the extension, which frees it. Every result is returned once, in any order, then none.
-    take-result: func() -> option<buffer>;
+    /// For the one who scheduled the last task: returns the result of one of its workers. Every result is returned once,
+    /// in any order, then none.
+    take-result: func() -> option<list<u8>>;
 }
 
 /// Implemented by the host: whether a call should give its thread back.
@@ -150,12 +119,8 @@ interface scheduler {
 /// Implemented by the host. Nothing waits: while something is `pending`, the extension waits for `http(id)`.
 ///
 /// An id belongs to the runtime: once the response began, any instance can read the response and close the request, e.g.
-/// a worker that a morsel generator handed it to. Its body must stay unchanged only until the response began then.
-///
-/// What these functions return is numbers, or goes into a buffer of the extension, which chooses how much it reads.
+/// a worker that a morsel generator handed it to.
 interface http {
-    use types.{buffer};
-
     /// A request that the extension sends.
     record request {
         /// The HTTP method, e.g. `GET`.
@@ -164,8 +129,7 @@ interface http {
         url: string,
         /// Names may repeat.
         headers: list<tuple<string, string>>,
-        /// Unchanged until the request is closed.
-        body: option<buffer>,
+        body: option<list<u8>>,
         /// A secret binding of the call; the host applies the secret.
         secret: option<u32>,
     }
@@ -182,14 +146,14 @@ interface http {
     record response {
         /// The HTTP status code.
         status: u16,
-        /// The bytes written into `headers`: `u32 name-length, u32 value-length, name, value` per header.
-        headers-length: u32,
+        /// Names may repeat.
+        headers: list<tuple<string, string>>,
     }
     /// What `get-response` returns.
     variant response-state {
         /// The response is not there yet.
         pending,
-        /// The status, and the headers in the buffer.
+        /// The status and the headers.
         ready(response),
         /// The request failed, e.g. because the server was not reached.
         failed,
@@ -198,8 +162,8 @@ interface http {
     variant body-state {
         /// The next bytes are not there yet.
         pending,
-        /// The number of bytes written into `into`, at least 1.
-        read(u32),
+        /// The next bytes, 1 to 65,536 of them.
+        read(list<u8>),
         /// The body has ended.
         end,
         /// The response broke off, or is beyond a limit of the host.
@@ -209,11 +173,11 @@ interface http {
     /// Starts a request, which the host sends right away. Returns its id, which is not 0.
     start: func(request: request) -> result<u32, start-error>;
 
-    /// Returns the status of the response and writes its headers into `headers`; 65,536 bytes are always enough.
-    get-response: func(id: u32, headers: buffer) -> response-state;
+    /// Returns the status and the headers of the response.
+    get-response: func(id: u32) -> response-state;
 
-    /// Writes the next bytes of the body into `into` and returns their number, until `end`.
-    read-body: func(id: u32, into: buffer) -> body-state;
+    /// Returns the next bytes of the body, until `end`.
+    read-body: func(id: u32) -> body-state;
 
     /// Releases the request and cancels what is left of it. Called once for every request that was started.
     close: func(id: u32);
@@ -221,14 +185,10 @@ interface http {
 
 /// Implemented by the host: the fields of secrets that the extension may read.
 interface secrets {
-    use types.{buffer};
-
     /// What `read` returns.
     variant value {
-        /// The length of the value, which is in `into`.
-        read(u32),
-        /// The length that `into` needs.
-        too-small(u32),
+        /// The value.
+        read(string),
         /// The binding has no secret, or none that matches the URL.
         no-secret,
         /// The secret may not be read by the extension: its type or its creator does not allow it.
@@ -237,9 +197,9 @@ interface secrets {
         unknown-field,
     }
 
-    /// Writes a field of a secret into `into`. The binding is from the metadata; `url` selects the secret if the
-    /// binding is not explicit.
-    read: func(binding: u32, field: string, url: option<string>, into: buffer) -> value;
+    /// Returns a field of a secret. The binding is from the metadata; `url` selects the secret if the binding is not
+    /// explicit.
+    read: func(binding: u32, field: string, url: option<string>) -> value;
 }
 
 /// Implemented by the host: reads the external sources that a call got as an argument, e.g. files in S3. The host keeps
@@ -252,8 +212,6 @@ interface secrets {
 /// The resources belong to the host. Every instance can use them, and no two of them have the same handle. Dropping one
 /// releases it and cancels what is left of it.
 interface external-sources {
-    use types.{buffer};
-
     /// Why something of a source failed.
     enum source-error {
         /// The source does not exist.
@@ -291,10 +249,8 @@ interface external-sources {
     variant read-state {
         /// The host reads the range.
         pending,
-        /// The number of bytes of the read, which are in `into`. Fewer than requested only at the end of the source.
-        read(u32),
-        /// The length that `into` needs.
-        too-small(u32),
+        /// The bytes of the read. Fewer than requested only at the end of the source.
+        read(list<u8>),
         /// The range cannot be read.
         failed(source-error),
     }
@@ -302,8 +258,8 @@ interface external-sources {
     variant next-state {
         /// The host reads the next bytes.
         pending,
-        /// The number of bytes in `into`, at least 1.
-        read(u32),
+        /// The next bytes, 1 to 65,536 of them.
+        read(list<u8>),
         /// The source has ended.
         end,
         /// The source cannot be read further.
@@ -333,8 +289,8 @@ interface external-sources {
 
     /// A range that the host reads. It goes on when its reader is dropped.
     resource pending-read {
-        /// Writes the bytes into `into`, all at once. With an empty buffer, it returns how many there are.
-        get: func(into: buffer) -> read-state;
+        /// Returns the bytes, all at once.
+        get: func() -> read-state;
     }
 
     /// Reads a source from its beginning to its end. Its functions can be called before it is open.
@@ -342,8 +298,8 @@ interface external-sources {
         /// Returns whether the source is open. It fails if the source does not exist.
         opened: func() -> open-state;
 
-        /// Writes the next bytes into `into`, which has 1 to 65,536 bytes, and returns their number, until `end`.
-        next: func(into: buffer) -> next-state;
+        /// Returns the next bytes, until `end`.
+        next: func() -> next-state;
 
         /// Starts to leave out the next bytes. From now on, `next` returns those behind them.
         start-skip: func(length: u64) -> pending-skip;

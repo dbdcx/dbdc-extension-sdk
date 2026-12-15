@@ -47,14 +47,12 @@ class ResponseStream {
    private:
     friend Future<ResponseStream> open(Request request);
     friend Future<ResponseStream> adopt(uint32_t id);
-    ResponseStream(uint32_t id, Buffer body) : id_(id), body_(std::move(body)) {}
+    explicit ResponseStream(uint32_t id) : id_(id) {}
     /// Waits for the status and the headers of the response.
     static Future<ResponseStream> respond(ResponseStream stream);
 
     /// 0 if it was moved
     uint32_t id_;
-    /// Of the request: the host may read it until the request is closed
-    Buffer body_;
     uint16_t status_ = 0;
     std::vector<std::pair<std::string, std::string>> headers_;
 };

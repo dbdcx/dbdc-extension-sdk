@@ -92,13 +92,7 @@ class Reporter : public HostContext {
     void status(std::string status) { next_.status = std::move(status); }
 
     /// Sends what was reported. For long computations: otherwise it goes with the next morsel, batch or task.
-    Future<void> report();
-
-   protected:
-    /// Sends what was reported, unless the host did not take the last report yet.
-    void start_report();
-    /// Waits for this, and for the host to take the report.
-    Future<void> wait(detail::Wait::Reason reason);
+    void report();
 
    private:
     /// Like the record of the interface, for which the host gets the list
@@ -115,40 +109,32 @@ class Reporter : public HostContext {
         bool empty() const { return progress == 0 && !estimated_total && metrics.empty() && !status; }
     };
     uint64_t& metric(uint32_t id);
-    void resume_report();
-    Future<void> settle_report();
 
     Report next_;
-    /// What the host did not take yet, which it may still read
-    std::optional<Report> sent_;
 };
 
 namespace detail {
 
-/// What a worker or a morsel generator and the host exchange besides calls: bytes that the call hands over when it
-/// returns, and the morsel that the host gives with `consume`.
+/// What a worker or a morsel generator and the host exchange besides calls: bytes that the call returns, and the morsel
+/// that the host gives with `consume`.
 class Exchange {
    public:
-    /// Hands bytes over when the call returns.
+    /// Returns the bytes when the call returns.
     Future<void> offer(Buffer bytes);
-    /// Returns when the host has taken what was offered.
+    /// Returns when the call has returned what was offered.
     Future<void> taken_by_host();
 
-    /// What the call that returns now hands over, if anything, and whether it has to be resumed at once.
-    const Buffer* hand_over(bool& blocked);
-    /// The host calls again: it has taken what it got.
-    void called();
+    /// What the call that returns now returns, if anything, and whether it has to be resumed at once.
+    std::optional<Buffer> hand_over(bool& blocked);
     /// The morsel that the host gave, or its end.
     Result<void> deliver(std::optional<Buffer> morsel);
     /// The next morsel, or none at the end; nothing while the host did not give it yet.
     std::optional<std::optional<Buffer>> take_morsel();
 
    private:
-    /// Output or a morsel, until the host has taken it
+    /// Output or a morsel, until the call returns it
     std::optional<Buffer> offered_;
-    /// Whether the host has the bytes, since the last call returned
-    bool handed_ = false;
-    /// Whether the call waits until the host took them, and so has to be resumed at once
+    /// Whether the call waits until it returned them, and so has to be resumed at once
     bool blocked_ = false;
     /// The morsel from the host, until the worker takes it
     std::optional<Buffer> morsel_;

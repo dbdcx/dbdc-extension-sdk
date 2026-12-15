@@ -10,16 +10,12 @@ use super::model::Metadata;
 use super::tasks::{Scheduler, Slot};
 use super::{Extension, Registration};
 use crate::bindings::dbdcx::functions::types::{Described, RunResult};
-use crate::bindings::dbdcx::runtime::types::Buffer;
 use crate::bindings::exports::dbdcx::functions::{scalar_function, table_function};
 use crate::runtime::Error;
-use crate::runtime::memory::{self, Document};
 use crate::runtime::task::{Call, Progress};
 
-/// The metadata of a call and the function that it names. The metadata are copied: nothing keeps the buffer.
-fn metadata<E: Extension, const SCALAR: bool>(buffer: Buffer) -> Result<(&'static Registration, Metadata), Error> {
-    let bytes = memory::read(buffer.offset, buffer.length as usize)
-        .ok_or_else(|| Error::new("the metadata are not in an allocation of the heap"))?;
+/// The metadata of a call and the function that it names.
+fn metadata<E: Extension, const SCALAR: bool>(bytes: Vec<u8>) -> Result<(&'static Registration, Metadata), Error> {
     let metadata = Metadata::parse(bytes)?;
     let name = metadata.name();
     let mut functions = E::functions().iter();
@@ -32,61 +28,55 @@ fn metadata<E: Extension, const SCALAR: bool>(buffer: Buffer) -> Result<(&'stati
 }
 
 pub struct Planner<E, const SCALAR: bool> {
-    metadata: Buffer,
-    call: Call<Document>,
-    /// Until the planner is dropped
-    description: RefCell<Option<Document>>,
+    /// Until `describe`
+    metadata: RefCell<Vec<u8>>,
+    call: Call<Vec<u8>>,
     extension: PhantomData<fn() -> E>,
 }
 
 impl<E: Extension, const SCALAR: bool> Planner<E, SCALAR> {
-    fn create(metadata: Buffer) -> Self {
+    fn create(metadata: Vec<u8>) -> Self {
         Self {
-            metadata,
+            metadata: RefCell::new(metadata),
             call: Call::default(),
-            description: RefCell::new(None),
             extension: PhantomData,
         }
     }
 
     fn start(&self) -> Described {
-        self.described(self.call.start(|| {
-            let (function, metadata) = metadata::<E, SCALAR>(self.metadata)?;
+        described(self.call.start(|| {
+            let (function, metadata) = metadata::<E, SCALAR>(self.metadata.take())?;
             Ok(Box::pin(async move {
-                let description = (function.describe_call)(metadata).await?;
-                Document::new(&description.encode()).ok_or_else(|| Error::new("no memory for the description"))
+                Ok((function.describe_call)(metadata).await?.encode())
             }))
         }))
     }
 
     fn resume(&self) -> Described {
-        self.described(self.call.resume())
+        described(self.call.resume())
     }
+}
 
-    fn described(&self, progress: Progress<Document>) -> Described {
-        match progress {
-            Progress::Done(document) => {
-                let buffer = document.buffer();
-                self.description.replace(Some(document));
-                Described::Done(buffer)
-            }
-            Progress::Waiting(waits) => Described::Waiting(waits),
-            Progress::Failed(message) => Described::Failed(message),
-        }
+fn described(progress: Progress<Vec<u8>>) -> Described {
+    match progress {
+        Progress::Done(description) => Described::Done(description),
+        Progress::Waiting(waits) => Described::Waiting(waits),
+        Progress::Failed(message) => Described::Failed(message),
     }
 }
 
 pub struct Executor<E, const SCALAR: bool> {
-    metadata: Buffer,
+    /// Until `run`
+    metadata: RefCell<Vec<u8>>,
     call: Call<()>,
     slot: Rc<Slot>,
     extension: PhantomData<fn() -> E>,
 }
 
 impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
-    fn create(metadata: Buffer) -> Self {
+    fn create(metadata: Vec<u8>) -> Self {
         Self {
-            metadata,
+            metadata: RefCell::new(metadata),
             call: Call::default(),
             slot: Rc::default(),
             extension: PhantomData,
@@ -95,17 +85,15 @@ impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
 
     fn start(&self) -> RunResult {
         self.result(self.call.start(|| {
-            let (function, metadata) = metadata::<E, SCALAR>(self.metadata)?;
+            let (function, metadata) = metadata::<E, SCALAR>(self.metadata.take())?;
             Ok((function.run)(metadata, Scheduler::new(self.slot.clone())))
         }))
     }
 
     /// `run` goes on, after it waited or because its task is finished.
     fn resume(&self) -> RunResult {
-        self.result(match self.slot.finish_task() {
-            Ok(()) => self.call.resume(),
-            Err(Error(message)) => Progress::Failed(message),
-        })
+        self.slot.finish_task();
+        self.result(self.call.resume())
     }
 
     fn result(&self, progress: Progress<()>) -> RunResult {
@@ -129,7 +117,7 @@ macro_rules! export_kind {
         }
 
         impl<E: Extension> $interface::GuestPlanner for Planner<E, $scalar> {
-            fn new(metadata: Buffer) -> Self {
+            fn new(metadata: Vec<u8>) -> Self {
                 Self::create(metadata)
             }
 
@@ -143,7 +131,7 @@ macro_rules! export_kind {
         }
 
         impl<E: Extension> $interface::GuestExecutor for Executor<E, $scalar> {
-            fn new(metadata: Buffer) -> Self {
+            fn new(metadata: Vec<u8>) -> Self {
                 Self::create(metadata)
             }
 

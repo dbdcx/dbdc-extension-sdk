@@ -14,7 +14,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use super::Error;
 use crate::bindings::dbdcx::runtime::scheduler;
-use crate::bindings::dbdcx::runtime::types::{Buffer, Wait};
+use crate::bindings::dbdcx::runtime::types::Wait;
 
 /// A leaf future that is pending.
 struct Suspended {
@@ -110,22 +110,6 @@ pub(crate) async fn wait_for_http(request: u32) {
 /// Waits until something happened to a resource of the host for external sources.
 pub(crate) async fn wait_for_external_source(handle: u32) {
     wait(vec![Wait::ExternalSource(handle)]).await
-}
-
-/// The range of these bytes, for the host.
-pub(crate) fn buffer(bytes: &[u8]) -> Result<Buffer, Error> {
-    Ok(Buffer {
-        offset: bytes.as_ptr() as usize as u32,
-        length: u32::try_from(bytes.len()).map_err(|_| Error::new("a buffer exceeds 4 GiB"))?,
-    })
-}
-
-/// The range of these bytes, for the host to write into.
-pub(crate) fn buffer_mut(bytes: &mut [u8]) -> Result<Buffer, Error> {
-    Ok(Buffer {
-        offset: bytes.as_mut_ptr() as usize as u32,
-        length: u32::try_from(bytes.len()).map_err(|_| Error::new("a buffer exceeds 4 GiB"))?,
-    })
 }
 
 /// What a function does. It stays on its instance, so it can keep anything across an await.
@@ -355,14 +339,14 @@ mod tests {
     #[test]
     fn a_future_can_wait_for_several_reasons() {
         let (call, started) = start(async {
-            join(wait(vec![Wait::Morsel, Wait::Metrics]), yield_now()).await;
+            join(wait(vec![Wait::Morsel, Wait::Http(1)]), yield_now()).await;
             Ok(())
         });
         let Progress::Waiting(waits) = started else {
             panic!("expected a wait")
         };
         assert!(
-            matches!(waits[..], [Wait::Morsel, Wait::Metrics, Wait::Turn]),
+            matches!(waits[..], [Wait::Morsel, Wait::Http(1), Wait::Turn]),
             "{waits:?}"
         );
         done(call.resume());

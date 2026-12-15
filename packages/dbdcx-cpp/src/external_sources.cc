@@ -6,8 +6,6 @@
 namespace dbdcx {
 namespace {
 
-constexpr size_t CHUNK = 65'536;
-
 std::unexpected<Error> failed(const std::string& path, dbdcx_runtime_external_sources_source_error_t error) {
     switch (error) {
         case DBDCX_RUNTIME_EXTERNAL_SOURCES_SOURCE_ERROR_NOT_FOUND:
@@ -98,22 +96,12 @@ Future<Buffer> ExternalSourceReader::read(uint64_t offset, uint32_t length) {
 }
 
 Future<Buffer> ExternalSourceRead::finish() {
-    // Empty until the host has the bytes: many calls wait at the same time
-    std::vector<uint8_t> bytes;
     for (;;) {
-        auto into = detail::lower(bytes);
         dbdcx_runtime_external_sources_read_state_t state;
-        dbdcx_runtime_external_sources_method_pending_read_get(borrow<Read>(read_), &into, &state);
+        dbdcx_runtime_external_sources_method_pending_read_get(borrow<Read>(read_), &state);
         switch (state.tag) {
             case DBDCX_RUNTIME_EXTERNAL_SOURCES_READ_STATE_READ:
-                bytes.resize(state.val.read);
-                co_return Buffer(std::move(bytes));
-            case DBDCX_RUNTIME_EXTERNAL_SOURCES_READ_STATE_TOO_SMALL:
-                if (state.val.too_small <= bytes.size()) {
-                    co_return failed(read_.path(), DBDCX_RUNTIME_EXTERNAL_SOURCES_SOURCE_ERROR_FAILED);
-                }
-                bytes.resize(state.val.too_small);
-                break;
+                co_return detail::take(state.val.read);
             case DBDCX_RUNTIME_EXTERNAL_SOURCES_READ_STATE_FAILED:
                 co_return failed(read_.path(), state.val.failed);
             default:
@@ -124,16 +112,12 @@ Future<Buffer> ExternalSourceRead::finish() {
 
 Future<std::optional<Buffer>> ExternalSourceStream::next() {
     for (;;) {
-        // Many calls wait at the same time: they keep no buffers
         {
-            std::vector<uint8_t> piece(CHUNK);
-            auto into = detail::lower(piece);
             dbdcx_runtime_external_sources_next_state_t state;
-            dbdcx_runtime_external_sources_method_stream_reader_next(borrow<Stream>(stream_), &into, &state);
+            dbdcx_runtime_external_sources_method_stream_reader_next(borrow<Stream>(stream_), &state);
             switch (state.tag) {
                 case DBDCX_RUNTIME_EXTERNAL_SOURCES_NEXT_STATE_READ:
-                    piece.resize(state.val.read);
-                    co_return Buffer(std::move(piece));
+                    co_return detail::take(state.val.read);
                 case DBDCX_RUNTIME_EXTERNAL_SOURCES_NEXT_STATE_END:
                     co_return std::nullopt;
                 case DBDCX_RUNTIME_EXTERNAL_SOURCES_NEXT_STATE_FAILED:
