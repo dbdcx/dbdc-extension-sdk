@@ -29,8 +29,9 @@ inline bindings_list_u8_t give(const Buffer& buffer) {
     return {bytes, buffer.size()};
 }
 
-/// Takes over a list of the host: it is freed with the last buffer.
+/// Takes over a list of the host: it is freed with the last buffer. An empty list has no allocation.
 inline Buffer take(bindings_list_u8_t list) {
+    if (list.len == 0) return Buffer();
     std::shared_ptr<const void> owner(list.ptr, std::free);
     return Buffer(std::move(owner), std::as_bytes(std::span(list.ptr, list.len)));
 }
