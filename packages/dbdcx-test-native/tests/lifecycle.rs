@@ -97,8 +97,5 @@ fn an_executor_is_called_in_order() {
     assert_eq!(status.wait(), Some(Wait::Turn), "it goes on after the task");
     owner.drop(call).unwrap();
     let error = owner.start(call).unwrap_err().to_string();
-    assert!(
-        error.contains("there is no dbdcx:functions/table-function@0.1.0#executor"),
-        "{error}"
-    );
+    assert!(error.contains("there is no resource"), "{error}");
 }

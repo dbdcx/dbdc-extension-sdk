@@ -147,21 +147,19 @@ impl Host<'_> {
         };
         let (caller, resource) = (routine.caller, routine.resource);
         // A worker that waits for a morsel gets it, if there is one
-        let morsel = match routine.worker && resume && routine.waits.contains(&Wait::Morsel) {
+        let waits_for_morsel = routine.worker && resume && routine.waits.contains(&Wait::Morsel);
+        let morsel = match waits_for_morsel {
+            true => self.imports.execution()?.next_morsel(caller, options.work_per_worker),
             false => None,
-            true => match self.imports.execution()?.next_morsel(caller, options.work_per_worker) {
-                Some(morsel) => Some(morsel),
-                // Nothing else is ready either: it was another worker's morsel
-                None if !self.is_ready(&routine, None)? => {
-                    return Ok(Returned {
-                        instance,
-                        caller,
-                        outcome: Outcome::Waiting(routine),
-                    });
-                }
-                None => None,
-            },
         };
+        // Nothing else is ready either: it was another worker's morsel
+        if waits_for_morsel && morsel.is_none() && !self.is_ready(&routine, None)? {
+            return Ok(Returned {
+                instance,
+                caller,
+                outcome: Outcome::Waiting(routine),
+            });
+        }
         self.imports.enter(instance, caller)?;
         let status = match (morsel, resume) {
             (Some(morsel), _) => self.engine.consume(instance, resource, morsel).await,
