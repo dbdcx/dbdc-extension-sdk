@@ -28,6 +28,15 @@ impl runtime::Host for State {}
 impl functions::Host for State {}
 
 impl tasks::Host for State {
+    fn produce_morsel(&mut self) -> Result<tasks::MorselState> {
+        let caller = trap(self.imports.caller(self.index))?;
+        Ok(match trap(trap(self.imports.execution())?.produce_morsel(caller))? {
+            types::MorselState::Pending => tasks::MorselState::Pending,
+            types::MorselState::Ready(morsel) => tasks::MorselState::Ready(morsel),
+            types::MorselState::End => tasks::MorselState::End,
+        })
+    }
+
     fn take_result(&mut self) -> Result<Option<Vec<u8>>> {
         let caller = trap(self.imports.caller(self.index))?;
         trap(trap(self.imports.execution())?.take_result(caller))

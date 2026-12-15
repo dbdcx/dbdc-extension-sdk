@@ -108,6 +108,7 @@ pub use tasks::{MorselGenerator, Scheduler, Task};
 
 use crate::bindings::dbdcx::functions::execution;
 use crate::bindings::dbdcx::functions::types as wit;
+use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
@@ -264,7 +265,7 @@ impl Deref for Reporter {
     }
 }
 
-/// What the workers of a task can do besides a [`Reporter`]: take morsels, which the host gives, and emit rows, which it
+/// What the workers of a task can do besides a [`Reporter`]: take morsels, which the host produces, and emit rows, which it
 /// takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
@@ -289,9 +290,10 @@ impl Worker {
     pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.report();
         loop {
-            match self.exchange.take_morsel() {
-                Some(morsel) => return Ok(morsel),
-                None => task::wait(vec![Wait::Morsel]).await,
+            match host_tasks::produce_morsel() {
+                MorselState::Pending => task::wait(vec![Wait::Morsel]).await,
+                MorselState::Ready(morsel) => return Ok(Some(Buffer::from_vec(morsel))),
+                MorselState::End => return Ok(None),
             }
         }
     }

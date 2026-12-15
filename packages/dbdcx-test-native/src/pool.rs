@@ -141,10 +141,6 @@ impl Engine for Pool<'_> {
         self.on(instance, move |target| target.resume(resource))
     }
 
-    fn consume(&self, instance: usize, worker: Handle, morsel: Option<Vec<u8>>) -> Call<'_, Status> {
-        self.on(instance, move |target| target.consume(worker, morsel.as_deref()))
-    }
-
     fn drop(&self, instance: usize, resource: Handle) -> Call<'_, ()> {
         self.on(instance, move |target| target.drop(resource))
     }

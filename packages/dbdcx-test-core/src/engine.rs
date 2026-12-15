@@ -36,8 +36,6 @@ pub trait Engine {
     fn start(&self, instance: usize, resource: Handle) -> Call<'_, Status>;
     /// Calls its `-resume`.
     fn resume(&self, instance: usize, resource: Handle) -> Call<'_, Status>;
-    /// Calls `consume` of a worker.
-    fn consume(&self, instance: usize, worker: Handle, morsel: Option<Vec<u8>>) -> Call<'_, Status>;
     /// Drops a resource, which cancels its call.
     fn drop(&self, instance: usize, resource: Handle) -> Call<'_, ()>;
 }

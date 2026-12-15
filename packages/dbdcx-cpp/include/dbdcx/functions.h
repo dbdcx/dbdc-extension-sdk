@@ -115,8 +115,7 @@ class Reporter : public HostContext {
 
 namespace detail {
 
-/// What a worker or a morsel generator and the host exchange besides calls: bytes that the call returns, and the morsel
-/// that the host gives with `consume`.
+/// What a worker or a morsel generator returns besides the end of its call: output or a morsel.
 class Exchange {
    public:
     /// Returns the bytes when the call returns.
@@ -126,26 +125,18 @@ class Exchange {
 
     /// What the call that returns now returns, if anything, and whether it has to be resumed at once.
     std::optional<Buffer> hand_over(bool& blocked);
-    /// The morsel that the host gave, or its end.
-    Result<void> deliver(std::optional<Buffer> morsel);
-    /// The next morsel, or none at the end; nothing while the host did not give it yet.
-    std::optional<std::optional<Buffer>> take_morsel();
 
    private:
     /// Output or a morsel, until the call returns it
     std::optional<Buffer> offered_;
     /// Whether the call waits until it returned them, and so has to be resumed at once
     bool blocked_ = false;
-    /// The morsel from the host, until the worker takes it
-    std::optional<Buffer> morsel_;
-    /// Whether the host said that there are no more
-    bool ended_ = false;
 };
 
 }  // namespace detail
 
-/// What the workers of a task can do besides a `Reporter`: take morsels, which the host gives, and emit rows, which it
-/// takes when the call returns.
+/// What the workers of a task can do besides a `Reporter`: take morsels, which the host produces, and emit rows, which
+/// it takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So destroying such a
 /// future loses nothing: the next call goes on with it.

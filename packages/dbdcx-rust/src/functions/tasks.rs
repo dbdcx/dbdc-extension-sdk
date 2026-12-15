@@ -259,18 +259,13 @@ impl DerefMut for MorselGenerator {
     }
 }
 
-/// What a worker or a generator and the host exchange besides calls: bytes that the call returns, and the morsel that the
-/// host gives with `consume`.
+/// What a worker or a generator returns besides the end of its call: output or a morsel.
 #[derive(Debug, Default)]
 pub(super) struct Exchange {
     /// Output or a morsel, until the call returns it
     offered: RefCell<Option<Vec<u8>>>,
     /// Whether the call waits until it returned them, and so has to be resumed at once
     blocked: Cell<bool>,
-    /// The morsel from the host, until the worker takes it
-    morsel: RefCell<Option<Buffer>>,
-    /// Whether the host said that there are no more
-    ended: Cell<bool>,
 }
 
 impl Exchange {
@@ -292,26 +287,6 @@ impl Exchange {
     fn hand_over(&self) -> Option<(Vec<u8>, bool)> {
         let bytes = self.offered.take()?;
         Some((bytes, self.blocked.replace(false)))
-    }
-
-    /// The morsel that the host gave, or its end.
-    fn deliver(&self, morsel: Option<Vec<u8>>) -> Result<(), Error> {
-        if self.morsel.borrow().is_some() || self.ended.get() {
-            return Err(Error::new("the host gave a morsel that the worker did not ask for"));
-        }
-        match morsel {
-            Some(morsel) => drop(self.morsel.replace(Some(Buffer::from_vec(morsel)))),
-            None => self.ended.set(true),
-        }
-        Ok(())
-    }
-
-    /// The next morsel: Some(None) at the end, None while the host did not give it yet.
-    pub(super) fn take_morsel(&self) -> Option<Option<Buffer>> {
-        match self.morsel.take() {
-            Some(morsel) => Some(Some(morsel)),
-            None => self.ended.get().then_some(None),
-        }
     }
 }
 
@@ -434,13 +409,6 @@ impl GuestWorker for RunningWorker {
 
     fn run_resume(&self) -> WorkerResult {
         self.result(self.0.resume())
-    }
-
-    fn consume(&self, morsel: Option<Vec<u8>>) -> WorkerResult {
-        match self.0.exchange.deliver(morsel) {
-            Ok(()) => self.run_resume(),
-            Err(Error(message)) => WorkerResult::Failed(message),
-        }
     }
 }
 

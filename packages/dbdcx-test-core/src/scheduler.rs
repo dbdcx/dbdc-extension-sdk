@@ -3,7 +3,7 @@
 //! The executor is on instance 0. It returns one task after the other. While a task has work that nobody took, every
 //! instance that is idle starts another worker, also instance 0, because the executor does nothing meanwhile. There are at
 //! most `parallelism` workers at a time. The morsel generator of a task starts first, on any instance, and keeps
-//! `parallelism` morsels ahead of the workers that wait. Workers get morsels with `consume`, and give output when
+//! `parallelism` morsels ahead of the workers that wait. Workers take the morsels that the host set aside for them, and give output when
 //! they return. When the task is finished, the executor gets their results. Calls on different instances run at the same
 //! time, each instance runs one call at a time.
 //!
@@ -147,24 +147,21 @@ impl Host<'_> {
         };
         let (caller, resource) = (routine.caller, routine.resource);
         // A worker that waits for a morsel gets it, if there is one
-        let waits_for_morsel = routine.worker && resume && routine.waits.contains(&Wait::Morsel);
-        let morsel = match waits_for_morsel {
-            true => self.imports.execution()?.next_morsel(caller, options.work_per_worker),
-            false => None,
-        };
-        // Nothing else is ready either: it was another worker's morsel
-        if waits_for_morsel && morsel.is_none() && !self.is_ready(&routine, None)? {
-            return Ok(Returned {
-                instance,
-                caller,
-                outcome: Outcome::Waiting(routine),
-            });
+        if routine.worker && resume && routine.waits.contains(&Wait::Morsel) {
+            let given = self.imports.execution()?.give_morsel(caller, options.work_per_worker);
+            // Nothing else is ready either: it was another worker's morsel
+            if !given && !self.is_ready(&routine, None)? {
+                return Ok(Returned {
+                    instance,
+                    caller,
+                    outcome: Outcome::Waiting(routine),
+                });
+            }
         }
         self.imports.enter(instance, caller)?;
-        let status = match (morsel, resume) {
-            (Some(morsel), _) => self.engine.consume(instance, resource, morsel).await,
-            (None, true) => self.engine.resume(instance, resource).await,
-            (None, false) => self.engine.start(instance, resource).await,
+        let status = match resume {
+            true => self.engine.resume(instance, resource).await,
+            false => self.engine.start(instance, resource).await,
         };
         let outcome = match status? {
             Status::Waiting(waits) => {

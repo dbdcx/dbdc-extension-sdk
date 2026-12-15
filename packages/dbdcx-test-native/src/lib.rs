@@ -313,21 +313,6 @@ impl Instance {
         status.map_err(wasmtime::Error::msg)
     }
 
-    /// Continues a worker that waits for a morsel with the next one, or with the end.
-    pub fn consume(&mut self, worker: Handle, morsel: Option<&[u8]>) -> Result<Status> {
-        block_on(self.consume_async(worker, morsel))
-    }
-
-    async fn consume_async(&mut self, worker: Handle, morsel: Option<&[u8]>) -> Result<Status> {
-        self.store.data().yield_flag.store(false, Ordering::Relaxed);
-        let Resource::Worker(resource) = self.resource(worker)? else {
-            return Err(format_err!("resource {} is no worker", worker.0));
-        };
-        let workers = self.extension.dbdcx_runtime_task_execution().worker();
-        let result = workers.call_consume(&mut self.store, resource, morsel).await?;
-        convert::worker_result(result).map_err(wasmtime::Error::msg)
-    }
-
     /// Drops a resource, which cancels its call.
     pub fn drop(&mut self, handle: Handle) -> Result<()> {
         block_on(self.drop_async(handle))

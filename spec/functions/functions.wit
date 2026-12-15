@@ -12,7 +12,7 @@ interface types {
         /// What the generator gets, e.g. the URLs of the files that it downloads.
         state: list<u8>,
     }
-    /// What the workers of a task share among them: `worker.consume` gives each morsel to one worker.
+    /// What the workers of a task share among them: `tasks.produce-morsel` gives each morsel to one worker.
     variant work {
         /// Nothing: the task has one worker.
         once,

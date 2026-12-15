@@ -156,7 +156,12 @@ fn a_morsel_is_consumed_while_the_others_download() {
         .unwrap();
     runtime.imports().enter(0, worker.caller).unwrap();
     assert_eq!(owner.start(consumer).unwrap(), Status::Waiting(vec![Wait::Morsel]));
-    let Status::Output(output, waits) = owner.consume(consumer, Some(b"page 1")).unwrap() else {
+    let mut execution = runtime.imports().execution().unwrap();
+    execution.generated(new.caller, b"page 1".to_vec()).unwrap();
+    execution.returned(worker.caller, &[Wait::Morsel], None).unwrap();
+    assert!(execution.give_morsel(worker.caller, None));
+    drop(execution);
+    let Status::Output(output, waits) = owner.resume(consumer).unwrap() else {
         panic!("expected output");
     };
     assert_eq!(

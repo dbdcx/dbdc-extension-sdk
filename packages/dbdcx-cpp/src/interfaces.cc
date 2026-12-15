@@ -275,15 +275,6 @@ void exports_dbdcx_runtime_task_execution_method_worker_run_resume(
     exports_dbdcx_runtime_task_execution_borrow_worker_t self, dbdcx::WorkerResult* result) {
     self->finish(self->resume(), result);
 }
-void exports_dbdcx_runtime_task_execution_method_worker_consume(
-    exports_dbdcx_runtime_task_execution_borrow_worker_t self, bindings_list_u8_t* morsel,
-    dbdcx::WorkerResult* result) {
-    std::optional<dbdcx::Buffer> given;
-    if (morsel) given = dbdcx::detail::take(*morsel);
-    auto delivered = self->exchange.deliver(std::move(given));
-    if (!delivered) return self->finish(std::move(delivered.error()), result);
-    self->finish(self->resume(), result);
-}
 void exports_dbdcx_runtime_task_execution_worker_destructor(exports_dbdcx_runtime_task_execution_worker_t* self) {
     delete self;
 }

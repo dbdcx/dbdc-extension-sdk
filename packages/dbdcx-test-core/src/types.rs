@@ -10,6 +10,14 @@ pub enum Wait {
     Morsel,
 }
 
+/// What `tasks.produce-morsel` returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MorselState {
+    Pending,
+    Ready(Vec<u8>),
+    End,
+}
+
 /// A value of a metric (`dbdcx:functions/types.metric`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metric {

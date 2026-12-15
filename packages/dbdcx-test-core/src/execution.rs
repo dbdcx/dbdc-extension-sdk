@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::functions::Input;
-use crate::types::{Report, Wait};
+use crate::types::{MorselState, Report, Wait};
 use crate::{Error, Result};
 
 /// Who calls: a worker or the morsel generator by its number, or [`MAIN`].
@@ -116,6 +116,8 @@ struct CallerState {
     ended: bool,
     /// Whether a scalar function owes a column for its last batch
     owes: bool,
+    /// The morsel that the host set aside for it, or the end
+    given: Option<Option<Vec<u8>>>,
 }
 
 /// The functions of `tasks` and `execution` for a call.
@@ -391,9 +393,13 @@ impl ExecutionTable {
             }
     }
 
-    /// Takes the next morsel for a worker that waits for one, or the end; None if there is none yet. The scheduler copies
-    /// it into the memory of the worker and gives it with `consume`.
-    pub fn next_morsel(&mut self, worker: Caller, most: Option<usize>) -> Option<Option<Vec<u8>>> {
+    /// Sets the next morsel aside for a worker that waits for one, or the end; false if there is none yet. Then the
+    /// scheduler resumes the worker, which takes it with `produce-morsel`.
+    pub fn give_morsel(&mut self, worker: Caller, most: Option<usize>) -> bool {
+        self.next_morsel(worker, most).is_some()
+    }
+
+    fn next_morsel(&mut self, worker: Caller, most: Option<usize>) -> Option<()> {
         if !self.has_morsel(worker, most) {
             return None;
         }
@@ -415,7 +421,8 @@ impl ExecutionTable {
         state.owes = scalar && morsel.is_some();
         state.got += usize::from(morsel.is_some());
         state.ended |= morsel.is_none();
-        Some(morsel)
+        state.given = Some(morsel);
+        Some(())
     }
 
     /// Checks what a call must have done at its end.
@@ -447,6 +454,22 @@ impl ExecutionTable {
                 "the function must not {what} before the end of its breaking input {input}"
             )),
         }
+    }
+
+    /// `tasks.produce-morsel() -> morsel-state`
+    pub fn produce_morsel(&mut self, caller: Caller) -> Result<MorselState> {
+        let worker = caller != MAIN && self.task.is_some() && !self.is_generator(caller);
+        if !worker {
+            return mistake("produce-morsel is only for workers");
+        }
+        if matches!(self.task.as_ref().map(|task| &task.left), Some(Left::Once)) {
+            return mistake("produce-morsel does not fit the work of the task");
+        }
+        Ok(match self.state(caller).given.take() {
+            None => MorselState::Pending,
+            Some(Some(morsel)) => MorselState::Ready(morsel),
+            Some(None) => MorselState::End,
+        })
     }
 
     /// `tasks.take-result() -> option<list<u8>>`
@@ -524,7 +547,10 @@ mod tests {
         /// none.
         fn take(&mut self, worker: Caller, most: Option<usize>) -> Result<Option<bool>> {
             self.table.returned(worker, &[Wait::Morsel], None)?;
-            Ok(self.table.next_morsel(worker, most).map(|morsel| morsel.is_some()))
+            if !self.table.give_morsel(worker, most) {
+                return Ok(None);
+            }
+            Ok(Some(self.table.produce_morsel(worker)? != MorselState::End))
         }
 
         /// Reads the input of the task to its end; returns the number of batches.
@@ -560,7 +586,8 @@ mod tests {
         assert_eq!(host.table.join(), None, "a worker waits for the next morsel already");
         host.table.generated(generator, vec![1]).unwrap();
         assert!(!host.table.wants_morsel(0), "it has one for the worker");
-        assert_eq!(host.table.next_morsel(first.caller, None), Some(Some(vec![1])));
+        assert!(host.table.give_morsel(first.caller, None));
+        assert_eq!(host.table.produce_morsel(first.caller), Ok(MorselState::Ready(vec![1])));
 
         // The host wants a worker back, and another one goes on with the rest
         let second = host.join();
@@ -571,7 +598,8 @@ mod tests {
         assert_eq!(host.take(second, None), Ok(None), "the generator is not done");
         host.table.leave(generator, None).unwrap();
         assert!(!host.table.wants_morsel(0));
-        assert_eq!(host.table.next_morsel(second, None), Some(None));
+        assert!(host.table.give_morsel(second, None));
+        assert_eq!(host.table.produce_morsel(second), Ok(MorselState::End));
         assert_eq!(host.table.join(), None, "nothing is left for a third");
         host.table.leave(second, Some(vec![2])).unwrap();
         assert!(host.table.finish_task());
@@ -661,7 +689,8 @@ mod tests {
         assert!(message(host.take(worker, None)).contains("answers a batch"));
         // The column, and the wait for the next batch
         host.table.returned(worker, &[Wait::Morsel], Some(&[9])).unwrap();
-        assert_eq!(host.table.next_morsel(worker, None), Some(None));
+        assert!(host.table.give_morsel(worker, None));
+        assert_eq!(host.table.produce_morsel(worker), Ok(MorselState::End));
         host.table.leave(worker, None).unwrap();
         host.table.end().unwrap();
     }

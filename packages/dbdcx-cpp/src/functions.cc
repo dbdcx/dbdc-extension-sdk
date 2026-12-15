@@ -72,26 +72,13 @@ std::optional<Buffer> detail::Exchange::hand_over(bool& blocked) {
     return std::exchange(offered_, std::nullopt);
 }
 
-Result<void> detail::Exchange::deliver(std::optional<Buffer> morsel) {
-    if (morsel_ || ended_) return fail("the host gave a morsel that the worker did not ask for");
-    if (morsel) {
-        morsel_ = std::move(morsel);
-    } else {
-        ended_ = true;
-    }
-    return {};
-}
-
-std::optional<std::optional<Buffer>> detail::Exchange::take_morsel() {
-    if (morsel_) return std::optional<Buffer>(*std::exchange(morsel_, std::nullopt));
-    if (ended_) return std::optional<Buffer>();
-    return std::nullopt;
-}
-
 Future<std::optional<Buffer>> Worker::next_morsel() {
     report();
     for (;;) {
-        if (auto morsel = exchange_.take_morsel()) co_return std::move(*morsel);
+        dbdcx_runtime_tasks_morsel_state_t state;
+        dbdcx_runtime_tasks_produce_morsel(&state);
+        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_END) co_return std::nullopt;
+        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_READY) co_return detail::take(state.val.ready);
         co_await Suspension({{Wait::Morsel}});
     }
 }
