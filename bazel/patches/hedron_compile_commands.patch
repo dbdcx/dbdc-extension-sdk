@@ -1,0 +1,24 @@
+--- a/refresh.template.py
++++ b/refresh.template.py
+@@ -284,6 +284,8 @@ def _get_headers_gcc(compile_action, source_path: str, action_key: str):
+     else:
+         # -M rather than --dependencies allows us to support the zig compiler. See https://github.com/hedronvision/bazel-compile-commands-extractor/pull/130
+         header_cmd += ['-M', '--print-missing-file-dependencies'] # Allows us to continue on past missing (generated) files--whose paths may be wrong (listed as written in the include)!
++        # -M makes -c unused, which newer clangs warn about, and -Werror turns into an error
++        header_cmd += ['-Wno-unused-command-line-argument']
+ 
+     header_search_process = _subprocess_run_spilling_over_to_param_file_if_needed( # Note: gcc/clang can be run from Windows, too.
+         header_cmd,
+@@ -583,7 +585,11 @@ def _get_headers(compile_action, source_path: str):
+                 if (action_key == compile_action.actionKey
+                     and _get_cached_adjusted_modified_time(source_path) <= cache_last_modified
+                     and all(_get_cached_adjusted_modified_time(header_path) <= cache_last_modified for header_path in cached_headers)):
+-                    return set(cached_headers)
++                    headers = set(cached_headers)
++                    # The cache holds the headers before exclude_headers filters them
++                    if {exclude_headers} == "external":
++                        headers = {header for header in headers if _file_is_in_main_workspace_and_not_external(header)}
++                    return headers
+ 
+     if compile_action.arguments[0].endswith('cl.exe'): # cl.exe and also clang-cl.exe
+         headers, should_cache = _get_headers_msvc(compile_action, source_path)

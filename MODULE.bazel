@@ -92,6 +92,19 @@ http_archive(
     urls = ["https://github.com/apache/arrow-nanoarrow/releases/download/apache-arrow-nanoarrow-0.9.0/apache-arrow-nanoarrow-0.9.0.tar.gz"],
 )
 
+# compile_commands.json for clangd: bazel run //:refresh_compile_commands
+# https://github.com/hedronvision/bazel-compile-commands-extractor
+bazel_dep(name = "hedron_compile_commands", dev_dependency = True)
+git_override(
+    module_name = "hedron_compile_commands",
+    commit = "7fe1eab26d2b8eeb5e1c6a2f38bddb001e3f9696",
+    # Its header search runs the compile command with -M, where clang 23 of wasi-sdk calls -c unused, an error with -Werror.
+    # And its header cache returned the headers that exclude_headers = "external" leaves out
+    patch_strip = 1,
+    patches = ["//bazel/patches:hedron_compile_commands.patch"],
+    remote = "https://github.com/hedronvision/bazel-compile-commands-extractor.git",
+)
+
 # Node.js of the browser tests and of Vite
 node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
 node.toolchain(node_version = "24.22.1")

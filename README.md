@@ -125,6 +125,7 @@ bazel test //...                                    # natively, and in Chromium,
 bazel build //packages/dbdcx-test-extensions/simple # an extension, as a .wasm file
 bazel run //bazel:rustfmt                           # formats the Rust code
 bazel run //bazel:clang_format                      # formats the C++ code
+bazel run //:refresh_compile_commands               # compile_commands.json of the C++ code, for clangd
 ```
 
 [Architecture](docs/design/architecture.md) explains how extensions in other repositories use the SDK.
