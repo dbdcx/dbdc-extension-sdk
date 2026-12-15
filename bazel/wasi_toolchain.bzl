@@ -1,4 +1,4 @@
-"""The C++ toolchain of extensions: the clang of wasi-sdk for wasm32-wasip1-threads (wasi_sdk.BUILD)."""
+"""The C++ toolchain of extensions: the clang of wasi-sdk for wasm32-wasip1 (wasi_sdk.BUILD)."""
 
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES", "ALL_CC_COMPILE_ACTION_NAMES", "ALL_CC_LINK_ACTION_NAMES")
 load(
@@ -13,10 +13,10 @@ load(
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/toolchains:cc_toolchain_config_info.bzl", "CcToolchainConfigInfo")
 
-_TRIPLE = "wasm32-wasip1-threads"
+_TRIPLE = "wasm32-wasip1"
 
 # The same for every file, and for linking. The default config of the archive has an absolute path to the sysroot
-_TARGET = ["--target=" + _TRIPLE, "-pthread", "-no-canonical-prefixes", "--no-default-config"]
+_TARGET = ["--target=" + _TRIPLE, "-no-canonical-prefixes", "--no-default-config"]
 
 _COMPILE = [
     # Paths and times must not depend on the machine
@@ -34,8 +34,6 @@ _LINK = [
     # `_initialize` instead of `main`
     "-mexec-model=reactor",
     "-fno-exceptions",
-    "-Wl,--import-memory",
-    "-Wl,--shared-memory",
 ]
 
 _CPP_ACTIONS = [

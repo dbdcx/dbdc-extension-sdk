@@ -3,7 +3,6 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
-#include <mutex>
 
 #include "lower.h"
 
@@ -18,25 +17,20 @@ struct Allocation {
     uint32_t size;
 };
 
-struct Heap {
-    std::mutex mutex;
-    /// By address
-    std::map<uint32_t, Allocation> allocations;
-};
+/// By address
+using Allocations = std::map<uint32_t, Allocation>;
 
-Heap& heap() {
+Allocations& allocations() {
     // Never destroyed: the host can free memory at any time
-    static Heap& heap = *new Heap();
-    return heap;
+    static Allocations& allocations = *new Allocations();
+    return allocations;
 }
 
 }  // namespace
 
 Result<Buffer> find_allocation(dbdcx_runtime_types_buffer_t buffer) {
-    std::lock_guard lock(heap().mutex);
-    auto& allocations = heap().allocations;
-    auto found = allocations.upper_bound(buffer.offset);
-    if (found != allocations.begin()) {
+    auto found = allocations().upper_bound(buffer.offset);
+    if (found != allocations().begin()) {
         const auto& [address, allocation] = *--found;
         uint32_t offset = buffer.offset - address;
         if (offset <= allocation.size && buffer.length <= allocation.size - offset) {
@@ -62,12 +56,8 @@ extern "C" uint32_t exports_dbdcx_runtime_heap_alloc(uint32_t size) {
     auto* bytes = static_cast<std::byte*>(std::aligned_alloc(ALIGNMENT, rounded));
     if (!bytes) return 0;
     Allocation allocation{{bytes, std::free}, rounded};
-    std::lock_guard lock(heap().mutex);
-    heap().allocations.emplace(address(bytes), std::move(allocation));
+    allocations().emplace(address(bytes), std::move(allocation));
     return address(bytes);
 }
 
-extern "C" void exports_dbdcx_runtime_heap_free(uint32_t address) {
-    std::lock_guard lock(heap().mutex);
-    heap().allocations.erase(address);
-}
+extern "C" void exports_dbdcx_runtime_heap_free(uint32_t address) { allocations().erase(address); }

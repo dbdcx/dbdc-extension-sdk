@@ -1,5 +1,5 @@
 {
-  "checksum": "84b184d303b756d39d83cf41a08143de49b740ca77b0694d18ce8f798b8d4ee4",
+  "checksum": "1bc91b8a07c9b55dc9ccba5a210d8254b7469256be27a41eb4271cfbf7dd48dd",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -33,7 +33,7 @@
     "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", any(target_arch = \"s390x\", target_arch = \"powerpc\")), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc\"), all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))": [
       "aarch64-apple-darwin",
       "wasm32-unknown-unknown",
-      "wasm32-wasip1-threads",
+      "wasm32-wasip1",
       "x86_64-apple-darwin"
     ],
     "cfg(all(target_arch = \"aarch64\", target_env = \"msvc\", not(windows_raw_dylib)))": [],
@@ -85,7 +85,7 @@
       "aarch64-apple-darwin",
       "aarch64-unknown-linux-gnu",
       "wasm32-unknown-unknown",
-      "wasm32-wasip1-threads",
+      "wasm32-wasip1",
       "x86_64-apple-darwin",
       "x86_64-unknown-linux-gnu"
     ],
@@ -99,7 +99,7 @@
       "aarch64-apple-darwin",
       "aarch64-unknown-linux-gnu",
       "wasm32-unknown-unknown",
-      "wasm32-wasip1-threads",
+      "wasm32-wasip1",
       "x86_64-apple-darwin",
       "x86_64-unknown-linux-gnu"
     ],
@@ -107,7 +107,7 @@
     "cfg(target_arch = \"spirv\")": [],
     "cfg(target_arch = \"wasm32\")": [
       "wasm32-unknown-unknown",
-      "wasm32-wasip1-threads"
+      "wasm32-wasip1"
     ],
     "cfg(target_os = \"android\")": [],
     "cfg(target_os = \"haiku\")": [],
@@ -117,7 +117,7 @@
     "cfg(target_os = \"solaris\")": [],
     "cfg(target_os = \"vxworks\")": [],
     "cfg(target_os = \"wasi\")": [
-      "wasm32-wasip1-threads"
+      "wasm32-wasip1"
     ],
     "cfg(target_os = \"windows\")": [],
     "cfg(target_vendor = \"apple\")": [
@@ -135,8 +135,8 @@
     "wasm32-unknown-unknown": [
       "wasm32-unknown-unknown"
     ],
-    "wasm32-wasip1-threads": [
-      "wasm32-wasip1-threads"
+    "wasm32-wasip1": [
+      "wasm32-wasip1"
     ],
     "x86_64-apple-darwin": [
       "x86_64-apple-darwin"
@@ -210,7 +210,7 @@
               "compile-time-rng",
               "const-random"
             ],
-            "wasm32-wasip1-threads": [
+            "wasm32-wasip1": [
               "compile-time-rng",
               "const-random"
             ],
@@ -252,7 +252,7 @@
                 "target": "const_random"
               }
             ],
-            "wasm32-wasip1-threads": [
+            "wasm32-wasip1": [
               {
                 "id": "const-random 0.1.20",
                 "target": "const_random"
@@ -2975,10 +2975,6 @@
             "target": "wit_bindgen_core"
           },
           {
-            "id": "wit-bindgen-rust 0.64.0",
-            "target": "wit_bindgen_rust"
-          },
-          {
             "id": "wit-component 0.264.0",
             "target": "wit_component"
           }
@@ -4251,7 +4247,7 @@
             "wasm32-unknown-unknown": [
               "wasm_js"
             ],
-            "wasm32-wasip1-threads": [
+            "wasm32-wasip1": [
               "wasm_js"
             ]
           }
@@ -6268,25 +6264,10 @@
     "proc-macro2 1.0.107": {
       "build_script_attrs": {},
       "common_attrs": {
-        "crate_features": {
-          "common": [
-            "proc-macro"
-          ],
-          "selects": {
-            "aarch64-apple-darwin": [
-              "default"
-            ],
-            "aarch64-unknown-linux-gnu": [
-              "default"
-            ],
-            "x86_64-apple-darwin": [
-              "default"
-            ],
-            "x86_64-unknown-linux-gnu": [
-              "default"
-            ]
-          }
-        },
+        "crate_features": [
+          "default",
+          "proc-macro"
+        ],
         "deps": [
           {
             "id": "unicode-ident 1.0.27",
@@ -6428,25 +6409,10 @@
     "quote 1.0.47": {
       "build_script_attrs": {},
       "common_attrs": {
-        "crate_features": {
-          "common": [
-            "proc-macro"
-          ],
-          "selects": {
-            "aarch64-apple-darwin": [
-              "default"
-            ],
-            "aarch64-unknown-linux-gnu": [
-              "default"
-            ],
-            "x86_64-apple-darwin": [
-              "default"
-            ],
-            "x86_64-unknown-linux-gnu": [
-              "default"
-            ]
-          }
-        },
+        "crate_features": [
+          "default",
+          "proc-macro"
+        ],
         "deps": [
           {
             "id": "proc-macro2 1.0.107",
@@ -7027,7 +6993,7 @@
                 "target": "libc"
               }
             ],
-            "wasm32-wasip1-threads": [
+            "wasm32-wasip1": [
               {
                 "alias": "libc_errno",
                 "id": "errno 0.3.15",
@@ -7983,35 +7949,17 @@
     },
     "syn 3.0.10": {
       "common_attrs": {
-        "crate_features": {
-          "common": [
-            "clone-impls",
-            "default",
-            "derive",
-            "full",
-            "parsing",
-            "printing",
-            "proc-macro"
-          ],
-          "selects": {
-            "aarch64-apple-darwin": [
-              "extra-traits",
-              "visit-mut"
-            ],
-            "aarch64-unknown-linux-gnu": [
-              "extra-traits",
-              "visit-mut"
-            ],
-            "x86_64-apple-darwin": [
-              "extra-traits",
-              "visit-mut"
-            ],
-            "x86_64-unknown-linux-gnu": [
-              "extra-traits",
-              "visit-mut"
-            ]
-          }
-        },
+        "crate_features": [
+          "clone-impls",
+          "default",
+          "derive",
+          "extra-traits",
+          "full",
+          "parsing",
+          "printing",
+          "proc-macro",
+          "visit-mut"
+        ],
         "deps": [
           {
             "id": "proc-macro2 1.0.107",
@@ -11977,11 +11925,18 @@
       "build_script_attrs": {},
       "common_attrs": {
         "crate_features": [
+          "macros",
           "realloc"
         ],
         "edition": "2024",
         "extra_deps": [
           ":build_script_build"
+        ],
+        "proc_macro_deps": [
+          {
+            "id": "wit-bindgen-rust-macro 0.64.0",
+            "target": "wit_bindgen_rust_macro"
+          }
         ]
       },
       "library_target_name": "wit_bindgen",
@@ -12192,6 +12147,65 @@
           "BuildScript": {
             "crate_name": "build_script_build",
             "crate_root": "build.rs"
+          }
+        }
+      ],
+      "version": "0.64.0"
+    },
+    "wit-bindgen-rust-macro 0.64.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "anyhow 1.0.105",
+            "target": "anyhow"
+          },
+          {
+            "id": "prettyplease 0.3.0",
+            "target": "prettyplease"
+          },
+          {
+            "id": "proc-macro2 1.0.107",
+            "target": "proc_macro2"
+          },
+          {
+            "id": "quote 1.0.47",
+            "target": "quote"
+          },
+          {
+            "id": "syn 3.0.10",
+            "target": "syn"
+          },
+          {
+            "id": "wit-bindgen-core 0.64.0",
+            "target": "wit_bindgen_core"
+          },
+          {
+            "id": "wit-bindgen-rust 0.64.0",
+            "target": "wit_bindgen_rust"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "wit_bindgen_rust_macro",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "wit-bindgen-rust-macro",
+      "package_url": "https://github.com/bytecodealliance/wit-bindgen",
+      "repository": {
+        "Http": {
+          "sha256": "0abcc527a511256e40d3f998e3cebd0bf545f155851eb8a8e0ba63d8659573eb",
+          "url": "https://static.crates.io/crates/wit-bindgen-rust-macro/0.64.0/download"
+        }
+      },
+      "targets": [
+        {
+          "ProcMacro": {
+            "crate_name": "wit_bindgen_rust_macro",
+            "crate_root": "src/lib.rs"
           }
         }
       ],
@@ -12849,7 +12863,6 @@
     "wit-bindgen 0.64.0",
     "wit-bindgen-c 0.64.0",
     "wit-bindgen-core 0.64.0",
-    "wit-bindgen-rust 0.64.0",
     "wit-component 0.264.0"
   ],
   "direct_dev_deps": [],

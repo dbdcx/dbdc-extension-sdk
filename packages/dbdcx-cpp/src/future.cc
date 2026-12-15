@@ -35,7 +35,7 @@ std::coroutine_handle<> PromiseBase::ended(PromiseBase* promise) noexcept {
 }
 
 CallState*& CallState::current() {
-    static thread_local CallState* current = nullptr;
+    static CallState* current = nullptr;
     return current;
 }
 

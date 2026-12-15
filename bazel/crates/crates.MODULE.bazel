@@ -1,4 +1,4 @@
-# Crate universe @crates of the repository: host tools and tests (native) and extensions (wasm32-wasip1-threads).
+# Crate universe @crates of the repository: host tools and tests (native) and extensions (wasm32-wasip1).
 #
 # The specs below are the only place that declares crate versions and features. BUILD files pick crates with
 # @crates//:<name>. After editing a spec, repin: CARGO_BAZEL_REPIN=1 bazel build //...
@@ -7,12 +7,11 @@ crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", iso
 # Payloads (spec/*.fbs); must match the flatc of MODULE.bazel
 crate.spec(package = "flatbuffers", version = "=25.12.19")
 
-# The bindings of the interfaces (spec/*/*.wit): the runtime of wit-bindgen in extensions, and the generator in
-# //spec/bindgen. They must have the same version
-crate.spec(package = "wit-bindgen", default_features = False, features = ["realloc"], version = "=0.64.0")
+# The bindings of the interfaces (spec/*/*.wit): wit-bindgen with its macro in Rust, and the generator in //spec/bindgen
+# for C and for hosts. They must have the same version
+crate.spec(package = "wit-bindgen", default_features = False, features = ["macros", "realloc"], version = "=0.64.0")
 crate.spec(package = "wit-bindgen-c", default_features = False, version = "=0.64.0")
 crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
-crate.spec(package = "wit-bindgen-rust", version = "=0.64.0")
 crate.spec(package = "anyhow", version = "1")
 
 # The files of extensions (//packages/dbdcx-trampoline:pack); the version that wit-bindgen uses
@@ -84,7 +83,7 @@ crate.from_specs(
         "aarch64-unknown-linux-gnu",
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
-        "wasm32-wasip1-threads",
+        "wasm32-wasip1",
         "wasm32-unknown-unknown",
     ],
 )

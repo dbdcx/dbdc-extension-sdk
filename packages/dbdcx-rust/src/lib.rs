@@ -1,14 +1,25 @@
 //! dbdcx: the SDK for WebAssembly extensions.
 //!
 //! The contracts in `docs/contract/` are normative. `runtime` implements the guest side of the runtime contract
-//! (heap, threads, calls that wait, HTTP), `functions` the functions capability. The interfaces are in `spec/*/*.wit`.
+//! (heap, calls that wait, HTTP), `functions` the functions capability. The interfaces are in `spec/*/*.wit`.
 
 // Allowed only where the extension meets the host: the generated bindings and the names of exports
 #![deny(unsafe_code)]
 
 #[allow(unsafe_code, clippy::all, missing_docs, reason = "generated")]
 #[doc(hidden)]
-pub mod bindings;
+pub mod bindings {
+    wit_bindgen::generate!({
+        path: ["../../spec/runtime/runtime.wit", "../../spec/functions/functions.wit"],
+        world: "dbdcx:functions/extension",
+        generate_all,
+        pub_export_macro: true,
+        export_macro_name: "export_interfaces",
+        default_bindings_module: "dbdcx::bindings",
+        // `_initialize` runs the constructors of every instance
+        disable_run_ctors_once_workaround: true,
+    });
+}
 pub mod functions;
 pub mod runtime;
 

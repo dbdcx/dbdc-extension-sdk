@@ -1,8 +1,8 @@
 package(default_visibility = ["//visibility:public"])
 
-# The platform of extensions. Its constraints select the wasm32-wasip1-threads toolchain of rules_rust.
+# The platform of extensions. Its constraints select the wasm32-wasip1 toolchain of rules_rust.
 platform(
-    name = "wasm32_wasip1_threads",
+    name = "wasm32_wasip1",
     constraint_values = [
         "@platforms//cpu:wasm32",
         "@platforms//os:wasi",
@@ -20,7 +20,7 @@ constraint_value(
 )
 
 platform(
-    name = "wasm32_wasip1_threads_cc",
+    name = "wasm32_wasip1_cc",
     constraint_values = [
         "@platforms//cpu:wasm32",
         "@platforms//os:wasi",
@@ -28,7 +28,7 @@ platform(
     ],
 )
 
-# The platform of the trampoline of extensions: wasm32-unknown-unknown, without threads and WASI
+# The platform of the trampoline of extensions: wasm32-unknown-unknown, without WASI
 platform(
     name = "wasm32_unknown_unknown",
     constraint_values = [

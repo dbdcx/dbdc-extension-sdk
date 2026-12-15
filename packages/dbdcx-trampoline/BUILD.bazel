@@ -2,36 +2,37 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_shared_l
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
 # The trampoline of extensions: a small module with a memory of its own, for wasm32-unknown-unknown. Its code for
-# the interfaces is generated, in the order of their dependencies
+# the interfaces is generated, in the order of their dependencies: the bindings by the macro of wit-bindgen, the rest by
+# //spec/bindgen
 INTERFACES = [
     "//spec:runtime/runtime.wit",
     "//spec:functions/functions.wit",
     "//spec:trampoline/trampoline.wit",
 ]
 
-[
-    genrule(
-        name = name,
-        srcs = INTERFACES,
-        outs = ["src/%s.rs" % name],
-        cmd = "$(execpath //spec/bindgen) %s $@ %s" % (side, " ".join(["$(location %s)" % file for file in INTERFACES])),
-        tools = ["//spec/bindgen"],
-    )
-    for name, side in [
-        ("bindings", "trampoline-bindings"),
-        ("trampoline", "trampoline"),
-    ]
-]
+genrule(
+    name = "trampoline",
+    srcs = INTERFACES,
+    outs = ["src/trampoline.rs"],
+    cmd = "$(execpath //spec/bindgen) trampoline $@ %s" % " ".join(["$(location %s)" % file for file in INTERFACES]),
+    tools = ["//spec/bindgen"],
+)
 
-SRCS = glob(["src/**/*.rs"]) + [
-    ":bindings",
-    ":trampoline",
-]
+# Next to the generated source, where the crate is compiled, for the macro of wit-bindgen
+genrule(
+    name = "interfaces",
+    srcs = INTERFACES,
+    outs = ["wit/%s" % file.split("/")[-1] for file in INTERFACES],
+    cmd = "cp $(SRCS) $(RULEDIR)/wit/",
+)
+
+SRCS = glob(["src/**/*.rs"]) + [":trampoline"]
 
 rust_shared_library(
     name = "dbdcx_trampoline",
     srcs = SRCS,
     crate_name = "dbdcx_trampoline",
+    compile_data = [":interfaces"],
     crate_root = "src/lib.rs",
     rustc_flags = [
         "-Copt-level=s",
@@ -52,6 +53,7 @@ rust_library(
     name = "dbdcx_trampoline_lint",
     srcs = SRCS,
     crate_name = "dbdcx_trampoline",
+    compile_data = [":interfaces"],
     crate_root = "src/lib.rs",
     tags = ["manual"],
     deps = ["@crates//:wit-bindgen"],

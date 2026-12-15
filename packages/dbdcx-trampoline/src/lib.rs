@@ -4,7 +4,14 @@
 //! All of its code is generated: `bindings` by wit-bindgen, `trampoline` by `//spec/bindgen`.
 
 #[allow(clippy::all, missing_docs)]
-mod bindings;
+mod bindings {
+    wit_bindgen::generate!({
+        // Copies of spec/*/*.wit next to the generated `trampoline` (BUILD.bazel)
+        path: ["wit/runtime.wit", "wit/functions.wit", "wit/trampoline.wit"],
+        world: "dbdcx:trampoline/trampoline",
+        generate_all,
+    });
+}
 #[allow(clippy::all)]
 mod trampoline;
 

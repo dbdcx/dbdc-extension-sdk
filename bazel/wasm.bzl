@@ -1,39 +1,37 @@
-"""Extensions: modules for wasm32-wasip1-threads with the guest side of dbdcx.
+"""Extensions: modules for wasm32-wasip1 with the guest side of dbdcx.
 
-`dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1_threads, `dbdcx_cc` a
-`cc_binary` for //bazel/platforms:wasm32_wasip1_threads_cc. Both link the thread attach of dbdcx-wasi-threads and an
-explicit memory maximum (runtime contract), and pack the trampoline of dbdcx-trampoline, which is built for
-wasm32-unknown-unknown, into a custom section of the module `<name>.wasm` (runtime contract, Artifact). BUILD files load
-them from defs.bzl.
+`dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1, `dbdcx_cc` a `cc_binary`
+for //bazel/platforms:wasm32_wasip1_cc. Both link an explicit memory maximum (runtime contract), and pack the trampoline
+of dbdcx-trampoline, which is built for wasm32-unknown-unknown, into a custom section of the module `<name>.wasm`
+(runtime contract, Artifact). BUILD files load them from defs.bzl.
 """
 
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library")
 
-_WASIP1_THREADS = Label("//bazel/platforms:wasm32_wasip1_threads")
-_WASIP1_THREADS_CC = Label("//bazel/platforms:wasm32_wasip1_threads_cc")
+_WASIP1 = Label("//bazel/platforms:wasm32_wasip1")
+_WASIP1_CC = Label("//bazel/platforms:wasm32_wasip1_cc")
 _WASM32 = Label("//bazel/platforms:wasm32_unknown_unknown")
-_THREAD_ATTACH = Label("//packages/dbdcx-wasi-threads:thread_attach")
 _DBDCX = Label("//packages/dbdcx-rust:dbdcx")
 _DBDCX_CC = Label("//packages/dbdcx-cpp:dbdcx")
 _TRAMPOLINE = Label("//packages/dbdcx-trampoline:dbdcx_trampoline")
 _PACK = Label("//packages/dbdcx-trampoline:pack")
-_TRIPLE = "wasm32-wasip1-threads"
+_TRIPLE = "wasm32-wasip1"
 
-def _wasip1_threads_transition_impl(_settings, _attr):
-    return {"//command_line_option:platforms": str(_WASIP1_THREADS)}
+def _wasip1_transition_impl(_settings, _attr):
+    return {"//command_line_option:platforms": str(_WASIP1)}
 
-_wasip1_threads_transition = transition(
-    implementation = _wasip1_threads_transition_impl,
+_wasip1_transition = transition(
+    implementation = _wasip1_transition_impl,
     inputs = [],
     outputs = ["//command_line_option:platforms"],
 )
 
-def _wasip1_threads_cc_transition_impl(_settings, _attr):
-    return {"//command_line_option:platforms": str(_WASIP1_THREADS_CC)}
+def _wasip1_cc_transition_impl(_settings, _attr):
+    return {"//command_line_option:platforms": str(_WASIP1_CC)}
 
-_wasip1_threads_cc_transition = transition(
-    implementation = _wasip1_threads_cc_transition_impl,
+_wasip1_cc_transition = transition(
+    implementation = _wasip1_cc_transition_impl,
     inputs = [],
     outputs = ["//command_line_option:platforms"],
 )
@@ -73,7 +71,6 @@ _PACK_ATTRS = {
 }
 
 def _rust_extension_impl(ctx):
-    # wasm32-wasip1 has the same constraints, so Bazel selects it silently if the threads toolchain is not registered.
     # rules_rust reads toolchains only from the root module.
     triple = ctx.attr._rust_toolchain[0][platform_common.ToolchainInfo].target_triple.str
     if triple != _TRIPLE:
@@ -84,23 +81,23 @@ def _rust_extension_impl(ctx):
 
 rust_extension = rule(
     implementation = _rust_extension_impl,
-    doc = "The module of a rust_shared_library for wasm32-wasip1-threads, with the trampoline.",
+    doc = "The module of a rust_shared_library for wasm32-wasip1, with the trampoline.",
     attrs = dict(
         _PACK_ATTRS,
-        library = attr.label(mandatory = True, cfg = _wasip1_threads_transition),
+        library = attr.label(mandatory = True, cfg = _wasip1_transition),
         _rust_toolchain = attr.label(
             default = "@rules_rust//rust/toolchain:current_rust_toolchain",
-            cfg = _wasip1_threads_transition,
+            cfg = _wasip1_transition,
         ),
     ),
 )
 
 cc_extension = rule(
     implementation = _pack,
-    doc = "The module of a cc_binary for wasm32-wasip1-threads, with the trampoline.",
+    doc = "The module of a cc_binary for wasm32-wasip1, with the trampoline.",
     attrs = dict(
         _PACK_ATTRS,
-        library = attr.label(mandatory = True, cfg = _wasip1_threads_cc_transition),
+        library = attr.label(mandatory = True, cfg = _wasip1_cc_transition),
     ),
 )
 
@@ -112,7 +109,7 @@ def dbdcx_rust(name, srcs, deps = [], crate_name = None, max_memory_bytes = 64 *
         srcs: The Rust sources
         deps: Rust dependencies besides dbdcx
         crate_name: The crate name, by default the name with `_` for `-`
-        max_memory_bytes: The explicit maximum of the shared memory, a multiple of 64 KiB
+        max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
         visibility: The visibility of the extension
         **kwargs: Passed to the library
     """
@@ -121,12 +118,8 @@ def dbdcx_rust(name, srcs, deps = [], crate_name = None, max_memory_bytes = 64 *
         crate_name = crate_name or name.replace("-", "_"),
         srcs = srcs,
         deps = deps + [_DBDCX],
-        compile_data = [_THREAD_ATTACH],
-        rustc_flags = [
-            "-Clink-arg=--max-memory=%d" % max_memory_bytes,
-            "-Clink-arg=$(execpath %s)" % _THREAD_ATTACH,
-        ],
-        # Only meaningful for wasm32-wasip1-threads; built through the extension
+        rustc_flags = ["-Clink-arg=--max-memory=%d" % max_memory_bytes],
+        # Only meaningful for wasm32-wasip1; built through the extension
         tags = ["manual"],
         **kwargs
     )
@@ -143,7 +136,7 @@ def dbdcx_cc(name, srcs, deps = [], max_memory_bytes = 64 * 1024 * 1024, visibil
         name: The name of the extension; the module without the trampoline is `<name>_library`
         srcs: The C++ sources
         deps: C++ dependencies besides dbdcx. They are built with wasi-sdk
-        max_memory_bytes: The explicit maximum of the shared memory, a multiple of 64 KiB
+        max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
         visibility: The visibility of the extension
         **kwargs: Passed to the binary
     """
@@ -151,12 +144,8 @@ def dbdcx_cc(name, srcs, deps = [], max_memory_bytes = 64 * 1024 * 1024, visibil
         name = name + "_library",
         srcs = srcs,
         deps = deps + [_DBDCX_CC],
-        additional_linker_inputs = [_THREAD_ATTACH],
-        linkopts = [
-            "-Wl,--max-memory=%d" % max_memory_bytes,
-            "$(execpath %s)" % _THREAD_ATTACH,
-        ],
-        # Only meaningful for wasm32-wasip1-threads; built through the extension
+        linkopts = ["-Wl,--max-memory=%d" % max_memory_bytes],
+        # Only meaningful for wasm32-wasip1; built through the extension
         tags = ["manual"],
         **kwargs
     )

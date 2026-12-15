@@ -27,17 +27,6 @@ exports_files([
 
 # wasi-sdk of the exec platform: its clang, and every file of the SDK for actions that need more
 alias(
-    name = "wasi_clang",
-    actual = select({
-        "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:bin/clang",
-        "//bazel/platforms:linux_arm64": "@wasi_sdk_linux_arm64//:bin/clang",
-        "//bazel/platforms:macos_arm64": "@wasi_sdk_macos_arm64//:bin/clang",
-        "//bazel/platforms:macos_x86_64": "@wasi_sdk_macos_x86_64//:bin/clang",
-    }),
-    visibility = ["//visibility:public"],
-)
-
-alias(
     name = "wasi_clang_format",
     actual = select({
         "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:bin/clang-format",

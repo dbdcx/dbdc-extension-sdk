@@ -3,28 +3,20 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use wit_bindgen_core::Files;
 use wit_bindgen_core::wit_parser::{Resolve, TypeDefKind, WorldId};
-
-const RETURN_AREA: &str = "static uint8_t RET_AREA[";
 
 /// What follows refers to an object file with the types of the world, for the tools that make components.
 const COMPONENT_TYPE: &str = "// Ensure that the *_component_type.o object is linked in";
 
-/// Makes the static area for returned records thread-local, like `guest` does for Rust, and removes the reference to the
-/// object file. wit-bindgen exports the destructor of a resource whose name has a hyphen under the name of its C type, e.g.
-/// `[dtor]morsel_generator`; it gets the name of the resource.
+/// Removes the reference to the object file. wit-bindgen exports the destructor of a resource whose name has a hyphen
+/// under the name of its C type, e.g. `[dtor]morsel_generator`; it gets the name of the resource.
 fn adapt(code: &str, resolve: &Resolve) -> Result<String> {
-    ensure!(
-        code.matches(RETURN_AREA).count() == 1,
-        "wit-bindgen generates other code for returned records: {RETURN_AREA:?} is not there once"
-    );
     let (code, _) = code
         .split_once(COMPONENT_TYPE)
         .context("wit-bindgen generates other code for the types of the world")?;
-    let thread_local = RETURN_AREA.replace("static", "static _Thread_local");
-    let mut code = code.replace(RETURN_AREA, &thread_local);
+    let mut code = code.to_owned();
     let resources = resolve
         .types
         .iter()
