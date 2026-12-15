@@ -47,6 +47,41 @@ async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error
 dbdcx::export! { table "integers" => Integers }
 ```
 
+The same in C++:
+
+```cpp
+#include <dbdcx/functions.h>
+
+using namespace dbdcx;
+
+/// A worker of the task
+static Future<Buffer> emit_integers(const Buffer&, Worker& worker) {
+    while (auto morsel = co_await worker.take_morsel()) {
+        int64_t first = morsel->values<int64_t>()[0] * 1024;
+        ArrayBuilder batch(co_await make_schema({{"value", NANOARROW_TYPE_INT64, false}}));
+        for (int64_t value = first; value < first + 1024; value++) batch.column(0).append(value);
+        co_await worker.consume_output_batch(co_await batch.finish());
+    }
+    co_return {};
+}
+
+struct Integers {
+    static Future<Description> describe_call(const Metadata&, const HostContext&) {
+        co_return co_await Description::from_fields({{"value", NANOARROW_TYPE_INT64, false}});
+    }
+
+    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
+        auto batches = metadata.setting_int("batches");
+        if (!batches) co_await fail("set batches");
+        std::vector<Buffer> morsels;
+        for (int64_t number = 0; number < *batches; number++) morsels.push_back(std::vector{number});
+        co_yield Task(emit_integers).morsels(morsels);
+    }
+};
+
+DBDCX_TABLE("integers", Integers)
+```
+
 Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tpch),
 [Excel files](https://github.com/dbdcx/dbdcx-xlsx) and [Snowflake](https://github.com/dbdcx/snowflake).
 
@@ -82,13 +117,14 @@ async def probe(table, worker):
 ## Build And Test
 
 The repository builds with [Bazel](https://bazel.build), which downloads the toolchains and the browsers. On Linux it
-also needs an installed clang and lld, and the [libraries of WebKit](.github/actions/install-webkit-libraries) for the
-browser tests.
+also needs an installed clang and lld, with the sanitizers (`libclang-rt-dev`) for the tests of the C++ SDK, and the
+[libraries of WebKit](.github/actions/install-webkit-libraries) for the browser tests.
 
 ```
 bazel test //...                                    # natively, and in Chromium, Firefox and WebKit
 bazel build //packages/dbdcx-test-extensions/simple # an extension, as a .wasm file
-bazel run //bazel:rustfmt                           # formats the code
+bazel run //bazel:rustfmt                           # formats the Rust code
+bazel run //bazel:clang_format                      # formats the C++ code
 ```
 
 [Architecture](docs/design/architecture.md) explains how extensions in other repositories use the SDK.
@@ -105,7 +141,7 @@ bazel run //bazel:rustfmt                           # formats the code
 
 Experimental: the interfaces still change, and hosts and extensions have to be updated together.
 
-- The Rust SDK and two test hosts work, on Wasmtime and in browsers. They are no production hosts.
+- The SDKs for Rust and C++ and two test hosts work, on Wasmtime and in browsers. They are no production hosts.
 - The instances of an extension share a memory today. Each is going to get its own, so extensions must not rely on it
   (see [concurrency](docs/design/concurrency.md)).
-- Still missing: the manifest of extensions and its tools, and SDKs for other languages.
+- Still missing: the manifest of extensions and its tools, CMake files for the C++ SDK, and SDKs for other languages.

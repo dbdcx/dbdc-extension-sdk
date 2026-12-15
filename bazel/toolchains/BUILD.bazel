@@ -1,0 +1,19 @@
+# The C++ toolchains of extensions, one per exec platform (MODULE.bazel registers them)
+[
+    toolchain(
+        name = "wasi_sdk_" + os + "_" + cpu,
+        exec_compatible_with = [
+            "@platforms//os:" + os,
+            "@platforms//cpu:" + cpu,
+        ],
+        target_compatible_with = [
+            "@platforms//cpu:wasm32",
+            "@platforms//os:wasi",
+            "//bazel/platforms:wasi_sdk",
+        ],
+        toolchain = "@wasi_sdk_%s_%s//:cc_toolchain" % (os, cpu),
+        toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+    )
+    for os in ["linux", "macos"]
+    for cpu in ["x86_64", "arm64"]
+]

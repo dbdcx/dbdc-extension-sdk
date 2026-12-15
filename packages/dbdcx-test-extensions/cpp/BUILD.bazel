@@ -1,0 +1,31 @@
+load("//bazel:defs.bzl", "dbdcx_cc")
+load("//bazel:lint.bzl", "clang_format_test")
+
+# The same extensions in C++: they have the functions of those in Rust, so the same tests run them
+[
+    dbdcx_cc(
+        name = extension,
+        srcs = [
+            "common.h",
+            extension + ".cc",
+        ],
+        copts = [
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ],
+        visibility = ["//visibility:public"],
+    )
+    for extension in [
+        "external_sources",
+        "inputs",
+        "lifecycle",
+        "preemption",
+        "probe",
+        "scheduler",
+        "secrets",
+        "simple",
+    ]
+]
+
+clang_format_test()

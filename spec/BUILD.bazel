@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 # The documents (.fbs) and the interfaces (.wit). Generating their Rust code checks that they compile.
@@ -32,4 +33,25 @@ rust_library(
     crate_root = "lib.rs",
     visibility = ["//visibility:public"],
     deps = ["@crates//:flatbuffers"],
+)
+
+genrule(
+    name = "schemas_cc_generated",
+    srcs = [
+        "functions/functions.fbs",
+        "runtime/runtime.fbs",
+    ],
+    # One file with every namespace, like for Rust
+    outs = ["dbdcx/schemas_generated.h"],
+    cmd = "$(execpath @flatbuffers//:flatc) --cpp --cpp-std c++17 --gen-all -o $(RULEDIR) $(location functions/functions.fbs) && mv $(RULEDIR)/functions_generated.h $@",
+    tools = ["@flatbuffers//:flatc"],
+)
+
+# The schemas for C++, for extensions: <dbdcx/schemas_generated.h>
+cc_library(
+    name = "schemas_cc",
+    hdrs = [":schemas_cc_generated"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+    deps = ["@flatbuffers//:runtime_cc"],
 )

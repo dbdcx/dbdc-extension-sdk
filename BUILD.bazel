@@ -1,6 +1,9 @@
 load("@npm//:defs.bzl", "npm_link_all_packages")
 
-exports_files(["rustfmt.toml"])
+exports_files([
+    ".clang-format",
+    "rustfmt.toml",
+])
 
 # The npm packages of pnpm-lock.yaml as //:node_modules/<name>
 npm_link_all_packages(name = "node_modules")

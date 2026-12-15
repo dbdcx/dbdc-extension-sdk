@@ -10,6 +10,24 @@ platform(
     ],
 )
 
+# The platform of extensions in C++. rules_rust links with the C++ toolchain if there is one, so that of wasi-sdk needs a
+# constraint that the platform above does not have
+constraint_setting(name = "cc_sdk")
+
+constraint_value(
+    name = "wasi_sdk",
+    constraint_setting = ":cc_sdk",
+)
+
+platform(
+    name = "wasm32_wasip1_threads_cc",
+    constraint_values = [
+        "@platforms//cpu:wasm32",
+        "@platforms//os:wasi",
+        ":wasi_sdk",
+    ],
+)
+
 # The platform of the trampoline of extensions: wasm32-unknown-unknown, without threads and WASI
 platform(
     name = "wasm32_unknown_unknown",

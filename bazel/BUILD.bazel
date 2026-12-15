@@ -20,6 +20,7 @@ copy_to_directory(
 
 exports_files([
     "browser_test.sh",
+    "clang_format_test.sh",
     "clippy_test.sh",
     "rustfmt_test.sh",
 ])
@@ -32,6 +33,17 @@ alias(
         "//bazel/platforms:linux_arm64": "@wasi_sdk_linux_arm64//:bin/clang",
         "//bazel/platforms:macos_arm64": "@wasi_sdk_macos_arm64//:bin/clang",
         "//bazel/platforms:macos_x86_64": "@wasi_sdk_macos_x86_64//:bin/clang",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "wasi_clang_format",
+    actual = select({
+        "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:bin/clang-format",
+        "//bazel/platforms:linux_arm64": "@wasi_sdk_linux_arm64//:bin/clang-format",
+        "//bazel/platforms:macos_arm64": "@wasi_sdk_macos_arm64//:bin/clang-format",
+        "//bazel/platforms:macos_x86_64": "@wasi_sdk_macos_x86_64//:bin/clang-format",
     }),
     visibility = ["//visibility:public"],
 )
@@ -53,4 +65,12 @@ sh_binary(
     srcs = ["rustfmt.sh"],
     args = ["$(rootpath @rules_rust//rust/toolchain:current_rustfmt_toolchain)"],
     data = ["@rules_rust//rust/toolchain:current_rustfmt_toolchain"],
+)
+
+# Formats the C++ files of the repo: bazel run //bazel:clang_format [-- <path>...]
+sh_binary(
+    name = "clang_format",
+    srcs = ["clang_format.sh"],
+    args = ["$(rootpath :wasi_clang_format)"],
+    data = [":wasi_clang_format"],
 )

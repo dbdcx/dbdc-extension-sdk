@@ -39,7 +39,7 @@ packages/
   dbdcx-wasi-threads/            wasm assembly for the thread attach on wasi-libc (guest side)
   dbdcx-rust/                    crate `dbdcx`
   dbdcx-rust-macros/             proc macros of `dbdcx`
-  dbdcx-cpp/                     headers, library, wasi-sdk toolchain file, `dbdcx_add_extension()`
+  dbdcx-cpp/                     the library `dbdcx` in C++23, on nanoarrow; later CMake files for it
   dbdcx-go/                      after the Go spike
 examples/<extension>/<language>/ double, echo, integers, sort, enrich, geocode (HTTP)
 bazel/                           rules (defs.bzl: the public ones), platforms, crate universes, patches
@@ -50,19 +50,20 @@ The repository builds with Bazel, like dashql: one build graph across languages 
 (rules_rust with the wasm targets, wasi-sdk, flatc). `bazel/defs.bzl` holds the public rules. `dbdcx_rust` builds an
 extension `<name>.wasm` from Rust sources: for the platform `wasm32-wasip1-threads`, which it checks, linked with the
 thread attach of `dbdcx-wasi-threads`, and packed with the trampoline. Host tests depend on the extensions as data.
-`dbdcx_browser_test` runs the tests of an extension in browsers. Planned are `dbdcx_cc`, the same as `dbdcx_rust` for
-C++, and `dbdcx_test`, which runs one set of tests natively and in browsers. Crates come from isolated crate universes
-(`bazel/crates/*.MODULE.bazel`). rustfmt and clippy are tests tagged `lint`. The published packages additionally carry
-the native manifests their users need (a `Cargo.toml` for the `dbdcx` crate, CMake files for C++), checked in CI to
-build the examples outside Bazel. People who use the SDK need `cargo add dbdcx` and `find_package(dbdcx)` to work, and
-crates.io needs plain Cargo.
+`dbdcx_cc` is the same for C++ sources. Its toolchain is wasi-sdk (`bazel/wasi_toolchain.bzl`), for a platform of its
+own, `wasm32_wasip1_threads_cc`, because rules_rust would link with it otherwise. `dbdcx_browser_test` runs the tests of
+an extension in browsers. Planned is `dbdcx_test`, which runs one set of tests natively and in browsers. Crates come
+from isolated crate universes (`bazel/crates/*.MODULE.bazel`). rustfmt, clippy and clang-format are tests tagged `lint`.
+The published packages additionally carry the native manifests their users need (a `Cargo.toml` for the `dbdcx` crate,
+CMake files for C++), checked in CI to build the examples outside Bazel. People who use the SDK need `cargo add dbdcx`
+and `find_package(dbdcx)` to work, and crates.io needs plain Cargo.
 
 ### Extensions in other repositories
 
 An extension in its own repository depends on the Bazel module `dbdcx`, e.g.
 [snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `dbdcx_browser_test`, `rustfmt_test` and
-`clippy_test` from `@dbdcx//bazel:defs.bzl`. Natively it tests with `dbdcx-test-native`, against scripted responses or,
-with its `HttpClient`, against emulators and services.
+`clippy_test` from `@dbdcx//bazel:defs.bzl`, or `dbdcx_cc` and `clang_format_test`. Natively it tests with
+`dbdcx-test-native`, against scripted responses or, with its `HttpClient`, against emulators and services.
 
 In browsers it tests with `dbdcx_browser_test`, which needs neither npm nor a bundler in that repository: the SDK builds
 the page (`extension_tests` of `dbdcx-test-web`) and the Playwright driver. The driver serves the extension and the
@@ -71,7 +72,8 @@ needs CORS, because the page has another origin.
 
 - **From the root module only.** Bazel ignores the overrides of a dependency, and rules_rust its toolchains. The
   extension repeats the Rust toolchain with `wasm32-wasip1-threads`, and `wasm32-unknown-unknown`, for the trampoline
-  and browser tests, the patch of rules_rust and `--experimental_isolated_extension_usages`.
+  and browser tests, the patch of rules_rust and `--experimental_isolated_extension_usages`. An extension in C++ needs
+  the Rust toolchain only with `wasm32-unknown-unknown`, and no patch. The toolchain of C++ comes with the SDK.
 - **Crates.** The crate universe of the SDK needs its `cargo-bazel-lock.json`, because rules_rust does not resolve the
   crates of a dependency. Extensions declare a universe for their own crates, but use the Arrow crates that `dbdcx`
   re-exports: a `RecordBatch` of another copy of Arrow is another type.
@@ -112,11 +114,11 @@ Each SDK implements the guest side of the contracts:
   [the threads spike](../reports/spike_threads.md).
 - **Interfaces.** `wit-bindgen` generates the exports and imports from `spec/*/*.wit`. It returns records through a
   static area, which the instances on one heap would share. In Rust, `spec/bindgen` (side `guest`) runs the generator
-  and makes the area thread-local; C and C++ need the same. The test `instances_return_records_at_the_same_time` fails
-  without it. A patch of the crate would not work: rules_rust looks for patches in the root module, so not for
-  extensions in other repositories. `functions/interfaces.rs` implements the interfaces for every extension, with one
-  type per resource. The host keeps the table of handles (runtime contract, Resources); in the test hosts,
-  `ResourceTable`.
+  and makes the area thread-local. The C++ SDK uses the bindings in C (side `guest-c`), which get the same change. The
+  test `instances_return_records_at_the_same_time` fails without it. A patch of the crate would not work: rules_rust
+  looks for patches in the root module, so not for extensions in other repositories. `functions/interfaces.rs`
+  implements the interfaces for every extension, with one type per resource. The host keeps the table of handles
+  (runtime contract, Resources); in the test hosts, `ResourceTable`.
 - **State in the heap.** The allocator (wasi-libc's, thread-safe) and the resources live in the heap, which the
   instances share until each has its own. Wasm globals and TLS hold only per-instance data.
 - **Calls that wait.** What a function does is a stackless coroutine: a Rust future, a C++ coroutine. A call polls it
@@ -254,7 +256,28 @@ while let Some(piece) = stream.next().await? { /* … */ }
 Workers get the metadata as the state of their task, and the number of a source in a morsel, e.g. with that of a row
 group. Each opens the source for itself.
 
-C++ follows the same shapes with coroutines and `DBDCX_TABLE("integers", Integers)`. Its `run` can `co_yield` the tasks.
+### C++
+
+C++ has the same shapes and names. What differs:
+
+| | Rust | C++ |
+| --- | --- | --- |
+| Registration | `dbdcx::export!` | `DBDCX_TABLE("integers", Integers)`, `DBDCX_SCALAR("double", Double)` |
+| A coroutine | `async fn` | `Future<T>` |
+| Errors | `?` | `co_await`, of a `Future<T>` or a `Result<T>`, which is a `std::expected` |
+| A task of `run` | `scheduler.schedule_task(&mut task).await?` | `co_yield task`, in a `TaskGenerator` |
+| Bytes | `Vec<u8>`, `Buffer` | `Buffer`, which takes over vectors and strings |
+| Batches and columns | `RecordBatch`, `ArrayRef` | `Array` with the types of nanoarrow, and `ArrayBuilder` |
+| Waiting for several things | The combinators of `futures` | `FutureSet` |
+
+- **Errors without exceptions.** When a coroutine fails, the SDK never resumes those that await it, and destroys them
+  from the outermost one. So everything that they own is released, like at a `return`.
+- **Only `run` yields tasks.** `co_yield` exists only in a `TaskGenerator`, which needs a `Scheduler` among its
+  arguments. A worker that yields a task does not compile.
+- **Tail calls.** Coroutines continue each other with tail calls (`-mtail-call`). Without them, every `co_await` that
+  does not wait would leave a frame on the stack of the instance, and a long loop would exhaust it.
+- **Arguments by reference.** A coroutine keeps references to its arguments, and C++ does not check that they live long
+  enough. Await a coroutine in the statement that calls it, or put it into a `FutureSet` that does not outlive them.
 
 ## Testing
 
@@ -301,8 +324,8 @@ package.
    Scalar functions (`double`) with Arrow batches: done. Next: `dbdcx-cli` (pack, validate).
 3. A memory of its own for every instance, and `wasm32-wasip1` without threads. Until then, instances share a memory
    (see [concurrency](concurrency.md)).
-4. C++ SDK on `dbdcx-wasi-threads`.
-5. HTTP in both SDKs.
+4. C++ SDK: done, with the same test extensions as the Rust SDK. Next: CMake files.
+5. HTTP in both SDKs: done.
 6. Go decision, publishing.
 
 ## Open Questions

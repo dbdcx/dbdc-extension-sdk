@@ -15,6 +15,9 @@ single_version_override(
 )
 bazel_dep(name = "rules_shell", version = "0.8.0")
 
+# The C++ SDK; its toolchain is wasi-sdk (below)
+bazel_dep(name = "rules_cc", version = "0.2.17")
+
 # The host module of the browser tests: a Rust crate for wasm32-unknown-unknown through wasm-bindgen
 bazel_dep(name = "rules_rust_wasm_bindgen", version = "0.75.0")
 
@@ -52,8 +55,8 @@ register_toolchains("@rust_toolchains//:all")
 
 include("//bazel/crates:crates.MODULE.bazel")
 
-# wasi-sdk: clang for the assembly of dbdcx-wasi-threads, later the toolchain of the C++ SDK. One archive per exec
-# platform, selected by //bazel:wasi_sdk.
+# wasi-sdk: clang for the assembly of dbdcx-wasi-threads, and the toolchain of the C++ SDK. One archive per exec
+# platform, selected by //bazel:wasi_sdk and //bazel/toolchains.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 WASI_SDK_VERSION = "34"
@@ -77,6 +80,17 @@ WASI_SDK_VERSION = "34"
         ("macos_x86_64", "x86_64-macos", "87d27fa8adc68dee59bfbf2e22a6d34ef717c34d6bf1d8af2a56fc929d9ce0eb"),
     ]
 ]
+
+register_toolchains("//bazel/toolchains:all")
+
+# The Arrow library of the C++ SDK; it brings the runtime of flatcc
+http_archive(
+    name = "nanoarrow",
+    build_file = "//bazel:nanoarrow.BUILD",
+    sha256 = "801200a0e95e869d5c4bdeb5b535dba58551482bb782b7dc8bd599c8b6e8cacf",
+    strip_prefix = "apache-arrow-nanoarrow-0.9.0",
+    urls = ["https://github.com/apache/arrow-nanoarrow/releases/download/apache-arrow-nanoarrow-0.9.0/apache-arrow-nanoarrow-0.9.0.tar.gz"],
+)
 
 # Node.js of the browser tests and of Vite
 node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")

@@ -1,4 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
 # The extensions (packages/dbdcx-test-extensions) that each test loads, from the paths in DBDCX_<EXTENSION>_WASM
@@ -150,6 +151,24 @@ rust_test(
         "secrets",
         "simple",
     ]
+]
+
+# The same tests with the extensions in C++
+[
+    sh_test(
+        name = test + "_cpp_test",
+        srcs = ["tests/run.sh"],
+        args = ["$(rootpath :%s_test)" % test],
+        data = [":%s_test" % test] + [
+            "//packages/dbdcx-test-extensions/cpp:" + extension
+            for extension in extensions
+        ],
+        env = {
+            "DBDCX_%s_WASM" % extension.upper(): "$(rootpath //packages/dbdcx-test-extensions/cpp:%s)" % extension
+            for extension in extensions
+        },
+    )
+    for test, extensions in EXTENSIONS.items()
 ]
 
 rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))

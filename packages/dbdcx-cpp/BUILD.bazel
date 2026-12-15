@@ -1,0 +1,92 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//bazel:lint.bzl", "clang_format_test")
+
+SANITIZED = ["-fsanitize=address,undefined"]
+
+# The interfaces in C, in the order of their dependencies
+genrule(
+    name = "bindings",
+    srcs = [
+        "//spec:runtime/runtime.wit",
+        "//spec:functions/functions.wit",
+    ],
+    outs = [
+        "src/bindings.c",
+        "src/bindings.h",
+    ],
+    cmd = "$(execpath //spec/bindgen) guest-c $(RULEDIR)/src/bindings $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
+    tools = ["//spec/bindgen"],
+)
+
+# Coroutines and buffers, which need no host: future_test builds the same sources natively
+cc_library(
+    name = "future",
+    srcs = ["src/future.cc"],
+    hdrs = [
+        "include/dbdcx/buffer.h",
+        "include/dbdcx/error.h",
+        "include/dbdcx/future.h",
+    ],
+    includes = ["include"],
+    target_compatible_with = ["//bazel/platforms:wasi_sdk"],
+)
+
+# Natively, with the sanitizers: the coroutines of a call own and destroy each other
+cc_test(
+    name = "future_test",
+    srcs = [
+        "include/dbdcx/buffer.h",
+        "include/dbdcx/error.h",
+        "include/dbdcx/future.h",
+        "src/future.cc",
+        "test/future_test.cc",
+    ],
+    copts = SANITIZED + [
+        "-std=c++23",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    includes = ["include"],
+    linkopts = SANITIZED,
+)
+
+# The library `dbdcx`, for extensions: dbdcx_cc links it (bazel/defs.bzl)
+cc_library(
+    name = "dbdcx",
+    srcs = glob(
+        [
+            "src/*.cc",
+            "src/*.h",
+        ],
+        exclude = ["src/future.cc"],
+    ) + [":bindings"],
+    hdrs = [
+        "include/dbdcx/arrow.h",
+        "include/dbdcx/external_sources.h",
+        "include/dbdcx/functions.h",
+        "include/dbdcx/http.h",
+        "include/dbdcx/model.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    includes = [
+        "include",
+        "src",
+    ],
+    target_compatible_with = ["//bazel/platforms:wasi_sdk"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":future",
+        "//spec:schemas_cc",
+        "@nanoarrow",
+    ],
+    # Its exports are for the host: nothing in the extension refers to them
+    alwayslink = True,
+)
+
+clang_format_test()

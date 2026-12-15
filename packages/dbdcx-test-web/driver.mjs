@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, resolve, sep } from 'node:path';
+import { basename, extname, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as playwright from 'playwright-core';
 
@@ -29,6 +29,10 @@ const isolation = {
 // Files outside the bundle by their path in the site
 const files = new Map();
 if (process.env.DBDCX_EXTENSION) files.set('extension.wasm', process.env.DBDCX_EXTENSION);
+// Instead of those in the bundle, e.g. the same extensions in another language
+for (const extension of (process.env.DBDCX_EXTENSIONS ?? '').split(' ').filter(Boolean)) {
+    files.set(`extensions/${basename(extension)}`, extension);
+}
 const tests = (process.env.DBDCX_TESTS ?? '').split(' ').filter(Boolean);
 tests.forEach((test, index) => files.set(`tests/${index}.mjs`, test));
 

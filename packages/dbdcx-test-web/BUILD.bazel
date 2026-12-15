@@ -141,3 +141,21 @@ js_binary(
         "webkit",
     ]
 ]
+
+# The same tests with the extensions in C++
+CPP_EXTENSIONS = ["//packages/dbdcx-test-extensions/cpp:" + extension for extension in EXTENSIONS]
+
+[
+    browser_test(
+        name = "test_cpp_" + browser,
+        browser = browser,
+        data = CPP_EXTENSIONS,
+        paths = {"DBDCX_EXTENSIONS": " ".join(["$(rootpath %s)" % extension for extension in CPP_EXTENSIONS])},
+        site = ":site",
+    )
+    for browser in [
+        "chromium",
+        "firefox",
+        "webkit",
+    ]
+]

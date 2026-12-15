@@ -10,6 +10,7 @@ crate.spec(package = "flatbuffers", version = "=25.12.19")
 # The bindings of the interfaces (spec/*/*.wit): the runtime of wit-bindgen in extensions, and the generator in
 # //spec/bindgen. They must have the same version
 crate.spec(package = "wit-bindgen", default_features = False, features = ["realloc"], version = "=0.64.0")
+crate.spec(package = "wit-bindgen-c", default_features = False, version = "=0.64.0")
 crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
 crate.spec(package = "wit-bindgen-rust", version = "=0.64.0")
 crate.spec(package = "anyhow", version = "1")

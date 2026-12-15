@@ -54,7 +54,7 @@ module.
 
 ## Building
 
-`dbdcx_rust` (`bazel/defs.bzl`) makes the file:
+`dbdcx_rust` and, from C++ sources, `dbdcx_cc` (`bazel/defs.bzl`) make the file:
 
 ```
 sources of the extension ──► wasm32-wasip1-threads ──► core module ────────────┐

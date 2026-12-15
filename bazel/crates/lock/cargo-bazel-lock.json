@@ -1,5 +1,5 @@
 {
-  "checksum": "af3a0b57cc8fe6c2510c5f830474b7c9ad726e435a12213cc6d954ef268dbb29",
+  "checksum": "84b184d303b756d39d83cf41a08143de49b740ca77b0694d18ce8f798b8d4ee4",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2965,6 +2965,10 @@
           {
             "id": "wit-bindgen 0.64.0",
             "target": "wit_bindgen"
+          },
+          {
+            "id": "wit-bindgen-c 0.64.0",
+            "target": "wit_bindgen_c"
           },
           {
             "id": "wit-bindgen-core 0.64.0",
@@ -12011,6 +12015,65 @@
       ],
       "version": "0.64.0"
     },
+    "wit-bindgen-c 0.64.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "anyhow 1.0.105",
+            "target": "anyhow"
+          },
+          {
+            "id": "heck 0.5.0",
+            "target": "heck"
+          },
+          {
+            "id": "indexmap 2.14.2",
+            "target": "indexmap"
+          },
+          {
+            "id": "wasm-encoder 0.264.0",
+            "target": "wasm_encoder"
+          },
+          {
+            "id": "wasm-metadata 0.264.0",
+            "target": "wasm_metadata"
+          },
+          {
+            "id": "wit-bindgen-core 0.64.0",
+            "target": "wit_bindgen_core"
+          },
+          {
+            "id": "wit-component 0.264.0",
+            "target": "wit_component"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "wit_bindgen_c",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "wit-bindgen-c",
+      "package_url": "https://github.com/bytecodealliance/wit-bindgen",
+      "repository": {
+        "Http": {
+          "sha256": "6a0332d4d758f70429dd8fb0ef9859a03d78e68a424c8a411f92cdf05ce473f9",
+          "url": "https://static.crates.io/crates/wit-bindgen-c/0.64.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "wit_bindgen_c",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.64.0"
+    },
     "wit-bindgen-core 0.64.0": {
       "common_attrs": {
         "deps": [
@@ -12784,6 +12847,7 @@
     "wasmparser 0.243.0",
     "wasmtime 51.0.1",
     "wit-bindgen 0.64.0",
+    "wit-bindgen-c 0.64.0",
     "wit-bindgen-core 0.64.0",
     "wit-bindgen-rust 0.64.0",
     "wit-component 0.264.0"

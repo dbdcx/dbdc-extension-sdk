@@ -1,0 +1,152 @@
+#include "dbdcx/model.h"
+
+namespace dbdcx {
+namespace {
+
+Buffer part(const Buffer& bytes, const flatbuffers::Vector<uint8_t>& vector) {
+    return bytes.slice(static_cast<size_t>(vector.data() - bytes.data()), vector.size());
+}
+
+std::string text(const flatbuffers::String* string) { return string ? string->str() : std::string(); }
+
+std::unexpected<Error> invalid(size_t position, const char* problem) {
+    return fail("argument " + std::to_string(position + 1) + " " + problem);
+}
+
+/// The first value of a string column.
+std::optional<std::string> string_value(const ArrowArrayView* column) {
+    if (!column || column->storage_type != NANOARROW_TYPE_STRING) return std::nullopt;
+    if (column->length == 0 || ArrowArrayViewIsNull(column, 0)) return std::nullopt;
+    auto value = ArrowArrayViewGetStringUnsafe(column, 0);
+    return std::string(value.data, static_cast<size_t>(value.size_bytes));
+}
+
+}  // namespace
+
+Result<Description> Description::from_fields(const std::vector<Field>& columns) {
+    auto schema = make_schema(columns);
+    if (!schema) return std::unexpected(std::move(schema.error()));
+    return from_schema(schema->get());
+}
+
+Result<Description> Description::from_schema(const ArrowSchema* schema) {
+    return detail::schema_stream(schema).transform([](Buffer stream) { return Description{std::move(stream)}; });
+}
+
+Result<Description> Description::scalar(ArrowType result) { return from_fields({{detail::RESULT, result}}); }
+
+Buffer detail::encode(const Description& description) {
+    flatbuffers::FlatBufferBuilder builder;
+    auto schema = builder.CreateVector(description.schema.data(), description.schema.size());
+    std::vector<flatbuffers::Offset<functions::InputDescriptor>> inputs;
+    for (const auto& input : description.inputs) {
+        inputs.push_back(functions::CreateInputDescriptor(builder, input.mode, input.is_serial));
+    }
+    std::vector<flatbuffers::Offset<functions::MetricDescriptor>> metrics;
+    for (const auto& metric : description.metrics) {
+        auto name = builder.CreateString(metric.name);
+        auto unit = builder.CreateString(metric.unit);
+        metrics.push_back(functions::CreateMetricDescriptor(builder, metric.id, name, unit, metric.kind));
+    }
+    auto inputs_vector = builder.CreateVector(inputs);
+    auto metrics_vector = builder.CreateVector(metrics);
+    flatbuffers::Offset<flatbuffers::Vector<uint8_t>> plan_data;
+    if (description.plan_data) {
+        plan_data = builder.CreateVector(description.plan_data->data(), description.plan_data->size());
+    }
+    builder.Finish(
+        functions::CreateDescription(builder, schema, inputs_vector, metrics_vector, plan_data, description.progress));
+    return std::vector<uint8_t>(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
+}
+
+Result<Metadata> Metadata::parse(Buffer bytes) {
+    flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+    if (!functions::VerifyMetadataBuffer(verifier)) return fail("invalid metadata");
+    return Metadata(std::move(bytes));
+}
+
+std::string_view Metadata::name() const { return root()->name() ? root()->name()->string_view() : std::string_view(); }
+
+std::optional<Buffer> Metadata::plan_data() const {
+    const auto* data = root()->plan_data();
+    return data ? std::optional(part(bytes_, *data)) : std::nullopt;
+}
+
+Result<std::optional<Array>> Metadata::settings() const {
+    const auto* stream = root()->settings();
+    if (!stream) return std::nullopt;
+    return Array::from_stream(part(bytes_, *stream));
+}
+
+std::optional<int64_t> Metadata::setting_int(std::string_view name) const {
+    auto settings = this->settings();
+    if (!settings || !*settings) return std::nullopt;
+    const auto* column = (*settings)->find_column(name);
+    if (!column || column->length == 0 || ArrowArrayViewIsNull(column, 0)) return std::nullopt;
+    switch (column->storage_type) {
+        case NANOARROW_TYPE_INT16:
+        case NANOARROW_TYPE_INT32:
+        case NANOARROW_TYPE_INT64:
+            return ArrowArrayViewGetIntUnsafe(column, 0);
+        default:
+            return std::nullopt;
+    }
+}
+
+std::optional<std::string> Metadata::setting_string(std::string_view name) const {
+    auto settings = this->settings();
+    if (!settings || !*settings) return std::nullopt;
+    return string_value((*settings)->find_column(name));
+}
+
+Result<const functions::Argument*> Metadata::argument(size_t position) const {
+    const auto* arguments = root()->arguments();
+    if (!arguments || position >= arguments->size()) return invalid(position, "is missing");
+    return arguments->Get(static_cast<flatbuffers::uoffset_t>(position));
+}
+
+Result<std::string> Metadata::string_argument(size_t position) const {
+    auto argument = this->argument(position);
+    if (!argument) return std::unexpected(std::move(argument.error()));
+    const auto* scalar = (*argument)->data_as_ScalarArgument();
+    if (!scalar) return invalid(position, "is not a scalar");
+    if (scalar->source() != functions::ArgumentSource::Metadata || !scalar->value_available()) {
+        return invalid(position, "must be known when the query is planned");
+    }
+    const auto* stream = root()->scalar_arguments();
+    if (!stream) return invalid(position, "has no value");
+    auto values = Array::from_stream(part(bytes_, *stream));
+    if (!values) return std::unexpected(std::move(values.error()));
+    auto value = scalar->field() < values->columns() ? string_value(values->column(scalar->field())) : std::nullopt;
+    if (!value) return invalid(position, "must be a string that is not NULL");
+    return std::move(*value);
+}
+
+Result<std::vector<ExternalSource>> Metadata::external_sources(size_t position) const {
+    auto argument = this->argument(position);
+    if (!argument) return std::unexpected(std::move(argument.error()));
+    const auto* external = (*argument)->data_as_ExternalSourceArgument();
+    const auto* set = external ? external->source_set() : nullptr;
+    if (!set) return invalid(position, "is not an external source");
+    if (!set->sources()) return invalid(position, "has sources that are not known yet");
+    std::vector<ExternalSource> sources;
+    for (const auto* source : *set->sources()) {
+        auto size = source->size();
+        sources.push_back({
+            .binding = set->binding(),
+            .index = static_cast<uint32_t>(sources.size()),
+            .path = text(source->path()),
+            .size = size.has_value() ? std::optional(*size) : std::nullopt,
+            .random_access = source->random_access(),
+        });
+    }
+    return sources;
+}
+
+std::optional<uint32_t> Metadata::secret(const char* type) const {
+    const auto* secrets = root()->secrets();
+    const auto* secret = secrets ? secrets->LookupByKey(type) : nullptr;
+    return secret ? std::optional(secret->binding()) : std::nullopt;
+}
+
+}  // namespace dbdcx

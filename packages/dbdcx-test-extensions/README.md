@@ -13,4 +13,7 @@ covers one topic, so a test loads only what it needs:
 - `secrets`: reads a field of a secret
 - `simple`: scalar functions, and a table function without inputs, with Arrow outputs
 
+`cpp/` has the same extensions in C++, with the same functions. Both test hosts run the same tests on them: the tests
+`<name>_cpp_test` natively and `test_cpp_<browser>` in browsers.
+
 `common` is no extension but a library with what several of them share.
