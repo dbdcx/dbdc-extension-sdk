@@ -114,7 +114,7 @@ async def probe(table, worker):
 - **The host decides the parallelism.** It can let more workers join a task, or take them back, while the task runs. On
   a single thread, one worker does everything.
 - **Data go in as morsels and come out as results.** A worker asks the host for each batch, and the host takes the
-  output from what it returns. A worker in the pipeline of its input is called once per batch, like an operator.
+  output from what it returns. A worker in the pipeline of its input works like an operator.
 - **Morsels can be generated.** The morsels of a task can come from a morsel generator, which runs while the workers
   do, e.g. starts downloads and hands each over as it begins, while workers decode the ones before.
 - **Scalar functions** have the same shape: one task, whose workers answer each batch of arguments with one column.

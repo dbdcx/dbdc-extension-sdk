@@ -161,13 +161,12 @@ fn a_morsel_is_consumed_while_the_others_download() {
     execution.returned(worker.caller, &[Wait::Morsel], None).unwrap();
     assert!(execution.give_morsel(worker.caller, None));
     drop(execution);
-    let Status::Output(output, waits) = owner.resume(consumer).unwrap() else {
+    let Status::Output(output) = owner.resume(consumer).unwrap() else {
         panic!("expected output");
     };
-    assert_eq!(
-        (text_output(&output).unwrap().as_str(), &waits[..]),
-        ("page 1", &[Wait::Morsel][..])
-    );
+    assert_eq!(text_output(&output).unwrap(), "page 1");
+    // Resumed at once, it asks for the next morsel
+    assert_eq!(owner.resume(consumer).unwrap(), Status::Waiting(vec![Wait::Morsel]));
     assert_eq!(runtime.http().lock().unwrap().live(), 1, "page 0 is on its way");
 
     // Asked for the next morsel, the generator downloads the last page
@@ -202,17 +201,12 @@ fn a_worker_goes_on_with_the_first_response() {
     };
     runtime.http().lock().unwrap().complete(2, response);
     let status = owner.resume(worker).unwrap();
-    let Status::Output(output, waits) = &status else {
+    let Status::Output(output) = &status else {
         panic!("expected output: {status:?}");
     };
     assert_eq!(text_output(output).unwrap(), "page 1");
-    assert_eq!(
-        waits,
-        &[Wait::Http(1), Wait::Http(3)],
-        "it goes on when one of them is there"
-    );
 
-    // Resumed early, it waits for them again, without output
+    // Resumed at once, it waits for the first response and the third
     let status = owner.resume(worker).unwrap();
     assert_eq!(status, Status::Waiting(vec![Wait::Http(1), Wait::Http(3)]));
 

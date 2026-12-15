@@ -24,8 +24,8 @@ pub enum Status {
     Scheduled(Task),
     /// For one of these.
     Waiting(Vec<Wait>),
-    /// A worker gave a batch of output, copied, and then waits for these; for nothing if it goes on at once.
-    Output(Vec<u8>, Vec<Wait>),
+    /// A worker gave a batch of output, copied. It goes on at once.
+    Output(Vec<u8>),
     /// A morsel generator produced a morsel, copied.
     Morsel(Vec<u8>),
 }

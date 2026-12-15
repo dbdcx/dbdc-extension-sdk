@@ -33,19 +33,11 @@ interface types {
 interface task-execution {
     use types.{wait};
 
-    /// A batch of the output of a worker.
-    record output-batch {
-        /// An Arrow stream with one record batch.
-        batch: list<u8>,
-        /// What the worker waits for once the host has taken the batch, as with `waiting`; none if the host calls
-        /// `run-resume` at once.
-        waiting: list<wait>,
-    }
-
     /// What the functions of a worker return.
     variant worker-result {
-        /// A batch of the output; only in a task that produces output.
-        output(output-batch),
+        /// A batch of the output, an Arrow stream with one record batch; only in a task that produces output. The
+        /// worker waits for nothing: once the host has taken the batch, it calls `run-resume`.
+        output(list<u8>),
         /// There is nothing left to do for the worker. Its result is for the one who scheduled the task.
         done(option<list<u8>>),
         /// The worker waits for one of these. The host calls `run-resume` when one of them is gone.

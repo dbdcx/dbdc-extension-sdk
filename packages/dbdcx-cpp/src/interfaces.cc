@@ -220,13 +220,12 @@ struct exports_dbdcx_runtime_task_execution_worker_t : dbdcx::Running<dbdcx::Buf
             lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_DONE;
             lowered->val.done = {!result.empty(), dbdcx::detail::give(result)};
         } else if (auto* waiting = std::get_if<dbdcx::detail::Waiting>(&progress)) {
-            bool blocked = false;
-            auto batch = exchange.hand_over(blocked);
-            auto waits = dbdcx::lower_waits(blocked ? dbdcx::detail::Waiting() : *waiting);
-            if (batch) {
+            // With output, the host calls `run-resume` at once, and what the worker waits for is asked again
+            if (auto batch = exchange.hand_over()) {
                 lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_OUTPUT;
-                lowered->val.output = {dbdcx::detail::give(*batch), {waits.ptr, waits.len}};
+                lowered->val.output = dbdcx::detail::give(*batch);
             } else {
+                auto waits = dbdcx::lower_waits(*waiting);
                 lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_WAITING;
                 lowered->val.waiting = {waits.ptr, waits.len};
             }
@@ -244,8 +243,7 @@ struct exports_dbdcx_runtime_task_execution_morsel_generator_t : dbdcx::Running<
         if (std::holds_alternative<dbdcx::detail::Done<void>>(progress)) {
             lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_MORSEL_GENERATOR_RESULT_DONE;
         } else if (auto* waiting = std::get_if<dbdcx::detail::Waiting>(&progress)) {
-            bool blocked = false;
-            if (auto morsel = exchange.hand_over(blocked)) {
+            if (auto morsel = exchange.hand_over()) {
                 lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_MORSEL_GENERATOR_RESULT_MORSEL;
                 lowered->val.morsel = dbdcx::detail::give(*morsel);
             } else {

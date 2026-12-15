@@ -15,7 +15,7 @@ use super::{Extension, Reporter, Worker};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::tasks as host;
 use crate::bindings::exports::dbdcx::runtime::task_execution::{
-    Guest, GuestMorselGenerator, GuestWorker, MorselGeneratorResult, OutputBatch, WorkerResult,
+    Guest, GuestMorselGenerator, GuestWorker, MorselGeneratorResult, WorkerResult,
 };
 use crate::runtime::Error;
 use crate::runtime::task::{self, Call, Operation, Progress};
@@ -264,8 +264,6 @@ impl DerefMut for MorselGenerator {
 pub(super) struct Exchange {
     /// Output or a morsel, until the call returns it
     offered: RefCell<Option<Vec<u8>>>,
-    /// Whether the call waits until it returned them, and so has to be resumed at once
-    blocked: Cell<bool>,
 }
 
 impl Exchange {
@@ -278,15 +276,13 @@ impl Exchange {
     /// Returns when the call has returned what was offered.
     pub(super) async fn taken_by_host(&self) {
         while self.offered.borrow().is_some() {
-            self.blocked.set(true);
             task::pause().await;
         }
     }
 
-    /// What the call that returns now returns, and whether it has to be resumed at once.
-    fn hand_over(&self) -> Option<(Vec<u8>, bool)> {
-        let bytes = self.offered.take()?;
-        Some((bytes, self.blocked.replace(false)))
+    /// What the call that returns now returns.
+    fn hand_over(&self) -> Option<Vec<u8>> {
+        self.offered.take()
     }
 }
 
@@ -388,10 +384,8 @@ impl RunningWorker {
             Progress::Done(result) => WorkerResult::Done((!result.is_empty()).then_some(result)),
             Progress::Waiting(waits) => match self.0.exchange.hand_over() {
                 None => WorkerResult::Waiting(waits),
-                Some((batch, blocked)) => WorkerResult::Output(OutputBatch {
-                    batch,
-                    waiting: if blocked { Vec::new() } else { waits },
-                }),
+                // The host calls `run-resume` at once, and what the worker waits for is asked again
+                Some(batch) => WorkerResult::Output(batch),
             },
             Progress::Failed(message) => WorkerResult::Failed(message),
         }
@@ -420,7 +414,7 @@ impl RunningMorselGenerator {
             Progress::Done(()) => MorselGeneratorResult::Done,
             Progress::Waiting(waits) => match self.0.exchange.hand_over() {
                 None => MorselGeneratorResult::Waiting(waits),
-                Some((morsel, _)) => MorselGeneratorResult::Morsel(morsel),
+                Some(morsel) => MorselGeneratorResult::Morsel(morsel),
             },
             Progress::Failed(message) => MorselGeneratorResult::Failed(message),
         }

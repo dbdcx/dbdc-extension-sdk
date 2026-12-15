@@ -123,14 +123,12 @@ class Exchange {
     /// Returns when the call has returned what was offered.
     Future<void> taken_by_host();
 
-    /// What the call that returns now returns, if anything, and whether it has to be resumed at once.
-    std::optional<Buffer> hand_over(bool& blocked);
+    /// What the call that returns now returns, if anything.
+    std::optional<Buffer> hand_over();
 
    private:
     /// Output or a morsel, until the call returns it
     std::optional<Buffer> offered_;
-    /// Whether the call waits until it returned them, and so has to be resumed at once
-    bool blocked_ = false;
 };
 
 }  // namespace detail

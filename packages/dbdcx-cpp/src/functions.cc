@@ -60,17 +60,12 @@ Future<void> detail::Exchange::offer(Buffer bytes) {
 
 Future<void> detail::Exchange::taken_by_host() {
     while (offered_) {
-        blocked_ = true;
         // Without a reason: the call hands the bytes over
         co_await Suspension({});
     }
 }
 
-std::optional<Buffer> detail::Exchange::hand_over(bool& blocked) {
-    if (!offered_) return std::nullopt;
-    blocked = std::exchange(blocked_, false);
-    return std::exchange(offered_, std::nullopt);
-}
+std::optional<Buffer> detail::Exchange::hand_over() { return std::exchange(offered_, std::nullopt); }
 
 Future<std::optional<Buffer>> Worker::next_morsel() {
     report();

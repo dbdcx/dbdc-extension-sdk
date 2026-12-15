@@ -97,8 +97,8 @@ sequenceDiagram
 
 A worker of a task that reads an input asks for a morsel, which is a batch of the input. The host takes a batch of the
 input's pipeline when the worker waits for it, and `produce-morsel` copies it into the memory of the instance. The
-worker returns its output, which the host copies and passes on. With the output, the worker says what it waits for next,
-so a worker that answers every batch needs one call per batch, like an operator in the pipeline.
+worker returns its output, which the host copies and passes on. Then the host calls the worker again, and it asks for
+the next batch.
 
 ```mermaid
 sequenceDiagram
@@ -110,8 +110,12 @@ sequenceDiagram
     H->>R: run-resume
     R->>H: tasks.produce-morsel → batch (Arrow IPC stream)
     Note over R: decodes the batch, builds an output stream
-    R-->>H: output(stream, waiting: morsel)
-    Note over H: passes the output downstream, takes the next batch
+    R-->>H: output(stream)
+    Note over H: passes the output downstream
+    H->>R: run-resume
+    R->>H: tasks.produce-morsel → pending
+    R-->>H: waiting(morsel)
+    Note over H: takes the next batch
     H->>R: run-resume
     R->>H: tasks.produce-morsel → batch
 ```

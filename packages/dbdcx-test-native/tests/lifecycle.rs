@@ -55,11 +55,10 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
     let mut owner = other.instance().unwrap();
     let planned = with_plan_data(&infer, run.description.plan_data.as_deref()).unwrap();
     let (call, worker, started) = other.begin_worker(&mut owner, &planned, vec![]).unwrap();
-    let Status::Output(output, waits) = started else {
+    let Status::Output(output) = started else {
         panic!("expected output: {started:?}");
     };
     assert_eq!(text_output(&output).unwrap(), "planned page 0");
-    assert!(waits.is_empty(), "it goes on once the host took the output");
     assert_eq!(owner.resume(worker).unwrap(), Status::Done(None));
     owner.drop(worker).unwrap();
     owner.drop(call).unwrap();

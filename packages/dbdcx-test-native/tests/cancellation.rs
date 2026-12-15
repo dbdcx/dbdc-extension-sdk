@@ -65,7 +65,7 @@ fn a_worker_is_canceled_while_it_reads_and_emits() {
     for _ in 0..3 {
         let live = metadata("live_calls", &[]);
         let (call, worker, started) = runtime.begin_worker(&mut owner, &live, vec![]).unwrap();
-        let Status::Output(output, _) = started else {
+        let Status::Output(output) = started else {
             panic!("expected output: {started:?}");
         };
         assert_eq!(text_output(&output).unwrap(), "2", "the executor and its worker live");
