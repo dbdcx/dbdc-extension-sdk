@@ -261,8 +261,8 @@ pub struct Worker {
     reporter: Reporter,
     /// Output that the host did not take yet
     offered: Option<Vec<u8>>,
-    /// Whether the host did not take the last report yet
-    reporting: bool,
+    /// The report that the host did not take yet. It must not change until then, as the host reads it in place.
+    reporting: Option<wit::Report>,
     /// Whether the worker asked for a batch that is not here yet
     asked: bool,
 }
@@ -330,28 +330,31 @@ impl Worker {
     /// Waits for this, and for the host to take the report.
     async fn wait(&mut self, reason: Wait) {
         let mut waits = vec![reason];
-        waits.extend(self.reporting.then_some(Wait::Metrics));
+        waits.extend(self.reporting.is_some().then_some(Wait::Metrics));
         task::wait(waits).await;
         self.resume_report();
     }
 
     fn start_report(&mut self) {
-        if !self.reporting
+        if self.reporting.is_none()
             && let Some(report) = self.reporter.take()
+            && execution::report_metrics(&report) == CallState::Pending
         {
-            self.reporting = execution::report_metrics(&report) == CallState::Pending;
+            self.reporting = Some(report);
         }
     }
 
     fn resume_report(&mut self) {
-        self.reporting = self.reporting && execution::report_metrics_resume() == CallState::Pending;
+        if self.reporting.is_some() && execution::report_metrics_resume() == CallState::Done {
+            self.reporting = None;
+        }
     }
 
     /// Waits until the host took the output and the report.
     async fn settle(&mut self) {
-        while self.offered.is_some() || self.reporting {
+        while self.offered.is_some() || self.reporting.is_some() {
             let output = self.offered.is_some().then_some(Wait::Output);
-            let metrics = self.reporting.then_some(Wait::Metrics);
+            let metrics = self.reporting.is_some().then_some(Wait::Metrics);
             task::wait(output.into_iter().chain(metrics).collect()).await;
             if self.offered.is_some() && execution::consume_batch_resume() == CallState::Done {
                 self.offered = None;
