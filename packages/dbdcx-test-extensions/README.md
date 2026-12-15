@@ -1,8 +1,8 @@
 # dbdcx-test-extensions
 
-The extensions under test, built once for `wasm32-wasip1`. Both test hosts run the same modules: the native host
-(`dbdcx-test-native`) loads them from Bazel, the browser site (`dbdcx-test-web`) serves copies of them. Each extension
-covers one topic, so a test loads only what it needs:
+The extensions under test, built once for `wasm32-wasip1` and packed as components. Both test hosts run the same
+components: the native host (`dbdcx-test-native`) loads them from Bazel, the browser site (`dbdcx-test-web`) serves them
+as jco transpiled them. Each extension covers one topic, so a test loads only what it needs:
 
 - `external_sources`: reads external sources in ranges and as streams, also while the call is planned
 - `inputs`: table functions that read breaking and pipelined table inputs

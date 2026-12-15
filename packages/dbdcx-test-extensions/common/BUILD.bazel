@@ -1,7 +1,7 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("//bazel:lint.bzl", "rustfmt_test")
 
-# Shared by the test extensions, which link it for wasm32-wasip1-threads
+# Shared by the test extensions, which link it for wasm32-wasip1
 rust_library(
     name = "common",
     srcs = ["src/lib.rs"],

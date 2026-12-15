@@ -113,8 +113,8 @@ async def probe(table, worker):
   holds no thread.
 - **The host decides the parallelism.** It can let more workers join a task, or take them back, while the task runs. On
   a single thread, one worker does everything.
-- **Data go in as arguments and come out as results.** The host consumes each batch into a worker, and takes the output
-  from what it returns. A worker in the pipeline of its input is called once per batch, like an operator.
+- **Data go in as morsels and come out as results.** A worker asks the host for each batch, and the host takes the
+  output from what it returns. A worker in the pipeline of its input is called once per batch, like an operator.
 - **Morsels can be generated.** The morsels of a task can come from a morsel generator, which runs while the workers
   do, e.g. starts downloads and hands each over as it begins, while workers decode the ones before.
 - **Scalar functions** have the same shape: one task, whose workers answer each batch of arguments with one column.
@@ -127,7 +127,7 @@ also needs an installed clang and lld, with the sanitizers (`libclang-rt-dev`) f
 
 ```
 bazel test //...                                    # natively, and in Chromium, Firefox and WebKit
-bazel build //packages/dbdcx-test-extensions/simple # an extension, as a .wasm file
+bazel build //packages/dbdcx-test-extensions/simple # an extension, a component in a .wasm file
 bazel run //bazel:rustfmt                           # formats the Rust code
 bazel run //bazel:clang_format                      # formats the C++ code
 bazel run //bazel/compile_commands                  # compile_commands.json of the C++ code, for clangd
@@ -148,6 +148,6 @@ bazel run //bazel/compile_commands                  # compile_commands.json of t
 Experimental: the interfaces still change, and hosts and extensions have to be updated together.
 
 - The SDKs for Rust and C++ and two test hosts work, on Wasmtime and in browsers. They are no production hosts.
-- The instances of an extension share a memory today. Each is going to get its own, so extensions must not rely on it
-  (see [concurrency](docs/design/concurrency.md)).
+- An extension is a WebAssembly component, and every instance has a memory of its own (see
+  [packaging](docs/design/packaging.md) and [concurrency](docs/design/concurrency.md)).
 - Still missing: the manifest of extensions and its tools, CMake files for the C++ SDK, and SDKs for other languages.

@@ -29,20 +29,14 @@ sequenceDiagram
 
 ## A Call Runs
 
-The metadata travel once more, to the `executor`, now with the plan data; the guest copies what it keeps, the host frees
-them with the executor. The executor returns one task after the other. It is one coroutine: whatever it waits for, it
-returns, and the host resumes it.
+The metadata travel once more, to the `executor`, now with the plan data; the guest keeps what it needs. The executor
+returns one task after the other. It is one coroutine: whatever it waits for, it returns, and the host resumes it.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
-    participant M as Memory of the main instance
     participant R as Main instance
-    H->>R: heap: alloc(n)
-    H->>M: write Metadata (name, arguments, settings) and Arrow parts
-    H->>R: executor: constructor(metadata)
-    R->>H: [resource-new]executor(address) → handle
-    R-->>H: handle
+    H->>R: executor: constructor(Metadata: name, arguments, settings, Arrow parts) → handle
     H->>R: executor: run
     opt the function loads something, e.g. a model
         R-->>H: waiting(http request)
@@ -52,100 +46,92 @@ sequenceDiagram
     loop until there are no more tasks
         R-->>H: task(body, state, work, produces-output, max-workers)
         Note over H: workers do the work, see A Task
-        H->>R: heap: alloc(n), write the results of the workers
         H->>R: executor: run-resume
-        R->>H: tasks.take-result → buffer, for each of them
+        R->>H: tasks.take-result → the result of a worker, for each of them
     end
     R-->>H: done
-    H->>R: drop the executor, heap: free(metadata)
+    H->>R: drop the executor
 ```
 
 ## A Task
 
 The host creates workers on the instances that it chooses, as long as there is work that nobody took. The morsels come
-from the morsel generator of the task, which the host calls when workers wait for more than it has. Between its calls,
-its downloads go on.
+from the morsel generator of the task, which runs on the instance of the executor and which the host calls when workers
+wait for more than it has. Between its calls, its downloads go on.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
-    participant G as Morsel generator
+    participant G as Morsel generator, on the main instance
     participant A as Instance A
     participant B as Instance B
     H->>G: morsel-generator: constructor(body, state), run
     G->>H: http.start → 1, http.start → 2
     G-->>H: waiting(http 1, http 2)
-    H->>A: heap: alloc(n), write the state
     H->>A: worker: constructor(body, state), run
+    A->>H: tasks.produce-morsel → pending
     A-->>H: waiting(morsel)
     Note over H: request 1 is there
     H->>G: run-resume
     G-->>H: morsel(1)
-    H->>A: heap: alloc(n), write morsel 1
-    H->>A: worker: consume(morsel 1)
+    H->>A: worker: run-resume
+    A->>H: tasks.produce-morsel → morsel 1
     Note over H: a thread is free: another worker joins
     H->>B: the same; the generator hands morsel 2 over, it starts request 3
     H->>G: run-resume, when request 3 is there
     G-->>H: morsel(3)
-    H->>A: worker: consume(morsel 3)
+    H->>A: worker: run-resume
+    A->>H: tasks.produce-morsel → morsel 3
     H->>G: run-resume
     G-->>H: done
-    Note over H: copies the morsels it needed, drops the generator
-    H->>B: worker: consume(none)
+    Note over H: drops the generator
+    B->>H: tasks.produce-morsel → end
     B-->>H: done(result)
-    Note over H: copies the result, drops the worker
-    H->>A: worker: consume(none)
+    Note over H: keeps the result, drops the worker
+    A->>H: tasks.produce-morsel → end
     A-->>H: done(result)
     Note over H: no work and no workers are left: the task is finished
 ```
 
 ## A Batch And Its Output
 
-A worker of a task that reads an input waits for a morsel, which is a batch of the input. The host writes it into the
-memory of the instance and consumes it into the worker, which decodes it in place. The worker returns its output in its
-own memory: the host can pass it on without a copy, because it does not change until the host calls the worker again.
-With the output, the worker says what it waits for next, so a worker that answers every batch needs one call per batch,
-like an operator in the pipeline.
+A worker of a task that reads an input asks for a morsel, which is a batch of the input. The host takes a batch of the
+input's pipeline when the worker waits for it, and `produce-morsel` copies it into the memory of the instance. The
+worker returns its output, which the host copies and passes on. With the output, the worker says what it waits for next,
+so a worker that answers every batch needs one call per batch, like an operator in the pipeline.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
-    participant M as Memory of the instance
     participant R as Worker
+    R->>H: tasks.produce-morsel → pending
     R-->>H: waiting(morsel)
     Note over H: takes a batch of the input's pipeline
-    H->>M: heap: alloc(n), write the batch (Arrow IPC stream)
-    H->>R: consume(batch)
-    R->>M: decode the batch in place, build an output stream
+    H->>R: run-resume
+    R->>H: tasks.produce-morsel → batch (Arrow IPC stream)
+    Note over R: decodes the batch, builds an output stream
     R-->>H: output(stream, waiting: morsel)
-    H->>M: pass the output downstream
-    Note over H: takes the next batch
-    H->>M: heap: alloc(n), write the batch
-    H->>R: consume(batch)
-    R->>M: free the last output
+    Note over H: passes the output downstream, takes the next batch
+    H->>R: run-resume
+    R->>H: tasks.produce-morsel → batch
 ```
 
 ## Instances
 
-The owner initializes the heap once; every further instance attaches to a thread reserved by the owner and gets its
-own stack and TLS. A coroutine stays on the instance where it began. Once every instance has a memory of its own, the
-attach goes away (see [concurrency](concurrency.md)).
+Every instance is the component, instantiated once more, with a memory of its own. The host creates them up front or
+when it has a thread for them. A coroutine stays on the instance where it began, and so does every resource.
 
 ```mermaid
 sequenceDiagram
     participant H as Host
-    participant O as Owner instance
-    participant N as New instance
-    H->>O: dbdcx_thread_create(stack_bytes)
-    O->>H: wasi.thread-spawn(start_argument)
-    H-->>O: thread id
-    O-->>H: thread handle
-    H->>N: instantiate on the shared memory (data initialized once, not again)
-    H->>N: dbdcx_thread_attach(start_argument)
-    Note over N: stack pointer and TLS of the reserved thread
-    Note over H,N: ... calls ...
-    H->>N: wasi_thread_start(thread id, start_argument)
-    H->>O: dbdcx_thread_join(thread handle)
+    participant A as Instance A
+    participant B as Instance B
+    H->>A: instantiate the component
+    H->>B: instantiate the component
+    H->>A: executor: constructor(metadata), run
+    A-->>H: task(body, state, …)
+    H->>B: worker: constructor(body, state), run
+    Note over A,B: nothing of A is in B: state, morsels and results are copies
 ```
 
 ## A Table Function: One Task After The Other
@@ -172,7 +158,7 @@ the whole input.
 
 ## A Call That Waits
 
-A function that waits returns: its instance is free for others, what the function keeps is in the heap, and its
+A function that waits returns: its instance is free for others, what the function keeps is in its memory, and its
 `-resume` continues it on the same instance, on any thread. All reasons to wait work alike.
 
 ```mermaid
@@ -196,10 +182,10 @@ stateDiagram-v2
     Soft --> Waiting: guest asks should-yield → waiting(turn)
     Soft --> Hard: grace period over
     Hard --> Parked: epoch tick parks the call (same instance)
-    Parked --> Running: resumed before new calls start
+    Parked --> Running: resumed on the same instance
     Parked --> Kill: deadline
     Running --> Kill: deadline
-    Kill --> [*]: trap, discard the runtime and its memory
+    Kill --> [*]: trap, discard the instance and its memory
     Waiting --> [*]
 ```
 
@@ -239,33 +225,32 @@ sequenceDiagram
     H->>R: executor(Metadata: argument 0 is {binding 7, sources: [report.xlsx]})
     R->>H: open-random-reader(7, 0) → random-reader
     R->>H: random-reader.opened() → pending
-    R-->>H: the call returns waiting(external-source random-reader)
+    R-->>H: the call returns waiting(external-source)
     H->>S: HEAD, signed, or from the cache
     S-->>H: exists
     H->>R: the function's -resume
     R->>H: random-reader.opened() → open
     R->>H: random-reader.start-read(offset, length) → pending-read
     H->>S: GET with a range, signed, or from the cache
-    R->>H: pending-read.get(empty buffer) → pending
-    R-->>H: the call returns waiting(external-source pending-read)
+    R->>H: pending-read.get() → pending
+    R-->>H: the call returns waiting(external-source)
     S-->>H: bytes
     H->>R: the function's -resume
-    R->>H: pending-read.get(empty buffer) → too-small(n)
-    R->>H: pending-read.get(buffer of n bytes) → read(n)
+    R->>H: pending-read.get() → read(bytes)
     R->>H: drop the pending-read
 ```
 
 ## The Test Hosts
 
-The same host core runs natively and in browsers, on the same extension module. Natively each wasmtime instance is
+The same host core runs natively and in browsers, on the same extension component. Natively each wasmtime instance is
 called on a blocking thread; in a browser the host core is a WebAssembly module in the host worker, and each instance
-of the extension runs in an instance worker of its own.
+of the extension runs, transpiled by jco, in an instance worker of its own.
 
 ```mermaid
 flowchart LR
-    ext[(Extension module<br/>dbdcx-test-extensions)]
+    ext[(Extension component<br/>dbdcx-test-extensions)]
     subgraph native [Native test host]
-        core1[dbdcx-test-core<br/>scheduler coroutine] -- calls in parallel --> wt[wasmtime instances<br/>blocking threads, shared memory]
+        core1[dbdcx-test-core<br/>scheduler coroutine] -- calls in parallel --> wt[wasmtime component instances<br/>blocking threads, a memory each]
         core1 --> tokio[HTTP on tokio]
     end
     subgraph browser [Browser test page]
@@ -274,7 +259,7 @@ flowchart LR
             core2[host module: dbdcx-test-core<br/>compiled to wasm32] --> engine[engine.ts]
             core2 --> fetch[HTTP through fetch]
         end
-        engine -- calls as messages --> iw[Instance workers<br/>one per instance, shared WebAssembly.Memory]
+        engine -- calls as messages --> iw[Instance workers<br/>one per instance, transpiled by jco]
         iw -- host functions: message + Atomics.wait --> engine
     end
     ext --> wt

@@ -151,8 +151,8 @@ impl HostContext {
         http::send(request).await
     }
 
-    /// Sends an HTTP request and returns when the body of the response begins. For large bodies: the heap of the
-    /// runtime is small, and the bodies of everything in flight are in it.
+    /// Sends an HTTP request and returns when the body of the response begins. For large bodies: the memory of an
+    /// instance is small, and the bodies of everything in flight are in it.
     pub async fn http_stream(&self, request: Request) -> Result<ResponseStream, Error> {
         http::open(request).await
     }

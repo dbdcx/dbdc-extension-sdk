@@ -217,8 +217,8 @@ interface secrets {
 /// and never fail. The others return the outcome, also the errors of opening and starting. While it is `pending`, the
 /// extension waits for `external-source`, and calls the function again when it is resumed.
 ///
-/// The resources belong to the host. Every instance can use them, and no two of them have the same handle. Dropping one
-/// releases it and cancels what is left of it.
+/// The resources belong to the host. Their handles are those of the instance that got them: another instance opens a
+/// reader of its own. Dropping one releases it and cancels what is left of it.
 interface external-sources {
     /// Why something of a source failed.
     enum source-error {

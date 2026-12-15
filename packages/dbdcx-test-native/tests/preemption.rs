@@ -128,6 +128,6 @@ fn a_deadline_traps_the_call() {
     owner.store_mut().set_epoch_deadline(1);
     let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let error = tokio.block_on(owner.start_async(call)).unwrap_err();
-    // The shared heap may now be inconsistent: a host discards the whole runtime
+    // The memory of the instance may now be inconsistent: a host discards the instance
     assert!(format!("{error:?}").contains("interrupt"), "{error:?}");
 }

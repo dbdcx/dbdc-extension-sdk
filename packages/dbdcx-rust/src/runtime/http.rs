@@ -47,7 +47,7 @@ impl Drop for Started {
     }
 }
 
-/// A response whose body is read piece by piece, so it need not fit into the heap. Dropping it ends the request.
+/// A response whose body is read piece by piece, so it need not fit into memory. Dropping it ends the request.
 pub struct ResponseStream {
     pub status: u16,
     /// Names may repeat.

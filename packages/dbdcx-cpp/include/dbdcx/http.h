@@ -29,7 +29,7 @@ struct Response {
     Buffer body;
 };
 
-/// A response whose body is read piece by piece, so it need not fit into the heap. Destroying it ends the request.
+/// A response whose body is read piece by piece, so it need not fit into memory. Destroying it ends the request.
 class ResponseStream {
    public:
     ResponseStream(ResponseStream&& other) noexcept;

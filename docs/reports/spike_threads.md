@@ -1,5 +1,8 @@
 # Spike: Rust Module And Thread Attach
 
+Superseded: extensions are components now, and every instance has a memory of its own (see
+[concurrency](../design/concurrency.md)). The thread attach is gone; this report records why it worked.
+
 December 6, 2026. Rust 1.100.1, `wasm32-wasip1-threads`, wasmtime 51, wasm-tools 1.264.
 
 ## Question

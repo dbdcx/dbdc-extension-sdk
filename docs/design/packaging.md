@@ -1,174 +1,101 @@
 # Packaging
 
 What is in the `.wasm` file of an extension, how it is built, and how browsers and Wasmtime load it. The normative rules
-are in the [runtime contract](../contract/runtime/v0.1.0.md) (Artifact, Trampoline); this document explains them. Why
-several instances share a memory, and how they attach to threads, is in [Concurrency](concurrency.md).
+are in the [runtime contract](../contract/runtime/v0.1.0.md) (Artifact, Imports And Exports); this document explains
+them. Why every instance has a memory of its own is in [Concurrency](concurrency.md).
 
 ## The File
 
-An extension is one file for all hosts. The file is the extension itself, a core Wasm module. What else belongs to it is
-in custom sections, which engines ignore:
+An extension is one file for all hosts: a WebAssembly component of the world `dbdcx:functions/extension`.
 
 ```
-xlsx.wasm                         a core module: the extension
-├── imports                       the shared memory `env.memory`, morsels, inputs and output, HTTP, …, WASI threads
-├── exports                       the functions of the WIT interfaces, the thread attach
-├── code, data, …
-├── section "dbdcx-manifest"      a FlatBuffer: name, version, capabilities, settings, secret types
-└── section "dbdcx-trampoline"    a component, about 100 KB, the same for every extension
+xlsx.wasm                         a component: the extension
+├── imports                       dbdcx:runtime/tasks, http, …, dbdcx:functions/execution, and WASI 0.2
+├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function
+├── core modules                  the module that the language built, and those of the WASI adapter
+└── section "dbdcx-manifest"      a FlatBuffer: name, version, capabilities, settings, secret types
 ```
 
-A custom section is not the data section: its bytes are never validated, compiled or copied into the memory.
-
-The module is complete without the trampoline. A host that calls the exports of the module directly never reads it.
+A component imports only the interfaces that it uses: an extension without HTTP does not import `dbdcx:runtime/http`.
 
 `dbdcx-manifest` is not written yet: it needs `dbdcx pack`.
-
-## Why There Are Two Parts
-
-An extension runs on several threads at once, so today it needs several instances on one shared memory. A component
-cannot do this: it cannot import a memory, and its typed functions do not work with a shared one. And browsers do not
-run components at all. So the extension is a core module.
-
-But a core module has no types. Its functions take and return numbers and addresses, and the host has to read records,
-variants and strings from the heap and keep the handles of resources. Engines with a component API generate typed
-functions for exactly this, but only for components.
-
-The trampoline connects the two. It is a small component with a memory of its own, and imports the same interfaces that
-it exports ([`spec/trampoline/trampoline.wit`](../../spec/trampoline/trampoline.wit)):
-
-```wit
-world trampoline {
-    import dbdcx:runtime/task-execution@0.1.0;
-    import dbdcx:functions/scalar-function@0.1.0;
-    import dbdcx:functions/table-function@0.1.0;
-
-    export dbdcx:runtime/task-execution@0.1.0;
-    export dbdcx:functions/scalar-function@0.1.0;
-    export dbdcx:functions/table-function@0.1.0;
-}
-```
-
-Every export calls the import with the same name, and does nothing else. The host implements the imports with the
-module.
 
 ## Building
 
 `dbdcx_rust` and, from C++ sources, `dbdcx_cc` (`bazel/defs.bzl`) make the file:
 
 ```
-sources of the extension ──► wasm32-wasip1-threads ──► core module ────────────┐
-                                                                               ├─ pack ──► <name>.wasm
-spec/*/*.wit ──► spec/bindgen ──► wasm32-unknown-unknown ──► trampoline module ┘
+sources of the extension ──► wasm32-wasip1 ──► core module ──┐
+spec/*/*.wit ──────────────────────────────────────────────────┼─ dbdcx-pack ──► <name>.wasm
+wasi_snapshot_preview1.reactor.wasm ──────────────────────────┘
 ```
 
-1. The extension is compiled for `wasm32-wasip1-threads`, with the shared memory as an import.
-2. The trampoline (`packages/dbdcx-trampoline`) is compiled for `wasm32-unknown-unknown`, without threads. All of its
-   code is generated from the WIT by `spec/bindgen`.
-3. `packages/dbdcx-trampoline/pack` makes a component of the trampoline with `wit-component`, and appends it to the
-   module as the section `dbdcx-trampoline`.
+1. The extension is compiled for `wasm32-wasip1`, without threads, with an explicit memory maximum
+   (`max_memory_bytes`, 64 MiB by default). The bindings are generated from the WIT: in Rust by the macro of
+   `wit-bindgen`, in C++ as bindings in C by `spec/bindgen`.
+2. `packages/dbdcx-pack` embeds the world of the WIT into the module and makes a component of it with `wit-component`.
+   The adapter of WASI preview 1 to WASI 0.2, that of the Wasmtime release in `MODULE.bazel`, turns the imports of
+   `wasi_snapshot_preview1` into those of WASI 0.2. `dbdcx-pack` validates the component.
 
-A repository with an extension needs both Rust targets in its toolchain (see [Architecture](architecture.md), Extensions
-in other repositories).
+A repository with an extension needs the Rust target `wasm32-wasip1` in its toolchain, and `wasm32-unknown-unknown`
+for the browser tests (see [Architecture](architecture.md), Extensions in other repositories).
 
-Tools that remove custom sections, e.g. `wasm-tools strip`, can remove the manifest and the trampoline. The module stays
-valid and still runs in hosts that call it directly, so such a mistake shows only in hosts that use the trampoline.
-
-## Loading In Every Host
-
-The module is loaded the same way everywhere:
-
-1. **Compile** the file, once.
-2. **Create the shared memory** with the limits that the module declares for `env.memory`. This is the heap.
-3. **Instantiate the owner** on it and call `_initialize`, which initializes the heap.
-4. **Instantiate the module again for every further thread**, on the same memory. The owner first reserves a stack and
-   thread-locals in the heap (`dbdcx_thread_create`), and the new instance attaches to them (`dbdcx_thread_attach`).
-
-| | Browser | Wasmtime |
-| --- | --- | --- |
-| Compile | `WebAssembly.compileStreaming(fetch(url))` | `Module::from_binary(&engine, file)` |
-| Heap | `new WebAssembly.Memory({ shared: true, … })` | `SharedMemory::new(&engine, …)` |
-| Thread | A Web Worker, which gets the compiled module and the memory with `postMessage` | An OS thread; every instance has a `Store` |
-| Calls | The exports of the module | The exports of the module, or the trampoline |
-
-## Browsers
-
-Browsers have no components. They compile the file as it is, ignore the trampoline and call the exports of the module.
-The host reads the results from the heap (`canonical` and `interfaces` of `dbdcx-test-core`).
-
-- **Streaming.** The file is a plain module, so `WebAssembly.compileStreaming(fetch(url))` takes it as it is, without
-  code that separates the parts. Chromium, Firefox and WebKit do.
-- **`compileStreaming`, not `instantiateStreaming`.** The host needs the compiled module for the instance of every
-  worker. It also needs the memory before it can create the first instance.
-- **Memory limits.** The memory must fit the limits that the module declares, and JavaScript cannot ask a compiled
-  module for them. The host reads them from the import section, at the beginning of the file, or knows them.
-- **Isolation.** Shared memory needs a page that is cross-origin isolated (COOP and COEP headers).
-
-The browser test host downloads the whole file and compiles it synchronously in a worker, because WebKit can fail to
-wake an idle worker when an asynchronous compilation is done. It reads the limits from the same bytes.
+Tools that remove custom sections, e.g. `wasm-tools strip`, can remove the manifest. Strip the module before it is
+packed.
 
 ## Wasmtime
 
-A native host can call the exports directly, too. With the trampoline it has typed functions and handles instead:
+Native hosts use the component API of their engine:
 
-5. **Compile the trampoline** from its section: `Component::from_binary(&engine, section)`. The module and the
-   trampoline are compiled independently, each once.
-6. **Implement its imports.** For hosts in Rust, `spec/bindgen trampoline-host` generates this from the WIT: every
-   function calls the export of the module with the same name and reads the result from the heap.
-7. **Instantiate the trampoline** once for every executor and every worker.
+1. **Compile** the file, once: `Component::from_binary(&engine, file)`.
+2. **Link** the imports: the dbdcx interfaces, which the host implements, and WASI 0.2, e.g. with `wasmtime-wasi`. Then
+   prepare the component for instantiation, once.
+3. **Instantiate** it for every call that should run at the same time, each in a `Store` of its own.
 
-The module and the trampoline are never linked to each other. They meet in the host:
-
-```
-host ── run() ──► trampoline ── run() ──► generated code ── run() ──► instance of the module
-                  a component              of the host                 that the worker stays on
-```
-
-Arrow batches and documents do not take this path. The functions pass their addresses, and the host reads and writes
-them in the heap.
-
-### One trampoline per coroutine
-
-An instance of a component runs one call at a time, like an executor or a worker does. So each of them has a trampoline
-of its own, in a `Store` of its own, and several run in parallel. The trampoline is bound to no thread, but its resource
-stays on its instance of the module. `tests/trampoline.rs` of `dbdcx-test-native` has a scheduler with a thread per
-instance as an example.
-
-### Handles
-
-A resource is an object in the heap, and its address represents it. With the trampoline, Wasmtime keeps the typed
-handles, so the functions `[resource-new]` and `[resource-rep]` that the module imports return the address. A host that
-calls the module directly keeps a table of handles instead (`ResourceTable` of `dbdcx-test-core`).
-
-### Cost
-
-Measured with the test host on one machine, optimized:
-
-| | Time |
-| --- | --- |
-| Direct call, with the code of the test host that reads the result | 1.05 µs |
-| The same call through the trampoline | 1.15 µs |
-| Creating a trampoline | 20 µs |
+`wasmtime::component::bindgen!` generates typed functions and resources from the WIT. The host keeps the handles of the
+extension's resources as `ResourceAny`, and gives its own, e.g. the readers of external sources, as `Resource<T>`.
+`dbdcx-test-native` shows this: `host.rs` implements the imports on the tables of the host core, and `convert.rs`
+converts the types of the bindings into those of the host core.
 
 ### Engines in C++
 
 The C API of Wasmtime has no typed bindings for components. An engine in C++ therefore uses an adapter in Rust behind a
-C ABI of its own, as Hyper does. The adapter has the bindings that Wasmtime generates and the generated imports, and
-knows the threads and the HTTP client of the engine. It belongs to the engine, not to the SDK. `trampoline.rs` of
-`dbdcx-test-native` shows what it needs, in about 150 lines.
+C ABI of its own, as Hyper does. The adapter has the bindings that Wasmtime generates and the implementations of the
+imports, and knows the threads and the HTTP client of the engine. It belongs to the engine, not to the SDK.
+
+## Browsers
+
+Browsers have no components. A host transpiles the component, e.g. with jco, into its core modules and JavaScript that
+instantiates them and converts between the Canonical ABI and JavaScript values. The browser test host does it at build
+time (`bazel/jco.bzl`):
+
+```
+<name>.wasm ── jco transpile ──► extension.js, extension.core.wasm, extension.core2.wasm, …
+```
+
+`extension.js` exports `instantiate(getCoreModule, imports, instantiateCore)`. The imports are objects by interface,
+e.g. `imports['dbdcx:runtime/http'].start`, and those of WASI come from `@bytecodealliance/preview2-shim`. An instance
+worker calls it once, and creates the resources of the extension with the classes that it exports.
+
+- **Synchronous imports.** jco calls the imports synchronously. The browser test host implements them in the host
+  worker, so the instance worker posts a message and waits with `Atomics.wait` until the host worker answers. The page
+  must be cross-origin isolated (COOP and COEP headers) for that.
+- **Synchronous compilation.** The test host fetches the core modules and compiles them with `new WebAssembly.Module`
+  in the worker, because WebKit can fail to wake an idle worker when an asynchronous compilation is done.
+- **Values.** jco gives variants as `{tag, val}`, records as objects with fields in camel case, options as the value or
+  `undefined`, `list<u8>` as `Uint8Array`, 64 bits as bigints, and the error of a `result` that an import returns as an
+  exception with a `payload`.
 
 ## Alternatives
 
-- **The component outside, the module in a custom section**, as in Hyper. Tools see a component, but no host can use it
-  as one: it has to take the module out first. Browsers then cannot compile the file as it is. A filter for the stream
-  costs little (about 1 ms per MB), but is code for every web host.
-- **The component outside, the module as a core module that it exports.** The same, and the C API of Wasmtime (51)
-  cannot return the exported module.
+- **A core module on a shared memory**, the first version. Instances of one module shared a memory, so workers could
+  share pointers, and browsers compiled the file as it is. Native hosts needed a trampoline in a custom section for the
+  typed bindings of their engine, and both the SDKs and the hosts needed code for threads, the heap and the layouts of
+  the Canonical ABI. [Concurrency](concurrency.md) explains why it is gone.
+- **The module in a custom section of the component**, as in Hyper. The component would be a container that no host can
+  use as it is.
 - **Two files.** They have to be published, versioned and loaded together.
-- **No trampoline in the file.** It is the same for every extension, so a host could bring its own. But it has to match
-  the versions of the interfaces that the extension exports. In the file, it always does.
-- **No trampoline at all.** Every native host then needs code for layouts and handles. It still can: the trampoline is
-  optional for hosts.
-- **One generic import** that calls any export by its name, instead of the typed ones. The host has less code, but no
-  types in between, and a call was slower (1.34 µs), because the arguments went through a list.
-- **Threads within components** (shared-everything-threads) would make the two parts one. Engines do not have them yet.
+- **Transpiling in the browser.** jco can transpile at run time too, but it is large, and every page would do the same
+  work. The host that publishes an extension can transpile it once.
+- **Threads within components** (shared-everything-threads) would let instances share a memory again. Engines do not
+  have them yet, and the contract does not need them.
