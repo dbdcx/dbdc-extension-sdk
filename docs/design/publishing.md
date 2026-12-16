@@ -230,8 +230,14 @@ made the index, and checks the digest of the file of its target against the inde
 a cache in between: they can withhold the index or a file, but not change them. The key is only in the publish
 workflow, which runs on `main`, which only maintainers change. The registry trusts GitHub, whose attestation says which
 repository and commit built the file, and its maintainers, who decide which repository has a name. Anyone can check an
-attestation without the registry:
-`gh attestation verify dbdcx-snowflake-wasm32-wasip1.wasm --repo dbdcx/dbdcx-snowflake`.
+attestation without the registry, naming the workflow of the SDK, which signs the attestations of releases:
+
+```
+gh attestation verify dbdcx-snowflake-wasm32-wasip1.wasm --repo dbdcx/dbdcx-snowflake \
+    --signer-workflow dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml
+```
+
+Without `--signer-workflow`, `gh` expects a workflow of the repository itself as the signer, and the check fails.
 
 The attestation does not say what the workflow did: a repository that is compromised can build and sign anything. The
 attestations of releases name `extension.yml` of the SDK as the workflow that signed them, so the registry can require
