@@ -1,0 +1,28 @@
+name = "lifecycle"
+title = "Test: lifecycle"
+description = "Functions that show the life of a call: one task after the other, HTTP waits while it is planned and run, what planning"
+version = "0.1.0"
+
+[[settings]]
+name = "phases"
+description = "The test setting phases."
+
+[[functions]]
+name = "phases"
+kind = "table"
+description = "Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting: `phases`."
+
+[[functions]]
+name = "fetch_around_task"
+kind = "table"
+description = "Waits on HTTP before a task, in the task and after it, and emits the pages in this order."
+
+[[functions]]
+name = "infer_schema"
+kind = "table"
+description = "Infers its schema: `describe_call` fetches page 0, yields, names the output column after the page and leaves the page to the execution as plan data. The execution fetches nothing; it emits `planned <page>`."
+
+[[functions]]
+name = "live_calls"
+kind = "table"
+description = "Emits how many executors and workers of this function live in the instance."

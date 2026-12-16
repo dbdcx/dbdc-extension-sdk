@@ -384,11 +384,19 @@ template <ScalarFunctionType S> Registration scalar(const char* name) {
 }  // namespace detail
 }  // namespace dbdcx
 
-/// Registers a table function under its name, at namespace scope.
+/// The function as a line `<kind> <name>` in the custom section `dbdcx-registered` of the module, which the build
+/// checks against the functions of the manifest. The name is a string literal. Assembly, because clang puts variables
+/// in a section `.custom_section.<name>` into a data segment, not into a custom section.
+#define DBDCX_REGISTERED(kind, name) \
+    __asm__(".section \".custom_section.dbdcx-registered\",\"\",@\n.ascii \"" kind " " name "\\n\"\n.text\n");
+
+/// Registers a table function under its name, a string literal, at namespace scope.
 #define DBDCX_TABLE(name, ...)                                                                   \
     [[maybe_unused]] static const ::dbdcx::detail::Registration DBDCX_CONCAT(dbdcx_, __LINE__) = \
-        ::dbdcx::detail::table<__VA_ARGS__>(name);
-/// Registers a scalar function under its name, at namespace scope.
+        ::dbdcx::detail::table<__VA_ARGS__>(name);                                               \
+    DBDCX_REGISTERED("table", name)
+/// Registers a scalar function under its name, a string literal, at namespace scope.
 #define DBDCX_SCALAR(name, ...)                                                                  \
     [[maybe_unused]] static const ::dbdcx::detail::Registration DBDCX_CONCAT(dbdcx_, __LINE__) = \
-        ::dbdcx::detail::scalar<__VA_ARGS__>(name);
+        ::dbdcx::detail::scalar<__VA_ARGS__>(name);                                              \
+    DBDCX_REGISTERED("scalar", name)

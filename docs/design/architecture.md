@@ -11,7 +11,7 @@ document is the map of the SDK that implements them for Rust, C++ and later Go.
 | --- | --- | --- |
 | Packing: a component of the module that the language built | every language | `wasm-tools` (`bazel/wasm.bzl`) |
 | Contract versions: reference components, checks of extensions | every language | `dbdcx-loader-contract` |
-| Embedding the manifest, validation of extensions | every language | `dbdcx-cli`, planned |
+| The manifest: checked against the functions that the extension registers, written into the file | every language | `dbdcx-manifest` |
 | Test hosts: the host side of the contracts, for tests and as an example (not a production host) | every language | `dbdcx-test-core`, `dbdcx-test-native`, `dbdcx-test-web` |
 | Guest side of the runtime contract: calls that wait, HTTP client, external sources | one language | inside each SDK (`dbdcx::runtime` in Rust) |
 | The interfaces of the capabilities for the author's functions | one language | inside each SDK (`dbdcx::functions` in Rust) |
@@ -33,6 +33,7 @@ docs/design/                     how the SDK is built
 docs/agents/                     instructions for coding agents
 docs/reports/                    results of spikes and experiments
 packages/
+  dbdcx-manifest/                 the manifest of an extension: checks dbdcx.toml, writes it into the file, reads it back
   dbdcx-loader-contract/         the versions of the contract: reference components, checks of extensions
   dbdcx-loader/                  @dbdcx/loader: runs extensions in JavaScript, with glue for every contract version
   dbdcx-test-core/               test host core in Rust: tables of what the extension asked for, coroutine scheduler

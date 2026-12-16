@@ -21,6 +21,11 @@ crate.spec(package = "wit-parser", version = "=0.264.0")
 crate.spec(package = "wasm-encoder", features = ["wasmparser"], version = "=0.264.0")
 crate.spec(package = "wasmparser", version = "=0.264.0")
 
+# The manifest of extensions (//packages/dbdcx-manifest): dbdcx.toml of their repository, printed as JSON
+crate.spec(package = "serde", features = ["derive"], version = "1")
+crate.spec(package = "serde_json", version = "1")
+crate.spec(package = "toml", version = "1")
+
 # Types and values: Arrow IPC streams (settings, arguments, input, output), in extensions and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
 crate.spec(package = "arrow-buffer", default_features = False, version = "=60.1.0")

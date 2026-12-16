@@ -1,0 +1,45 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
+
+# The manifest of extensions (runtime contract, Manifest): checked, written into the component and read back
+rust_library(
+    name = "dbdcx_manifest",
+    srcs = ["lib.rs"],
+    crate_root = "lib.rs",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//spec:schemas",
+        "@crates//:anyhow",
+        "@crates//:flatbuffers",
+        "@crates//:serde",
+        "@crates//:toml",
+        "@crates//:wasmparser",
+    ],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":dbdcx_manifest",
+    deps = ["@crates//:wasm-encoder"],
+)
+
+# Writes the manifest of dbdcx.toml into the component of an extension (dbdcx_rust and dbdcx_cc of //bazel:defs.bzl),
+# and prints the manifest of an extension
+rust_binary(
+    name = "manifest",
+    srcs = ["main.rs"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":dbdcx_manifest",
+        "@crates//:anyhow",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rustfmt_test()
+
+clippy_test(deps = [
+    ":dbdcx_manifest",
+    ":manifest",
+])

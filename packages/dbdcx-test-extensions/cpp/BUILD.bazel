@@ -14,6 +14,8 @@ load("//bazel:lint.bzl", "clang_format_test")
             "-Wextra",
             "-Werror",
         ],
+        # The manifest of the extension in Rust, as both register the same functions
+        manifest = "//packages/dbdcx-test-extensions/%s:dbdcx.toml" % extension,
         visibility = ["//visibility:public"],
     )
     for extension in [

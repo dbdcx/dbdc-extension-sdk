@@ -34,7 +34,13 @@ against the reference of its version (Reference Components):
 - the version in the names of its imports and exports of dbdcx interfaces is one released version;
 - every function that it imports, of dbdcx and of WASI preview 1, is a function of the reference, with the same type;
 - every function that the reference exports, the exports of the world and their post-returns, it exports with the same
-  type.
+  type;
+- the component itself imports only interfaces that the reference component imports, of WASI with a compatible version
+  (`0.2` for 0.2.x), since a newer adapter imports newer patch versions. A component of the SDK cannot import more, as
+  its adapter implements preview 1 with those interfaces; one made with another adapter or of more modules could, e.g.
+  `wasi:sockets`, which native hosts need not provide;
+- it has a valid manifest (`dbdcx-manifest`, see [packaging](packaging.md)) whose capability `functions` is of the
+  same version.
 
 The test extensions in Rust and C++ pass it in `contract_test`. The registry is to run it on every variant before it
 publishes one, and to record the version in its index, so hosts can tell which extensions they run. An extension that

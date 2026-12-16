@@ -387,6 +387,20 @@ pub trait Extension: 'static {
     fn functions() -> &'static [Registration];
 }
 
+/// The bytes of the registrations of an extension, for the custom section `dbdcx-registered` that
+/// [`export!`](crate::export) writes.
+#[doc(hidden)]
+pub const fn registered<const N: usize>(text: &str) -> [u8; N] {
+    let bytes = text.as_bytes();
+    let mut array = [0; N];
+    let mut at = 0;
+    while at < N {
+        array[at] = bytes[at];
+        at += 1;
+    }
+    array
+}
+
 /// Registers the functions of an extension with their SQL kind and form, and exports its interfaces:
 ///
 /// ```ignore
@@ -411,6 +425,13 @@ macro_rules! export {
             }
 
             $crate::bindings::export_interfaces!(Extension with_types_in $crate::bindings);
+
+            // The functions as lines `<kind> <name>` in the custom section `dbdcx-registered` of the module, which the
+            // build checks against the functions of the manifest
+            const REGISTERED: &str = concat!($(stringify!($kind), " ", $name, "\n"),*);
+            #[used]
+            #[unsafe(link_section = "dbdcx-registered")]
+            static REGISTERED_SECTION: [u8; REGISTERED.len()] = $crate::functions::registered(REGISTERED);
         };
     };
 }

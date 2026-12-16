@@ -3,13 +3,14 @@
 //! - `contract references <folder>` writes the reference component of every released version, and of the version of
 //!   spec/current/ if it is a draft, as `<folder>/<version>.wasm`. @dbdcx/loader is generated from them.
 //! - `contract check <extension>…` checks that the code module of each extension (a component) fits the reference of
-//!   its version, a released one, and prints the version.
+//!   its version, a released one, that the component imports nothing that the reference does not, and that it has a
+//!   valid manifest of that version, and prints the version.
 //!
 //! The reference of a version is the component of a module that imports every function of the world and every function
 //! of WASI preview 1 that the adapter implements, and exports every function of the world. Glue generated from it runs
 //! the code module of any extension whose imports are a subset of the reference's and whose exports include all of its.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -371,9 +372,78 @@ fn module_version(signatures: &Signatures) -> Result<String> {
     }
 }
 
-/// Checks a component against the reference of its version; its version.
+/// Checks an extension: its component against the reference of its version, and its manifest; its version.
 fn check(component: &[u8], released: &[(String, Contract)]) -> Result<String> {
-    check_module(code_module(component)?, released)
+    let version = check_component(component, released)?;
+    let (_, manifest) = dbdcx_manifest::read(component).context("its manifest")?;
+    if manifest != version {
+        bail!("its manifest is of contract {manifest}, but its interfaces are of {version}");
+    }
+    Ok(version)
+}
+
+/// Checks a component against the reference of its version; its version.
+fn check_component(component: &[u8], released: &[(String, Contract)]) -> Result<String> {
+    let version = check_module(code_module(component)?, released)?;
+    let (_, contract) = released
+        .iter()
+        .find(|(released, _)| *released == version)
+        .context("a released version")?;
+    let extra = extra_imports(component, &contract.reference()?)?;
+    if !extra.is_empty() {
+        bail!(
+            "it imports {}, which contract {version} does not have, so hosts need not provide it",
+            extra.join(", ")
+        );
+    }
+    Ok(version)
+}
+
+/// The imports of a component that its reference does not have. The code module fits the reference, but a component
+/// that was made with another adapter, or of more than the module, may import more, e.g. `wasi:sockets`.
+fn extra_imports(component: &[u8], reference: &[u8]) -> Result<Vec<String>> {
+    let allowed: HashSet<String> = component_imports(reference)?
+        .iter()
+        .map(|name| compatible(name))
+        .collect();
+    Ok(component_imports(component)?
+        .into_iter()
+        .filter(|name| !allowed.contains(&compatible(name)))
+        .collect())
+}
+
+/// The imports of a component itself, not of the modules in it, e.g. `wasi:io/streams@0.2.12`.
+fn component_imports(component: &[u8]) -> Result<Vec<String>> {
+    let mut depth = 0;
+    let mut imports = Vec::new();
+    for payload in Parser::new(0).parse_all(component) {
+        match payload? {
+            Payload::Version { .. } => depth += 1,
+            Payload::End(_) => depth -= 1,
+            Payload::ComponentImportSection(section) if depth == 1 => {
+                for import in section {
+                    imports.push(import?.name.name.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(imports)
+}
+
+/// What an import has to match in the reference: its name with the part of its version that hosts link by, the minor
+/// version for 0.x and the major one otherwise, e.g. `wasi:io/streams@0.2`. An adapter of a newer Wasmtime imports a
+/// newer patch version of WASI than the reference.
+fn compatible(name: &str) -> String {
+    let Some((base, version)) = name.split_once('@') else {
+        return name.to_string();
+    };
+    let mut parts = version.split(['.', '-', '+']);
+    match (parts.next(), parts.next()) {
+        (Some("0"), Some(minor)) => format!("{base}@0.{minor}"),
+        (Some(major), _) => format!("{base}@{major}"),
+        _ => name.to_string(),
+    }
 }
 
 /// Checks the code module of a component against the reference of its version; its version.
@@ -513,7 +583,10 @@ mod tests {
         let released = released()?;
         let (version, contract) = released.last().context("no released version")?;
         // The reference fits itself, as its component
-        assert_eq!(check(&contract.reference()?, &released)?, *version);
+        assert_eq!(check_component(&contract.reference()?, &released)?, *version);
+        // A reference has no manifest
+        let error = format!("{:#}", check(&contract.reference()?, &released).unwrap_err());
+        assert!(error.contains("no dbdcx-manifest"), "{error}");
         // Not without a post-return, which the glue calls
         let mut module = contract.reference_module()?;
         let name = signatures(&module)?
@@ -531,6 +604,49 @@ mod tests {
         let error = format!("{:#}", check_module(&module, &released).unwrap_err());
         assert!(error.contains(&format!("does not export {name}")), "{error}");
         Ok(())
+    }
+
+    /// A component that imports more than its reference does not fit, whatever its code module.
+    #[test]
+    fn extra_imports_do_not_fit() -> Result<()> {
+        let released = released()?;
+        let (_, contract) = released.last().context("no released version")?;
+        let reference = contract.reference()?;
+        assert!(extra_imports(&reference, &reference)?.is_empty());
+        // A component of a world that imports an interface which no contract has
+        let mut resolve = Resolve::default();
+        let package = resolve.push_str(
+            "other.wit",
+            "package other:sockets@0.2.12; interface tcp { connect: func(); } world w { import tcp; }",
+        )?;
+        let world = resolve.select_world(&[package], Some("w"))?;
+        let mut module = dummy_module(
+            &resolve,
+            world,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+            IndexType::I32,
+        );
+        embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8, false)?;
+        let component = ComponentEncoder::default().module(&module)?.encode()?;
+        assert_eq!(extra_imports(&component, &reference)?, ["other:sockets/tcp@0.2.12"]);
+        Ok(())
+    }
+
+    #[test]
+    fn newer_patch_versions_are_compatible() {
+        assert_eq!(
+            compatible("wasi:io/streams@0.2.13"),
+            compatible("wasi:io/streams@0.2.12")
+        );
+        assert_ne!(
+            compatible("wasi:io/streams@0.3.0"),
+            compatible("wasi:io/streams@0.2.12")
+        );
+        assert_eq!(compatible("wasi:io/streams@1.4.0"), compatible("wasi:io/streams@1.0.0"));
+        assert_ne!(
+            compatible("dbdcx:runtime/tasks@0.2.0-draft"),
+            compatible("dbdcx:runtime/tasks@0.1.0")
+        );
     }
 
     /// The lines that only one text has, `-` for the first and `+` for the second.

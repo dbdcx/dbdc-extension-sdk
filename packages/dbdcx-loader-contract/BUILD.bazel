@@ -12,6 +12,7 @@ genrule(
 )
 
 CONTRACT_DEPS = [
+    "//packages/dbdcx-manifest:dbdcx_manifest",
     "@crates//:anyhow",
     "@crates//:wasm-encoder",
     "@crates//:wasmparser",

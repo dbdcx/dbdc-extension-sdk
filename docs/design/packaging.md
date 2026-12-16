@@ -10,15 +10,16 @@ An extension is one file for all hosts: a WebAssembly component of the world `db
 
 ```
 xlsx.wasm                         a component: the extension
+├── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, settings, functions with
+│                                 their kind and description, examples
 ├── imports                       dbdcx:runtime/tasks, http, …, dbdcx:functions/execution, and WASI 0.2
 ├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function
-├── core modules                  the module that the language built, and those of the WASI adapter
-└── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, settings
+└── core modules                  the module that the language built, and those of the WASI adapter
 ```
 
 A component imports only the interfaces that it uses: an extension without HTTP does not import `dbdcx:runtime/http`.
 
-`dbdcx-manifest` is not written yet: it needs `dbdcx pack`.
+The manifest comes first, so a host or the registry reads it from the first bytes of the file.
 
 ## Building
 
@@ -26,8 +27,9 @@ A component imports only the interfaces that it uses: an extension without HTTP 
 
 ```
 sources of the extension ──► wasm32-wasip1 ──► core module ──┐
-spec/current/*/*.wit ────────────────────────────────────────┼─ wasm-tools ──► <name>.wasm
-wasi_snapshot_preview1.reactor.wasm ─────────────────────────┘
+spec/current/*/*.wit ────────────────────────────────────────┼─ wasm-tools ──► component ─┐
+wasi_snapshot_preview1.reactor.wasm ─────────────────────────┘                            ├─ manifest ──► <name>.wasm
+dbdcx.toml ───────────────────────────────────────────────────────────────────────────────┘
 ```
 
 1. The extension is compiled for `wasm32-wasip1`, without threads, with an explicit memory maximum
@@ -38,6 +40,44 @@ wasi_snapshot_preview1.reactor.wasm ──────────────�
    that of the Wasmtime release in `MODULE.bazel`, turns the imports of `wasi_snapshot_preview1` into those of WASI
    0.2. `wasm-tools` validates the component. It is built from crates.io in a crate universe of its own (`@wasm_tools`),
    so that its features do not change the crates that extensions are built with.
+3. `packages/dbdcx-manifest` writes the manifest of `dbdcx.toml` (the `manifest` of the rule) into the component. It
+   checks the manifest, and that its functions are those that the extension registers: `dbdcx::export!` and
+   `DBDCX_SCALAR`/`DBDCX_TABLE` list them as lines `<kind> <name>` in the custom section `dbdcx-registered` of the
+   module. The version of the capability `functions` is that of the interfaces of the component.
+
+`dbdcx.toml` of an extension:
+
+```toml
+name = "xlsx"
+title = "Excel Files"
+description = "Reads the sheets of Excel files."
+version = "0.3.0"
+
+# Set by the host as xlsx.max_rows
+[[settings]]
+name = "max_rows"
+description = "The most rows that a sheet may have."
+
+[[functions]]
+name = "read_xlsx"
+kind = "table"
+description = "Reads a sheet of an Excel file."
+
+[[examples]]
+title = "Read a sheet"
+description = "Reads the first sheet of a file."
+function = "read_xlsx"
+statements = [
+    """
+    SELECT *
+    FROM read_xlsx('s3://bucket/report.xlsx')
+    """,
+]
+```
+
+An example names the `kind` of its function only if a scalar and a table function have its name. Descriptions and
+statements lose the indentation that their lines have in common, so multi-line SQL keeps only its own indentation.
+`bazel run @dbdcx//packages/dbdcx-manifest:manifest -- print <file>` prints the manifest of an extension as JSON.
 
 A repository with an extension needs the Rust target `wasm32-wasip1` in its toolchain, and `wasm32-unknown-unknown`
 for the browser tests (see [Architecture](architecture.md), Extensions in other repositories).
