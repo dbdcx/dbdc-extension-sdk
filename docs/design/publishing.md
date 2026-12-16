@@ -79,6 +79,10 @@ Two actions of the SDK:
   requests on it, e.g. of a GitHub App of the organization. It is not in the SDK yet: the registry does not exist
   yet.
 
+Every commit of main can keep its file too, unsigned, as an artifact of its run: the extension repositories build it
+with `-c opt` after their tests and upload it with `actions/upload-artifact` and `archive: false`, so the download is
+the file, `dbdcx-<name>-<target>.wasm`. Only a tag publishes a release, and only a release goes to the registry.
+
 A workflow that publishes every tag:
 
 ```yaml
