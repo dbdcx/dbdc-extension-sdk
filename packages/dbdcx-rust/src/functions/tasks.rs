@@ -40,7 +40,6 @@ pub struct Task {
     work: Work,
     output: bool,
     max_workers: u32,
-    results: Vec<Buffer>,
 }
 
 impl Task {
@@ -56,7 +55,6 @@ impl Task {
             work: Work::Once,
             output: false,
             max_workers: 0,
-            results: Vec::new(),
         }
     }
 
@@ -106,24 +104,18 @@ impl Task {
         self
     }
 
-    /// What the workers returned, once the task was scheduled: a result for each, in any order. There are as many as the
-    /// host had workers.
-    pub fn results(&self) -> &[Buffer] {
-        &self.results
-    }
-
     /// The task for the host.
-    fn lower(&self) -> wit::Task {
+    fn lower(self) -> wit::Task {
         wit::Task {
             body: self.body as usize as u32,
-            state: self.state.clone(),
-            work: match &self.work {
+            state: self.state,
+            work: match self.work {
                 Work::Once => wit::Work::Once,
                 Work::Morsels(body, state) => wit::Work::Morsels(wit::MorselGenerator {
-                    body: *body as usize as u32,
-                    state: state.clone(),
+                    body: body as usize as u32,
+                    state,
                 }),
-                Work::Input(input) => wit::Work::Input(*input),
+                Work::Input(input) => wit::Work::Input(input),
             },
             produces_output: self.output,
             max_workers: self.max_workers,
@@ -182,22 +174,19 @@ impl Scheduler {
         }
     }
 
-    /// Hands a task to the host, and returns when it is finished. Then it has the [results](Task::results) of its workers.
-    /// If one of them fails, the call fails, and this does not return.
-    pub async fn schedule_task(&mut self, task: &mut Task) -> Result<(), Error> {
+    /// Hands a task to the host, and returns what its workers returned when it is finished: a result for each, in any
+    /// order, and as many as the host had workers. If one of them fails, the call fails, and this does not return.
+    pub async fn schedule_task(&mut self, task: Task) -> Result<Vec<Buffer>, Error> {
         self.report();
         self.slot.results.take();
         self.slot.task.replace(Some(task.lower()));
-        let scheduled = Scheduled(&self.slot);
-        let results = loop {
+        let _scheduled = Scheduled(&self.slot);
+        loop {
             task::pause().await;
             if let Some(results) = self.slot.results.take() {
-                break results;
+                return Ok(results);
             }
-        };
-        drop(scheduled);
-        task.results = results;
-        Ok(())
+        }
     }
 }
 

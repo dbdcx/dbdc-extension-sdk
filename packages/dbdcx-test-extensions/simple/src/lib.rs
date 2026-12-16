@@ -167,8 +167,9 @@ impl Function for Integers {
         let ranges = (0..count).step_by(Self::BATCH);
         let ranges = ranges.map(|first| to_bytes([first, count.min(first + Self::BATCH as u64)]));
         scheduler
-            .schedule_task(&mut Task::new(emit_integers).produces_output().consumes_morsel_list(ranges))
-            .await
+            .schedule_task(Task::new(emit_integers).produces_output().consumes_morsel_list(ranges))
+            .await?;
+        Ok(())
     }
 }
 

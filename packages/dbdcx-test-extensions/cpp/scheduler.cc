@@ -149,12 +149,11 @@ struct WalkTree : NoColumns {
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
         auto depth = co_await setting(metadata, "depth");
         for (std::vector<Buffer> level = {"0"}; !level.empty();) {
-            Task visits = Task(visit)
+            auto visits = co_yield Task(visit)
                               .produces_output()
                               .constant_state(to_bytes(depth))
                               .consumes_morsels(std::exchange(level, {}));
-            co_yield visits;
-            for (const auto& children : visits.results()) {
+            for (const auto& children : visits) {
                 for (auto child : children.text() | std::views::split(' ')) {
                     if (!child.empty()) level.push_back(std::string(child.begin(), child.end()));
                 }
@@ -183,10 +182,9 @@ struct SumState : NoColumns {
         auto parts = co_await setting(metadata, "parts");
         std::vector<Buffer> morsels;
         for (uint64_t part = 0; part < parts; part++) morsels.push_back(to_bytes(part, parts));
-        Task sums = Task(sum_parts).constant_state(std::move(numbers)).consumes_morsels(std::move(morsels));
-        co_yield sums;
+        auto sums = co_yield Task(sum_parts).constant_state(std::move(numbers)).consumes_morsels(std::move(morsels));
         uint64_t sum = 0;
-        for (const auto& result : sums.results()) sum += (co_await from_bytes<1>(result))[0];
+        for (const auto& result : sums) sum += (co_await from_bytes<1>(result))[0];
         co_yield Task(emit_state).produces_output().constant_state(std::to_string(sum));
     }
 };

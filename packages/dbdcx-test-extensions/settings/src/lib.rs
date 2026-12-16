@@ -22,8 +22,9 @@ impl Function for ReadSetting {
             .setting(&name)
             .ok_or_else(|| Error::new(format!("the setting {name} is not set")))?;
         scheduler
-            .schedule_task(&mut Task::new(emit_value).produces_output().constant_state(value))
-            .await
+            .schedule_task(Task::new(emit_value).produces_output().constant_state(value))
+            .await?;
+        Ok(())
     }
 }
 

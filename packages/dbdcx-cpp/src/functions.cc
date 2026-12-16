@@ -118,7 +118,7 @@ Future<void> detail::each_of_list(const Buffer& list, MorselGenerator& generator
 // ---------------------------------------------------------------------------------------------------------------------
 // Tasks
 
-Future<void> Scheduler::schedule(Task& task) {
+Future<std::vector<Buffer>> Scheduler::schedule(Task task) {
     report();
     /// Takes the task back if `run` does not wait for it anymore.
     struct Scheduled {
@@ -126,10 +126,11 @@ Future<void> Scheduler::schedule(Task& task) {
         ~Scheduled() { scheduler.task_ = nullptr; }
     };
     task_ = &task;
-    finished_ = false;
+    results_.reset();
     Scheduled scheduled{*this};
     // Without a reason: the call returns the task
-    while (!finished_) co_await Suspension({});
+    while (!results_) co_await Suspension({});
+    co_return std::move(*results_);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

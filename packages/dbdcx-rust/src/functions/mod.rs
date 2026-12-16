@@ -15,7 +15,8 @@
 //! #         Description::scalar(DataType::Int64)
 //! #     }
 //!     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-//!         scheduler.schedule_task(&mut Task::new(echo).consumes_input(0).produces_output()).await
+//!         scheduler.schedule_task(Task::new(echo).consumes_input(0).produces_output()).await?;
+//!         Ok(())
 //!     }
 //! }
 //!
@@ -31,7 +32,7 @@
 //!
 //! The workers of a task share an [input](Task::consumes_input) or [morsels](Task::consumes_morsels), and work until
 //! there is nothing left. Only those of a task that [produces output](Task::produces_output) emit. Each returns a result, and `run` goes on with the
-//! [results](Task::results) of all of them. They may be on other instances, so the [state](Task::constant_state) that they get, the
+//! [results](Scheduler::schedule_task) of all of them. They may be on other instances, so the [state](Task::constant_state) that they get, the
 //! morsels and the results are bytes, in whatever format the extension chooses:
 //!
 //! ```
@@ -47,10 +48,9 @@
 //! }
 //!
 //! async fn count_vowels(text: &str, scheduler: &mut Scheduler) -> Result<u64, Error> {
-//!     let mut vowels = Task::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
-//!     scheduler.schedule_task(&mut vowels).await?;
+//!     let vowels = Task::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
 //!     let mut total = 0;
-//!     for count in vowels.results() {
+//!     for count in scheduler.schedule_task(vowels).await? {
 //!         total += u64::from_le_bytes(count.as_slice().try_into().map_err(|_| "a worker returned no count")?);
 //!     }
 //!     Ok(total)

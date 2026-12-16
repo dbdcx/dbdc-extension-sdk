@@ -20,7 +20,8 @@ impl Function for Log {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let text = metadata.string_argument(0)?;
         log(Level::Warning, "running", &format!(r#"{{"text":"{text}"}}"#));
-        scheduler.schedule_task(&mut Task::new(work).constant_state(text)).await
+        scheduler.schedule_task(Task::new(work).constant_state(text)).await?;
+        Ok(())
     }
 }
 

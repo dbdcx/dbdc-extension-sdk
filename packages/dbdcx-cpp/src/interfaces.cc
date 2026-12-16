@@ -91,8 +91,7 @@ struct TaskLowering {
         for (bindings_list_u8_t result; dbdcx_runtime_tasks_take_result(&result);) {
             results.push_back(detail::take(result));
         }
-        scheduler.task_->results_ = std::move(results);
-        scheduler.finished_ = true;
+        scheduler.results_ = std::move(results);
     }
 };
 

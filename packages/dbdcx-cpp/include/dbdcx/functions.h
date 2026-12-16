@@ -232,10 +232,6 @@ class Task {
         return std::forward<Self>(self);
     }
 
-    /// What the workers returned, once the task was yielded: a result for each, in any order. There are as many as the
-    /// host had workers.
-    const std::vector<Buffer>& results() const { return results_; }
-
    private:
     friend class Scheduler;
     friend struct TaskLowering;
@@ -249,7 +245,6 @@ class Task {
     uint32_t input_ = 0;
     bool output_ = false;
     uint32_t max_workers_ = 0;
-    std::vector<Buffer> results_;
 };
 
 /// What `run` has. It can report and use HTTP through the `Reporter`, but only workers read inputs and emit.
@@ -258,21 +253,22 @@ class Scheduler : public Reporter {
     friend struct TaskPromise;
     friend struct TaskLowering;
 
-    /// Hands a task to the host, and returns when it is finished and has the results.
-    Future<void> schedule(Task& task);
+    /// Hands a task to the host, and returns the results when it is finished.
+    Future<std::vector<Buffer>> schedule(Task task);
 
     /// The task for the host, until it has the results
     Task* task_ = nullptr;
     /// Whether the host has it
     bool running_ = false;
-    bool finished_ = false;
+    /// What the workers of the task returned, once it is finished
+    std::optional<std::vector<Buffer>> results_;
 };
 
 struct TaskPromise;
 
-/// The coroutine of `run`: `co_yield task` hands a task to the host and goes on when it is finished. Then
-/// `task.results()` are what the workers returned. If one of them fails, the call fails, and the coroutine does not go
-/// on.
+/// The coroutine of `run`: `co_yield task` hands a task to the host and goes on when it is finished. Its value is what
+/// the workers returned: a result for each, in any order, and as many as the host had workers. If one of them fails,
+/// the call fails, and the coroutine does not go on.
 ///
 /// Functions that `run` awaits can yield tasks, too: they return a `TaskGenerator` and have the `Scheduler` among their
 /// arguments. Workers cannot.
@@ -291,8 +287,7 @@ struct TaskPromise : detail::Promise<void> {
         handle = std::coroutine_handle<TaskPromise>::from_promise(*this);
         return TaskGenerator(*this);
     }
-    Future<void> yield_value(Task& task) { return scheduler.schedule(task); }
-    Future<void> yield_value(Task&& task) { return scheduler.schedule(task); }
+    Future<std::vector<Buffer>> yield_value(Task task) { return scheduler.schedule(std::move(task)); }
 
     Scheduler& scheduler;
 };

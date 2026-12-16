@@ -82,8 +82,9 @@ impl Function for RemoteQuery {
             ..Request::default()
         };
         let urls = scheduler.http(query).await?.body; // one URL per line
-        let mut task = Task::new(process_parts).consumes_morsels(download_parts, urls).produces_output();
-        scheduler.schedule_task(&mut task).await
+        let task = Task::new(process_parts).consumes_morsels(download_parts, urls).produces_output();
+        scheduler.schedule_task(task).await?;
+        Ok(())
     }
 }
 

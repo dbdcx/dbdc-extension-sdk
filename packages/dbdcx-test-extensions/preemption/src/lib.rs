@@ -15,7 +15,8 @@ impl Function for SpinUntilFlag {
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        scheduler.schedule_task(&mut Task::new(spin).produces_output()).await
+        scheduler.schedule_task(Task::new(spin).produces_output()).await?;
+        Ok(())
     }
 }
 

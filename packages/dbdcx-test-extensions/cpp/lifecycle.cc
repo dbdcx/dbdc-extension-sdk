@@ -41,13 +41,12 @@ struct FetchAroundTask {
 
     static TaskGenerator run(const Metadata&, Scheduler& scheduler) {
         auto before = co_await fetch_page(scheduler, 0);
-        Task during = Task(fetch).constant_state(to_bytes(1));
-        co_yield during;
+        auto during = co_yield Task(fetch).constant_state(to_bytes(1));
         co_await scheduler.yield_now();
         auto after = co_await fetch_page(scheduler, 2);
         co_yield Task(emit_state)
             .produces_output()
-            .constant_state(before + ", " + std::string(during.results()[0].text()) + ", " + after);
+            .constant_state(before + ", " + std::string(during[0].text()) + ", " + after);
     }
 };
 

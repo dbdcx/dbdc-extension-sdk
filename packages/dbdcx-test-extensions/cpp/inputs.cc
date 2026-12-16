@@ -46,9 +46,9 @@ struct SumRows {
         auto emit_early = co_await setting(metadata, "emit_early");
         Task parts = Task(sum_input).consumes_input(0).constant_state(to_bytes(emit_early));
         if (emit_early == 1) parts.produces_output();
-        co_yield parts;
+        auto results = co_yield std::move(parts);
         uint64_t sum = 0, rows = 0, batches = 0;
-        for (const auto& result : parts.results()) {
+        for (const auto& result : results) {
             auto part = co_await from_bytes<3>(result);
             sum += part[0];
             rows += part[1];
@@ -93,10 +93,9 @@ struct EnrichRows {
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
         if (co_await setting(metadata, "probe_first") == 1) co_yield Task(probe).produces_output().consumes_input(0);
-        Task build = Task(collect).consumes_input(1);
-        co_yield build;
+        auto build = co_yield Task(collect).consumes_input(1);
         std::set<int64_t> set;
-        for (const auto& part : build.results()) set.insert_range(part.values<int64_t>());
+        for (const auto& part : build) set.insert_range(part.values<int64_t>());
         co_yield Task(probe).produces_output().consumes_input(0).constant_state(std::vector(set.begin(), set.end()));
     }
 };

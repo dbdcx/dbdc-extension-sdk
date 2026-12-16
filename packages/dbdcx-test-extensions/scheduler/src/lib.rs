@@ -31,11 +31,12 @@ impl Function for FetchPages {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let pages = setting(metadata, "pages")?;
         scheduler.estimate(pages);
-        let mut task = Task::new(emit_pages)
+        let task = Task::new(emit_pages)
             .produces_output()
             .consumes_morsel_list((0..pages).map(|page| to_bytes([page])))
             .max_workers(small_setting(metadata, "max_workers")?);
-        scheduler.schedule_task(&mut task).await
+        scheduler.schedule_task(task).await?;
+        Ok(())
     }
 }
 
@@ -61,8 +62,9 @@ impl Function for PrefetchPages {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let settings = to_bytes([setting(metadata, "pages")?, setting(metadata, "ahead")?]);
         scheduler
-            .schedule_task(&mut Task::new(prefetch_pages).produces_output().constant_state(settings))
-            .await
+            .schedule_task(Task::new(prefetch_pages).produces_output().constant_state(settings))
+            .await?;
+        Ok(())
     }
 }
 
@@ -92,10 +94,11 @@ impl Function for DownloadPages {
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let settings = to_bytes([setting(metadata, "pages")?, setting(metadata, "ahead")?]);
-        let mut task = Task::new(emit_morsels)
+        let task = Task::new(emit_morsels)
             .consumes_morsels(download_pages, settings)
             .produces_output();
-        scheduler.schedule_task(&mut task).await
+        scheduler.schedule_task(task).await?;
+        Ok(())
     }
 }
 
@@ -133,18 +136,20 @@ impl Function for WaitForYieldRequest {
             spin_until_yield_requested(scheduler);
             scheduler.add_metric(YIELDS, 1);
             scheduler.yield_now().await;
-            return scheduler
-                .schedule_task(&mut Task::new(emit_state).produces_output().constant_state("yielded"))
-                .await;
+            scheduler
+                .schedule_task(Task::new(emit_state).produces_output().constant_state("yielded"))
+                .await?;
+            return Ok(());
         }
         let morsels = (0..morsels).map(|morsel| to_bytes([morsel]));
         scheduler
             .schedule_task(
-                &mut Task::new(wait_for_yield_request)
+                Task::new(wait_for_yield_request)
                     .produces_output()
                     .consumes_morsel_list(morsels),
             )
-            .await
+            .await?;
+        Ok(())
     }
 }
 
@@ -171,20 +176,18 @@ impl Function for WalkTree {
         let depth = to_bytes([setting(metadata, "depth")?]);
         let mut level = vec![b"0".to_vec()];
         while !level.is_empty() {
-            let mut visits = Task::new(visit)
+            let visits = Task::new(visit)
                 .produces_output()
                 .constant_state(depth.clone())
                 .consumes_morsel_list(level);
-            scheduler.schedule_task(&mut visits).await?;
-            let children = visits
-                .results()
-                .iter()
-                .flat_map(|children| children.split(|byte| *byte == b' '));
+            let results = scheduler.schedule_task(visits).await?;
+            let children = results.iter().flat_map(|children| children.split(|byte| *byte == b' '));
             level = children.filter(|child| !child.is_empty()).map(<[u8]>::to_vec).collect();
         }
         scheduler
-            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state("done"))
-            .await
+            .schedule_task(Task::new(emit_state).produces_output().constant_state("done"))
+            .await?;
+        Ok(())
     }
 }
 
@@ -212,18 +215,18 @@ impl Function for SumState {
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let (numbers, parts) = (setting(metadata, "numbers")?, setting(metadata, "parts")?);
-        let mut sums = Task::new(sum_parts)
+        let sums = Task::new(sum_parts)
             .constant_state((0..numbers).flat_map(u64::to_le_bytes).collect::<Vec<_>>())
             .consumes_morsel_list((0..parts).map(|part| to_bytes([part, parts])));
-        scheduler.schedule_task(&mut sums).await?;
         let mut sum = 0;
-        for part in sums.results() {
+        for part in &scheduler.schedule_task(sums).await? {
             let [part] = from_bytes(part)?;
             sum += part;
         }
         scheduler
-            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state(sum.to_string()))
-            .await
+            .schedule_task(Task::new(emit_state).produces_output().constant_state(sum.to_string()))
+            .await?;
+        Ok(())
     }
 }
 
@@ -248,8 +251,9 @@ impl Function for FailInTask {
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let morsels = (0..3).map(|morsel| to_bytes([morsel]));
         scheduler
-            .schedule_task(&mut Task::new(fail_third).consumes_morsel_list(morsels))
-            .await
+            .schedule_task(Task::new(fail_third).consumes_morsel_list(morsels))
+            .await?;
+        Ok(())
     }
 }
 
@@ -273,8 +277,9 @@ impl Function for LeaveEarly {
     }
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let mut task = Task::new(take_one).consumes_morsel_list(["first", "second"]);
-        scheduler.schedule_task(&mut task).await
+        let task = Task::new(take_one).consumes_morsel_list(["first", "second"]);
+        scheduler.schedule_task(task).await?;
+        Ok(())
     }
 }
 

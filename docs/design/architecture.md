@@ -116,7 +116,7 @@ Each SDK implements the guest side of the contracts:
   other languages can use a state machine.
 - **Tasks.** `run` of the executor polls the future of `Function::run` like any other call. `Scheduler::schedule_task`
   leaves the task where the executor finds it and suspends the future, so the call returns the task instead of reasons
-  to wait. `run-resume` takes the results and polls the future again. With stable generators in Rust, this could be a
+  to wait. `run-resume` takes the results and polls the future again, which returns them from `schedule_task`. With stable generators in Rust, this could be a
   `yield`. The body of a task is the index of a function that captures nothing in the table of functions, which is the
   same in every instance. State, morsels, results and plan data are bytes, for the SDK as well as for the host: the
   format is up to the extension.
@@ -165,8 +165,8 @@ impl Function for Integers {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {
         let batches = /* read `batches` */;
         let numbers = (0..batches).map(i64::to_le_bytes);
-        let mut task = Task::new(emit_integers).consumes_morsel_list(numbers).produces_output();
-        scheduler.schedule_task(&mut task).await
+        scheduler.schedule_task(Task::new(emit_integers).consumes_morsel_list(numbers).produces_output()).await?;
+        Ok(())
     }
 }
 
@@ -192,7 +192,7 @@ dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 | What every worker reads | `.constant_state(bytes)`, its first argument |
 | The settings or external sources in a worker | `.constant_state(metadata.bytes())`, and `Metadata::parse` in the worker |
 | At most n workers | `.max_workers(n)` |
-| What the workers returned | `task.results()`, after `scheduler.schedule_task(&mut task).await?` |
+| What the workers returned | `scheduler.schedule_task(task).await?`, a result for each worker |
 | Work that was found while working | The results of the workers, as morsels of the next task |
 
 A worker has `next_morsel` or `next_input`, which decodes a batch of an input, and `emit_stream` and `emit_rows`. The
@@ -202,15 +202,16 @@ of the next one the row groups:
 
 ```rust
 async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<()> {
-    let mut footers = Task::new(read_footers).constant_state(metadata.bytes()).consumes_morsel_list(files(metadata)?);
-    scheduler.schedule_task(&mut footers).await?;
+    let footers = Task::new(read_footers).constant_state(metadata.bytes()).consumes_morsel_list(files(metadata)?);
+    let footers = scheduler.schedule_task(footers).await?;
 
-    let row_groups = plan(footers.results())?;               // alone, e.g. skips some by their statistics
-    let mut read = Task::new(read_row_groups)
+    let row_groups = plan(&footers)?;                         // alone, e.g. skips some by their statistics
+    let read = Task::new(read_row_groups)
         .constant_state(metadata.bytes())
         .consumes_morsel_list(row_groups)
         .produces_output();
-    scheduler.schedule_task(&mut read).await
+    scheduler.schedule_task(read).await?;
+    Ok(())
 }
 ```
 
@@ -268,7 +269,7 @@ C++ has the same shapes and names. What differs:
 | Registration | `dbdcx::export!` | `DBDCX_TABLE("integers", Integers)`, `DBDCX_SCALAR("double", Double)` |
 | A coroutine | `async fn` | `Future<T>` |
 | Errors | `?` | `co_await`, of a `Future<T>` or a `Result<T>`, which is a `std::expected` |
-| A task of `run` | `scheduler.schedule_task(&mut task).await?` | `co_yield task`, in a `TaskGenerator` |
+| A task of `run` | `let results = scheduler.schedule_task(task).await?` | `auto results = co_yield task`, in a `TaskGenerator` |
 | Bytes | `Vec<u8>`, `Buffer` | `Buffer`, which takes over vectors and strings |
 | Batches and columns | `RecordBatch`, `ArrayRef` | `Array` with the types of nanoarrow, and `ArrayBuilder` |
 | Waiting for several things | The combinators of `futures` | `FutureSet` |

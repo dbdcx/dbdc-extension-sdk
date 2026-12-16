@@ -19,11 +19,11 @@ impl Function for Phases {
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         for phase in 1..=setting(metadata, "phases")? {
-            let mut task = Task::new(emit_phase)
+            let task = Task::new(emit_phase)
                 .produces_output()
                 .constant_state(to_bytes([phase]))
                 .consumes_morsel_list(["first", "second"]);
-            scheduler.schedule_task(&mut task).await?;
+            scheduler.schedule_task(task).await?;
         }
         Ok(())
     }
@@ -47,15 +47,17 @@ impl Function for FetchAroundTask {
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let before = fetch_page(scheduler, 0).await?;
-        let mut during = Task::new(fetch).constant_state(to_bytes([1]));
-        scheduler.schedule_task(&mut during).await?;
+        let during = scheduler
+            .schedule_task(Task::new(fetch).constant_state(to_bytes([1])))
+            .await?;
         scheduler.yield_now().await;
         let after = fetch_page(scheduler, 2).await?;
-        let during = String::from_utf8_lossy(&during.results()[0]);
+        let during = String::from_utf8_lossy(&during[0]);
         let pages = format!("{before}, {during}, {after}");
         scheduler
-            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state(pages))
-            .await
+            .schedule_task(Task::new(emit_state).produces_output().constant_state(pages))
+            .await?;
+        Ok(())
     }
 }
 
@@ -83,8 +85,9 @@ impl Function for InferSchema {
         let page = metadata.plan_data().ok_or("the plan data is missing")?;
         let output = [b"planned ", page].concat();
         scheduler
-            .schedule_task(&mut Task::new(emit_state).produces_output().constant_state(output))
-            .await
+            .schedule_task(Task::new(emit_state).produces_output().constant_state(output))
+            .await?;
+        Ok(())
     }
 }
 
@@ -116,9 +119,8 @@ impl Function for LiveCalls {
 
     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let _counted = Counted::new();
-        scheduler
-            .schedule_task(&mut Task::new(count_live).produces_output())
-            .await
+        scheduler.schedule_task(Task::new(count_live).produces_output()).await?;
+        Ok(())
     }
 }
 

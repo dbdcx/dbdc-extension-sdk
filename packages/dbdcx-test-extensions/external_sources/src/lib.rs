@@ -72,11 +72,12 @@ impl Function for ReadExternalSources {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         let sources = metadata.external_sources(0)?.len() as u64;
         scheduler.estimate(sources);
-        let mut task = Task::new(read_sources)
+        let task = Task::new(read_sources)
             .produces_output()
             .constant_state(metadata.bytes())
             .consumes_morsel_list((0..sources).map(|source| to_bytes([source])));
-        scheduler.schedule_task(&mut task).await
+        scheduler.schedule_task(task).await?;
+        Ok(())
     }
 }
 
@@ -118,8 +119,9 @@ impl Function for ReadExternalRange {
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         scheduler
-            .schedule_task(&mut Task::new(read_range).produces_output().constant_state(metadata.bytes()))
-            .await
+            .schedule_task(Task::new(read_range).produces_output().constant_state(metadata.bytes()))
+            .await?;
+        Ok(())
     }
 }
 
