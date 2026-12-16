@@ -5,11 +5,11 @@ the [registry](https://github.com/dbdcx/dbdc-extension-registry) takes it once a
 its index.
 
 ```
-tag v0.3.0 ──► bazel build ──► sign-extension ──────────────────► register-extension ──► pull request on the registry
-               a file per      attestation of GitHub (Sigstore)    extensions/snowflake/0.3.0.json
-               target          the files in the release                          │ check: manifest, digests,
-                                                                                 ▼        attestations, owner
-                                        R2: the files and the signed index ◄── merge by a maintainer
+tag v0.3.0 ──► extension.yml: test, build, package, attest, release ──► register ──► pull request on the registry
+               the files of every target, and their Brotli               extensions/snowflake/0.3.0.json
+               an attestation of GitHub (Sigstore), the release                         │ check: manifest, digests,
+                                                                                        ▼        attestations, owner
+                                               R2: the files and the signed index ◄── merge by a maintainer
 ```
 
 ## The Manifest
@@ -63,27 +63,47 @@ The registry takes only targets that it knows, because hosts have to know them t
 
 ## In The Repository Of An Extension
 
-Two actions of the SDK:
+The SDK has the workflow of extensions, `.github/workflows/extension.yml`, which their repositories call with the commit
+of the SDK in their `MODULE.bazel`. It tests the repository, builds the extension with `-c opt`, and makes the files of
+a release with `manifest package`: `dbdcx-<name>-<target>.wasm`, e.g. `dbdcx-snowflake-wasm32-wasip1.wasm`, so a file
+says what it is without its URL, and its Brotli, `.wasm.br`, about a seventh of it, for hosts that do not get it with
+`Content-Encoding: br`. The variants must have the same manifest and the memory of their target. The names have no
+version, so `releases/latest/download/<file>` is always the newest.
 
-- **`sign-extension`** takes a line `<target> <path>` for every variant. It reads the manifest of every file with
-  `manifest print`, which needs Bazel and the SDK, as the build does: the variants must have the same manifest, and the
-  tag must be `v<version>` of it. It names the files `dbdcx-<name>-<target>.wasm`, e.g.
-  `dbdcx-snowflake-wasm32-wasip1.wasm`, so a file says what it is without its URL; the name has no version, so
-  `releases/latest/download/<file>` is always the newest. It attests their provenance with
-  `actions/attest-build-provenance`: GitHub signs, with Sigstore, that a workflow of the repository built files of these
-  digests at this commit. Then it attaches them to the release of the tag. Its outputs are `variants`, the URL and the
-  digest of every file by target, and `manifest`.
-- **`register-extension`** opens a pull request on the registry that adds the entry `extensions/<name>/<version>.json`:
-  the repository and the commit, the manifest, and the variants. The pull request shows the functions and the
-  examples, so the maintainer reads them. It needs a token that may push branches to the registry and open pull
-  requests on it, e.g. of a GitHub App of the organization. It is not in the SDK yet: the registry does not exist
-  yet.
+- **A push to main** keeps the files as artifacts of its run, not zipped, so a download is the file. They are not
+  signed: only a tag publishes a release, and only a release goes to the registry.
+- **A pull request** only tests.
+- **A tag `v<version>`** of the manifest publishes the release. `manifest package` fails if the tag is another version.
+  `actions/attest-build-provenance` attests the provenance of the files: GitHub signs, with Sigstore, that a workflow of
+  the repository built files of these digests at this commit. The files go into the release of the tag.
 
-Every commit of main can keep its file too, unsigned, as an artifact of its run: the extension repositories build it
-with `-c opt` after their tests and upload it with `actions/upload-artifact` and `archive: false`, so the download is
-the file, `dbdcx-<name>-<target>.wasm`. Only a tag publishes a release, and only a release goes to the registry.
+What the workflow needs of the SDK, the WebKit libraries of the browser tests and the manifest tool, it runs with Bazel
+from the SDK of `MODULE.bazel` (`bazel run @dbdcx//...`): a reusable workflow cannot name its own commit to check out
+the SDK. All runs share one disk cache of Bazel, so a release reuses what the builds of main built.
 
-A workflow that publishes every tag:
+A repository has two workflows that call it:
+
+```yaml
+name: Build
+
+on:
+    push:
+        branches:
+            - 'main'
+    pull_request:
+        branches:
+            - 'main'
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        # The commit of the SDK in MODULE.bazel, update both together
+        uses: dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml@<commit>
+        with:
+            extension: snowflake
+```
 
 ```yaml
 name: Release
@@ -95,47 +115,22 @@ on:
 
 jobs:
     release:
-        name: Release
-        runs-on: ubuntu-26.04
         permissions:
             contents: write     # the release
             id-token: write     # the attestation
             attestations: write
-        steps:
-            - uses: actions/checkout@v7
-
-            - name: Install clang
-              run: sudo apt-get update && sudo apt-get install -y clang lld
-
-            - uses: bazel-contrib/setup-bazel@0.15.0
-              with:
-                  bazelisk-cache: true
-                  repository-cache: true
-
-            - name: Build
-              run: bazel build -c opt //:snowflake
-
-            # The commit of the SDK in MODULE.bazel
-            - id: sign
-              uses: dbdcx/dbdc-extension-sdk/.github/actions/sign-extension@<commit>
-              with:
-                  files: |
-                      wasm32-wasip1 bazel-bin/snowflake.wasm
-
-            - id: token
-              uses: actions/create-github-app-token@v3
-              with:
-                  app-id: ${{ vars.REGISTRY_APP_ID }}
-                  private-key: ${{ secrets.REGISTRY_APP_KEY }}
-                  owner: dbdcx
-                  repositories: dbdc-extension-registry
-
-            - uses: dbdcx/dbdc-extension-sdk/.github/actions/register-extension@<commit>
-              with:
-                  variants: ${{ steps.sign.outputs.variants }}
-                  manifest: ${{ steps.sign.outputs.manifest }}
-                  token: ${{ steps.token.outputs.token }}
+        uses: dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml@<commit>
+        with:
+            extension: snowflake
+            release: true
 ```
+
+Registering a release is to be a job of the workflow too, once the registry exists: it opens a pull request on the
+registry that adds the entry `extensions/<name>/<version>.json`, with the repository and the commit, the manifest, and
+the variants. The pull request shows the functions and the examples, so the maintainer reads them. It needs a token
+that may push branches to the registry and open pull requests on it, e.g. of a GitHub App of the organization. As the
+attestations name the workflow that signed them, the registry can then require `extension.yml` of the SDK as the
+signer (`--signer-workflow`), not any workflow of the repository.
 
 ## In The Registry
 
@@ -233,9 +228,11 @@ repository and commit built the file, and its maintainers, who decide which repo
 attestation without the registry:
 `gh attestation verify dbdcx-snowflake-wasm32-wasip1.wasm --repo dbdcx/snowflake`.
 
-The attestation does not say what the workflow did: a repository that is compromised can build and sign anything. A
-reusable workflow of the SDK that builds the file itself would let the registry require that workflow as the signer
-(`--signer-workflow`).
+The attestation does not say what the workflow did: a repository that is compromised can build and sign anything. The
+attestations of releases name `extension.yml` of the SDK as the workflow that signed them, so the registry can require
+it (`--signer-workflow dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml`): then no other workflow of a
+repository can sign files for the registry. What the workflow builds is still the repository's code and its BUILD
+files.
 
 ## Alternatives
 

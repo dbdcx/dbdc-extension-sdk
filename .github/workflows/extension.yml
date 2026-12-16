@@ -1,0 +1,116 @@
+name: Extension
+
+# The workflow of an extension in a repository of its own, which calls it with the commit of the SDK in its MODULE.bazel:
+#
+#     jobs:
+#         build:
+#             uses: dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml@<commit>
+#             with:
+#                 extension: xlsx
+#
+# It tests the repository, builds the extension //:<extension> with -c opt and makes the files of a release with the
+# manifest tool: dbdcx-<name>-wasm32-wasip1.wasm and its Brotli, .wasm.br. A push to main keeps them as artifacts of
+# its run, a pull request only tests, and with `release: true`, on a tag v<version> of the manifest, it attests their
+# provenance with GitHub and attaches them to the release of the tag. A release needs the permissions `contents: write`,
+# `id-token: write` and `attestations: write`. docs/design/publishing.md describes the whole flow.
+#
+# What it needs of the SDK, the WebKit libraries and the manifest tool, it runs with Bazel from @dbdcx, the commit of
+# MODULE.bazel: a reusable workflow cannot name its own commit.
+
+on:
+    workflow_call:
+        inputs:
+            extension:
+                description: 'The name of the dbdcx_rust or dbdcx_cc target in the root package, e.g. xlsx'
+                required: true
+                type: string
+            release:
+                description: 'Whether to publish the release of the tag'
+                default: false
+                type: boolean
+
+jobs:
+    extension:
+        name: Extension
+        # The WebKit of the SDK's browser tests is the build for Ubuntu 26.04
+        runs-on: ubuntu-26.04
+        timeout-minutes: 60
+        # A new push to a pull request cancels the run of the one before
+        concurrency:
+            group: extension-${{ github.ref }}
+            cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+        steps:
+            # Repositories of extensions have SHA-256 commits, which checkout v5 cannot check out
+            - uses: actions/checkout@v7
+
+            - name: Update the package lists
+              run: sudo apt-get update
+
+            # Host C/C++ (flatc of the SDK) builds with clang (.bazelrc)
+            - name: Install clang
+              run: sudo apt-get install -y clang lld
+
+            # Bazelisk reads .bazelversion. One disk cache for every run of the repository, so a release reuses what
+            # the builds of main built with -c opt
+            - uses: bazel-contrib/setup-bazel@0.15.0
+              with:
+                  bazelisk-cache: true
+                  disk-cache: extension
+                  repository-cache: true
+
+            - name: Install WebKit libraries
+              run: bazel run @dbdcx//bazel:install_webkit_libraries
+
+            # The native test host, Chromium, Firefox and WebKit, and the tests of the repository
+            - name: Test
+              run: bazel test //...
+
+            - name: Build
+              if: github.event_name != 'pull_request'
+              run: bazel build -c opt //:${{ inputs.extension }}
+
+            # The files of a release, named after the manifest; on a tag, its version must be that of the tag
+            - name: Package
+              if: github.event_name != 'pull_request'
+              env:
+                  EXTENSION: ${{ inputs.extension }}
+                  TAG: ${{ inputs.release && github.ref_name || '' }}
+              run: |
+                  bazel run --noshow_progress @dbdcx//packages/dbdcx-manifest:manifest -- package "$PWD/dist" \
+                      ${TAG:+--tag "$TAG"} "wasm32-wasip1=$(realpath "bazel-bin/$EXTENSION.wasm")"
+
+            # Not zipped, so a download is the file itself, named after it
+            - name: Upload the file
+              if: github.event_name == 'push' && !inputs.release
+              uses: actions/upload-artifact@v7
+              with:
+                  path: dist/*.wasm
+                  archive: false
+                  if-no-files-found: error
+
+            - name: Upload the file with Brotli
+              if: github.event_name == 'push' && !inputs.release
+              uses: actions/upload-artifact@v7
+              with:
+                  path: dist/*.wasm.br
+                  archive: false
+                  if-no-files-found: error
+
+            - name: Attest
+              if: inputs.release
+              uses: actions/attest-build-provenance@v4
+              with:
+                  subject-path: dist/*
+
+            # A release asset never changes: the upload fails when the release already has a file of that name
+            - name: Release
+              if: inputs.release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.ref_name }}
+              run: |
+                  if gh release view "$TAG" > /dev/null 2>&1; then
+                      gh release upload "$TAG" dist/*
+                  else
+                      gh release create "$TAG" dist/* --verify-tag --generate-notes
+                  fi

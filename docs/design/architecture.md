@@ -322,8 +322,8 @@ GitHub Actions, structured like dashql: trigger workflows (`on_pull_request.yml`
 call reusable ones (`build.yml`, `publish.yml`). `build.yml` runs `bazel test //...` on Ubuntu 26.04 with the system
 libraries of WebKit: lint, the SDKs, the native test host and the browser tests in all three browsers. Toolchain
 versions are pinned in `MODULE.bazel`, so CI only needs Bazel. Tags publish the crates, the CLI binaries and the C++
-package. Extensions publish their versions to the registry with the actions `sign-extension` and
-`register-extension` (see [publishing](publishing.md)).
+package. Extensions build, test and publish their versions with the reusable workflow `extension.yml` of the SDK (see
+[publishing](publishing.md)).
 
 ## Roadmap
 

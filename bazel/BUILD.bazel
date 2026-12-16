@@ -63,3 +63,11 @@ sh_binary(
     args = ["$(rootpath :wasi_clang_format)"],
     data = [":wasi_clang_format"],
 )
+
+# Installs the system libraries of the WebKit of the browser tests on Ubuntu 26.04: the CI of the SDK runs the script,
+# that of extensions (.github/workflows/extension.yml) bazel run @dbdcx//bazel:install_webkit_libraries
+sh_binary(
+    name = "install_webkit_libraries",
+    srcs = ["install_webkit_libraries.sh"],
+    visibility = ["//visibility:public"],
+)

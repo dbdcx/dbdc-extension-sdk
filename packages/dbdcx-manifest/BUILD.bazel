@@ -10,6 +10,7 @@ rust_library(
     deps = [
         "//spec:schemas",
         "@crates//:anyhow",
+        "@crates//:brotli",
         "@crates//:flatbuffers",
         "@crates//:serde",
         "@crates//:toml",
@@ -20,11 +21,15 @@ rust_library(
 rust_test(
     name = "unit_test",
     crate = ":dbdcx_manifest",
-    deps = ["@crates//:wasm-encoder"],
+    deps = [
+        "@crates//:wasm-encoder",
+        "@crates//:wit-component",
+        "@crates//:wit-parser",
+    ],
 )
 
 # Writes the manifest of dbdcx.toml into the component of an extension (dbdcx_rust and dbdcx_cc of //bazel:defs.bzl),
-# and prints the manifest of an extension
+# prints the manifest of an extension, and makes the files of its releases (.github/workflows/extension.yml)
 rust_binary(
     name = "manifest",
     srcs = ["main.rs"],

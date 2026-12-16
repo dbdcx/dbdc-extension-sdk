@@ -365,6 +365,83 @@ pub fn read(component: &[u8]) -> Result<(Manifest, String)> {
     Ok((manifest, contract))
 }
 
+/// Files by their name.
+pub type Files = Vec<(String, Vec<u8>)>;
+
+/// The targets of the registry: a component of a module with a 32-bit or with a 64-bit memory.
+pub const TARGETS: [&str; 2] = ["wasm32-wasip1", "wasm64-wasip1"];
+
+/// The files of a release of an extension: of every variant, `dbdcx-<name>-<target>.wasm` and its Brotli,
+/// `dbdcx-<name>-<target>.wasm.br`. The variants must have the same manifest and the memory of their target, and a tag
+/// must be `v<version>` of the manifest.
+pub fn package(variants: &[(String, Vec<u8>)], tag: Option<&str>) -> Result<(Manifest, Files)> {
+    let mut manifest: Option<Manifest> = None;
+    let mut files = Vec::new();
+    let mut targets = HashSet::new();
+    for (target, component) in variants {
+        if !TARGETS.contains(&target.as_str()) {
+            bail!("{target} is not a target of the registry: {}", TARGETS.join(", "));
+        }
+        if !targets.insert(target) {
+            bail!("{target} has more than one file");
+        }
+        let (read, _) = read(component).with_context(|| format!("the file of {target}"))?;
+        let memory64 = memory64(Parts::of(component)?.code.context("the component has no core module")?)?;
+        if memory64 != (target == "wasm64-wasip1") {
+            bail!(
+                "the file of {target} has a {}-bit memory",
+                if memory64 { 64 } else { 32 }
+            );
+        }
+        match &manifest {
+            None => manifest = Some(read),
+            Some(first) if *first != read => {
+                bail!("the file of {target} has another manifest than the variants before it")
+            }
+            Some(_) => {}
+        }
+        let name = format!(
+            "dbdcx-{}-{target}.wasm",
+            manifest.as_ref().map_or("", |manifest| &manifest.name)
+        );
+        files.push((format!("{name}.br"), brotli(component)?));
+        files.push((name, component.clone()));
+    }
+    let manifest = manifest.context("no files")?;
+    if let Some(tag) = tag.filter(|tag| *tag != format!("v{}", manifest.version)) {
+        bail!(
+            "the tag is {tag}, but the manifest is of version {0}: its tag is v{0}",
+            manifest.version
+        );
+    }
+    files.sort();
+    Ok((manifest, files))
+}
+
+/// Whether the memory of a module has 64-bit addresses.
+fn memory64(module: &[u8]) -> Result<bool> {
+    for payload in Parser::new(0).parse_all(module) {
+        if let Payload::MemorySection(memories) = payload?
+            && let Some(memory) = memories.into_iter().next()
+        {
+            return Ok(memory?.memory64);
+        }
+    }
+    bail!("the module defines no memory")
+}
+
+/// Brotli of the highest quality, with the largest window that browsers decode, 16 MiB.
+fn brotli(bytes: &[u8]) -> Result<Vec<u8>> {
+    let parameters = brotli::enc::BrotliEncoderParams {
+        quality: 11,
+        lgwin: 24,
+        ..Default::default()
+    };
+    let mut compressed = Vec::new();
+    brotli::BrotliCompress(&mut &bytes[..], &mut compressed, &parameters)?;
+    Ok(compressed)
+}
+
 /// Checks that the functions of the manifest are those that the code module registers.
 pub fn check_registrations(manifest: &Manifest, code: &[u8]) -> Result<()> {
     let mut registered = BTreeSet::new();
@@ -679,6 +756,94 @@ statements = ["SELECT 2"]
             check_registrations(&manifest, &wasm_encoder::Module::new().finish()).unwrap_err()
         );
         assert!(error.contains("does not list its functions"), "{error}");
+        Ok(())
+    }
+
+    /// A component of a world with one table function, `read_sheet`, and its manifest, whose name is `sheets`.
+    fn component(memory64: bool) -> Result<Vec<u8>> {
+        let mut resolve = wit_parser::Resolve::default();
+        let package = resolve.push_str(
+            "world.wit",
+            "package dbdcx:functions@0.1.0; interface table-function { run: func(); } world extension { export table-function; }",
+        )?;
+        let world = resolve.select_world(&[package], Some("extension"))?;
+        let index = if memory64 {
+            wit_component::IndexType::I64
+        } else {
+            wit_component::IndexType::I32
+        };
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world,
+            wit_parser::ManglingAndAbi::Legacy(wit_parser::LiftLowerAbi::Sync),
+            index,
+        );
+        // The registrations that the SDKs record
+        use wasm_encoder::Section as _;
+        wasm_encoder::CustomSection {
+            name: REGISTERED_SECTION.into(),
+            data: b"table read_sheet\n".as_slice().into(),
+        }
+        .append_to(&mut module);
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world,
+            wit_component::StringEncoding::UTF8,
+            false,
+        )?;
+        let component = wit_component::ComponentEncoder::default().module(&module)?.encode()?;
+        let manifest = Manifest::parse(
+            r#"
+name = "sheets"
+title = "Sheets"
+description = "Reads sheets."
+version = "1.2.0"
+
+[[functions]]
+name = "read_sheet"
+kind = "table"
+description = "Reads a sheet."
+"#,
+        )?;
+        embed(&manifest, &component)
+    }
+
+    #[test]
+    fn packages_the_files_of_a_release() -> Result<()> {
+        let file = component(false)?;
+        let (manifest, files) = package(&[("wasm32-wasip1".to_string(), file.clone())], Some("v1.2.0"))?;
+        assert_eq!(manifest.name, "sheets");
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["dbdcx-sheets-wasm32-wasip1.wasm", "dbdcx-sheets-wasm32-wasip1.wasm.br"]
+        );
+        let mut decompressed = Vec::new();
+        brotli::BrotliDecompress(&mut files[1].1.as_slice(), &mut decompressed)?;
+        assert_eq!(decompressed, file);
+        assert!(files[1].1.len() < file.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_release_has_the_tag_of_its_version_and_targets_of_its_memory() -> Result<()> {
+        let file = component(false)?;
+        let error = format!(
+            "{:#}",
+            package(&[("wasm32-wasip1".to_string(), file.clone())], Some("v1.3.0")).unwrap_err()
+        );
+        assert!(error.contains("its tag is v1.2.0"), "{error}");
+        let error = format!(
+            "{:#}",
+            package(&[("wasm64-wasip1".to_string(), file.clone())], None).unwrap_err()
+        );
+        assert!(error.contains("has a 32-bit memory"), "{error}");
+        let error = format!(
+            "{:#}",
+            package(&[("wasm32-wasip2".to_string(), file)], None).unwrap_err()
+        );
+        assert!(error.contains("not a target of the registry"), "{error}");
         Ok(())
     }
 

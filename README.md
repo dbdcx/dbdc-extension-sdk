@@ -170,7 +170,7 @@ async def probe(table, worker):
 
 The repository builds with [Bazel](https://bazel.build), which downloads the toolchains and the browsers. On Linux it
 also needs an installed clang and lld, with the sanitizers (`libclang-rt-dev`) for the tests of the C++ SDK, and the
-[libraries of WebKit](.github/actions/install-webkit-libraries) for the browser tests.
+[libraries of WebKit](bazel/install_webkit_libraries.sh) for the browser tests.
 
 ```
 bazel test //...                                    # natively, and in Chromium, Firefox and WebKit

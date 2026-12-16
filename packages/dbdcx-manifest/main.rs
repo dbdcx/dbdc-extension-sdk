@@ -3,9 +3,13 @@
 //! - `manifest embed <dbdcx.toml> <component> <output>` writes the manifest into the component, after checking it and
 //!   that its functions are those that the extension registers. `dbdcx_rust` and `dbdcx_cc` run it.
 //! - `manifest print <extension>` prints the manifest of an extension as JSON, with the version of its contract.
+//! - `manifest package <directory> [--tag <tag>] <target>=<file>…` writes the files of a release of an extension into
+//!   the directory, `dbdcx-<name>-<target>.wasm` and their Brotli `.wasm.br`, after checking that the variants have the
+//!   same manifest and the memory of their target, and that the tag is `v<version>` of the manifest. The workflow of
+//!   extensions runs it (.github/workflows/extension.yml).
 
 use anyhow::{Context, Result, bail};
-use dbdcx_manifest::{Manifest, embed, read};
+use dbdcx_manifest::{Manifest, embed, package, read};
 use serde::Serialize;
 
 /// The manifest of an extension, as `manifest print` prints it.
@@ -33,6 +37,30 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&Printed { manifest, contract })?);
             Ok(())
         }
-        _ => bail!("usage: manifest embed <dbdcx.toml> <component> <output> | manifest print <extension>"),
+        [command, directory, rest @ ..] if command == "package" => {
+            let (tag, files) = match rest {
+                [flag, tag, files @ ..] if flag == "--tag" => (Some(tag.as_str()), files),
+                files => (None, files),
+            };
+            let mut variants = Vec::new();
+            for file in files {
+                let (target, path) = file
+                    .split_once('=')
+                    .with_context(|| format!("{file} is not <target>=<file>"))?;
+                variants.push((target.to_string(), read_file(&path.to_string())?));
+            }
+            let (_, packaged) = package(&variants, tag)?;
+            std::fs::create_dir_all(directory).with_context(|| directory.clone())?;
+            for (name, bytes) in packaged {
+                let path = std::path::Path::new(directory).join(&name);
+                std::fs::write(&path, bytes).with_context(|| path.display().to_string())?;
+                println!("{name}");
+            }
+            Ok(())
+        }
+        _ => bail!(
+            "usage: manifest embed <dbdcx.toml> <component> <output> | manifest print <extension> | manifest package \
+             <directory> [--tag <tag>] <target>=<file>..."
+        ),
     }
 }
