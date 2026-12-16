@@ -44,10 +44,11 @@ jobs:
         # The WebKit of the SDK's browser tests is the build for Ubuntu 26.04
         runs-on: ubuntu-26.04
         timeout-minutes: 60
-        # A new push to a pull request cancels the run of the one before
+        # A new push to a pull request cancels the run of the one before. Every other run has a group of its own: in a
+        # group, GitHub also cancels a waiting run when another one comes, and a release needs the build of its commit
         concurrency:
-            group: extension-${{ github.ref }}
-            cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+            group: extension-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+            cancel-in-progress: true
         steps:
             # Repositories of extensions have SHA-256 commits, which checkout v5 cannot check out
             - uses: actions/checkout@v7
