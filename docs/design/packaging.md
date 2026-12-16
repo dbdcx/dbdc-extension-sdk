@@ -121,7 +121,7 @@ host instantiates the extension once, and creates its resources with the classes
   worker, so the instance worker posts a message and waits with `Atomics.wait` until the host worker answers. The page
   must be cross-origin isolated (COOP and COEP headers) for that.
 - **Streaming compilation.** The test host loads the extension with `loadStreaming(fetch(url))`, which compiles the
-  code module while it downloads.
+  code module while it downloads, once: its instance workers get the compiled module.
 - **Values.** jco gives variants as `{tag, val}`, records as objects with fields in camel case, options as the value or
   `undefined`, `list<u8>` as `Uint8Array`, 64 bits as bigints, and the error of a `result` that an import returns as an
   exception with a `payload`.

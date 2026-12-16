@@ -1,7 +1,7 @@
 // An instance worker: one instance of the extension, run by @dbdcx/loader, in a thread of its own. The host worker
 // creates its resources, calls their functions and drops them, one call at a time.
 
-import { loadStreaming } from '@dbdcx/loader';
+import { fromModule } from '@dbdcx/loader';
 
 import { errorText } from './errors';
 import { type FromInstance, LENGTH, Outcome, type ToInstance, type WorkerScope, YIELD_FLAG, decode } from './protocol';
@@ -94,10 +94,9 @@ function imports(channel: SharedArrayBuffer, data: SharedArrayBuffer): Record<st
     return interfaces;
 }
 
-/// Loads the component of the extension and instantiates it, with WASI of @dbdcx/loader.
+/// Instantiates the code module of the extension, which the host worker compiled, with WASI of @dbdcx/loader.
 async function instantiate(message: Extract<ToInstance, { type: 'init' }>): Promise<Exports> {
-    // Compiled while it downloads
-    const extension = await loadStreaming(fetch(message.url));
+    const extension = await fromModule(message.module);
     return (await extension.instantiate(imports(message.channel, message.data))) as unknown as Exports;
 }
 

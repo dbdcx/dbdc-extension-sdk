@@ -7,7 +7,7 @@ load("@npm//:vite/package_json.bzl", vite_bin = "bin")
 load("//bazel:browser_test.bzl", "browser_test")
 
 # The browser test host: TypeScript (src/) around the host module (host/), with Mocha tests (test/) in a Vite site. The
-# instance workers run the extensions with @dbdcx/loader, as npm has it
+# host worker loads the extensions with @dbdcx/loader, as npm has it, and the instance workers run them
 
 LOADER = "//packages/dbdcx-loader:package"
 

@@ -2,6 +2,8 @@
 // its own, with a memory of its own. Calls are promises, so calls on different instances run in parallel. The functions
 // of the host that the extension imports arrive here as messages and go into the host module.
 
+import { loadStreaming } from '@dbdcx/loader';
+
 import {
     CHANNEL_BYTES,
     type Create,
@@ -100,10 +102,10 @@ class InstanceWorker {
         this.pending.clear();
     }
 
-    init(url: string) {
+    init(module: WebAssembly.Module) {
         return new Promise<FromInstance>((resolve, reject) => {
             this.ready = { resolve, reject };
-            const message: ToInstance = { type: 'init', url, channel: this.channel, data: this.data };
+            const message: ToInstance = { type: 'init', module, channel: this.channel, data: this.data };
             this.worker.postMessage(message);
         });
     }
@@ -158,15 +160,16 @@ export class Engine {
         private readonly trigger: YieldTrigger,
     ) {}
 
-    /// Loads the extension, the URL of its component, in an instance worker for each instance.
+    /// Loads the extension, the URL of its component, and sends its code module to an instance worker for each
+    /// instance: it is compiled once, while it downloads.
     static async create(
         url: string,
         host: HostModule,
         options: { instances: number; base: string; gateRequests?: number; yieldWhenRunning?: number },
     ): Promise<Engine> {
-        const component = new URL(url, self.location.href).href;
+        const { module } = await loadStreaming(fetch(new URL(url, self.location.href)));
         const workers = Array.from({ length: options.instances }, (_, index) => new InstanceWorker(host, index));
-        await Promise.all(workers.map(worker => worker.init(component)));
+        await Promise.all(workers.map(worker => worker.init(module)));
         const gate = new Gate(options.gateRequests ?? 0);
         const trigger = new YieldTrigger(options.yieldWhenRunning ?? 0);
         return new Engine(workers, options.base, gate, trigger);

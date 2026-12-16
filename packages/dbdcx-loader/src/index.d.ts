@@ -31,5 +31,11 @@ export declare function load(bytes: BufferSource): Promise<DBDCExtension>;
  */
 export declare function loadStreaming(source: Response | PromiseLike<Response>): Promise<DBDCExtension>;
 
+/**
+ * The extension of a code module that is already compiled, such as the `module` of an extension that was posted to a
+ * worker.
+ */
+export declare function fromModule(module: WebAssembly.Module): Promise<DBDCExtension>;
+
 /** The version of the contract in the names of a code module's imports and exports of dbdcx interfaces. */
 export declare function contractOf(module: WebAssembly.Module): string;

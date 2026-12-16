@@ -107,9 +107,11 @@ The browser test host maps the same model onto Web Workers:
   Waiting is allowed in workers, never on the page's main thread.
 - The host worker keeps a reference to every instance worker until it terminates it. Firefox may collect a worker that
   only its own pending calls refer to, and those calls then never complete.
-- The instance workers load the extension with `loadStreaming` of `@dbdcx/loader`, asynchronously. An earlier host
-  compiled synchronously because WebKit failed to wake an idle worker when `WebAssembly.compile` was done; the WebKit
-  suites now pass repeatedly without that, but a WebKit worker that hangs after loading is the first thing to suspect.
+- The host worker loads the extension once, with `loadStreaming` of `@dbdcx/loader`, and posts its code module to
+  every instance worker, which gets the extension back with `fromModule`, without compiling it again. An earlier host
+  compiled synchronously in each instance worker because WebKit failed to wake an idle worker when
+  `WebAssembly.compile` was done; the WebKit suites now pass repeatedly without that, but a WebKit worker that hangs
+  after loading is the first thing to suspect.
 - The page is cross-origin isolated (COOP and COEP headers), because the channels are `SharedArrayBuffer`s.
 - There is no preemption: `should-yield` and short calls are all a browser host has. Browsers also throttle timers
   in workers (WebKit heavily), so nothing may depend on them.

@@ -166,7 +166,7 @@ export async function load(bytes) {
         read ? { done: true } : ((read = true), { done: false, value: view }),
     );
     if (head.length < size) throw new Error('the component is truncated');
-    return extensionOf(await WebAssembly.compile(head));
+    return fromModule(await WebAssembly.compile(head));
 }
 
 /// Compiles an extension while it downloads: a response, or the promise of one, with its component. The sections of
@@ -185,11 +185,12 @@ export async function loadStreaming(source) {
         throw error;
     }
     const code = new Response(codeModuleStream(found, reader), { headers: { 'Content-Type': 'application/wasm' } });
-    return extensionOf(await WebAssembly.compileStreaming(code));
+    return fromModule(await WebAssembly.compileStreaming(code));
 }
 
-/// An extension of a compiled code module: its version, and the glue of it.
-async function extensionOf(module) {
+/// The extension of a code module that is already compiled, such as the `module` of an extension that was posted to a
+/// worker: its version, and the glue of it.
+export async function fromModule(module) {
     const contract = contractOf(module);
     return new DBDCExtension(contract, module, await glueOf(contract));
 }

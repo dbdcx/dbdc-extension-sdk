@@ -1,11 +1,12 @@
-// @dbdcx/loader in Node.js: every test extension loads, from bytes and streamed, and an instance gets the exports of
-// its interfaces. The functions of the host are stubs that no test calls.
+// @dbdcx/loader in Node.js: every test extension loads, from bytes, streamed and from its cloned code module, and an
+// instance gets the exports of its interfaces. The functions of the host are stubs that no test calls.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const { load, loadStreaming, contracts } = await import(pathToFileURL(resolve(process.env.DBDCX_LOADER, 'index.js')).href);
+const loader = pathToFileURL(resolve(process.env.DBDCX_LOADER, 'index.js'));
+const { load, loadStreaming, fromModule, contracts } = await import(loader.href);
 
 /// Any function or class by any name; calling one fails the test.
 const stubs = new Proxy(
@@ -63,13 +64,20 @@ assert.ok(contracts.length > 0, 'the package runs no contract');
 const paths = process.env.DBDCX_EXTENSIONS.split(' ');
 for (const path of paths) {
     const bytes = await readFile(path);
-    await check(path, await load(bytes));
+    const extension = await load(bytes);
+    await check(path, extension);
+    // The code module, cloned like a message to a worker
+    const module = structuredClone(extension.module);
+    const received = await fromModule(module);
+    assert.equal(received.module, module);
+    assert.equal(received.contract, extension.contract);
+    await check(path, received);
     // Streamed in chunks of 4 KiB, smaller than the rest of the component after the code module, and in a promise of
     // the response, like fetch gives
     const streamed = response(bytes, 4096);
     await check(path, await loadStreaming(Promise.resolve(streamed.response)));
     assert.ok(streamed.stream.read < bytes.length, `${path}: the rest of the component was downloaded`);
-    console.log(`${path}: contract ${(await load(bytes)).contract}`);
+    console.log(`${path}: contract ${extension.contract}`);
 }
 
 const bytes = await readFile(paths[0]);

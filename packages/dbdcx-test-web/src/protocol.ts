@@ -27,7 +27,7 @@ export type Create =
     | { resource: 'worker' | 'morsel-generator'; body: number; bytes: Uint8Array };
 
 export type ToInstance =
-    | { type: 'init'; url: string; channel: SharedArrayBuffer; data: SharedArrayBuffer }
+    | { type: 'init'; module: WebAssembly.Module; channel: SharedArrayBuffer; data: SharedArrayBuffer }
     | { type: 'create'; id: number; create: Create }
     | { type: 'call'; id: number; handle: number; resume: boolean }
     | { type: 'drop'; id: number; handle: number };

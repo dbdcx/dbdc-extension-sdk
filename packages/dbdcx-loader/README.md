@@ -23,6 +23,10 @@ const planner = new instance.tableFunction.Planner(metadata);
 `loadStreaming` compiles the code module of the extension while it downloads, and does not download the rest of the
 component after it; `load` takes the bytes of the component.
 
+An extension is compiled once for several workers: post `extension.module` to each of them, and `fromModule(module)`
+there gives the extension again, without compiling it. Each worker then instantiates it with its own functions of the
+host; every instance has a memory and a WASI of its own.
+
 `contracts` lists the versions of the contract that this release runs. The host implements the interfaces of
 `dbdcx:runtime` and `dbdcx:functions` for each of them; the WIT and the documents of every version are in the
 [SDK](https://github.com/dbdcx/dbdc-extension-sdk) (`spec/released/<version>/`, `docs/contract/`).
