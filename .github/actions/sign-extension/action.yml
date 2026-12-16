@@ -1,0 +1,102 @@
+name: 'Sign an extension'
+description: 'Attest the provenance of the files of an extension with GitHub and attach them to the release of its tag'
+
+# Reads the manifest of every file with the manifest tool of the SDK, so the job needs Bazel and the SDK as the module
+# dbdcx, as for building the files. The files are named dbdcx-<name>-<target>.wasm, with the name of their manifest, and
+# the tag must be v<version> of their manifest. GitHub signs their attestation with Sigstore: anyone can verify that a
+# file was built by a workflow of this repository at this commit, with
+# `gh attestation verify <file> --repo <owner>/<repository>`.
+#
+# The job needs the permissions `contents: write` for the release, and `id-token: write` and `attestations: write` for
+# the attestation. Private repositories need GitHub Enterprise Cloud for attestations. docs/design/publishing.md
+# describes the whole flow.
+inputs:
+  files:
+    description: 'A line `<target> <path>` for every variant of the extension, e.g. `wasm32-wasip1 bazel-bin/xlsx.wasm`'
+    required: true
+  tag:
+    description: 'The tag of the release, v<version> of the manifest'
+    default: ${{ github.ref_name }}
+  manifest-tool:
+    description: 'The Bazel target of the manifest tool of the SDK'
+    default: '@dbdcx//packages/dbdcx-manifest:manifest'
+
+outputs:
+  variants:
+    description: 'For every target, where the release has the file and its SHA-256 digest: {"<target>": {"url", "sha256"}}'
+    value: ${{ steps.prepare.outputs.variants }}
+  manifest:
+    description: 'The manifest of the files as JSON, as `manifest print` prints it'
+    value: ${{ steps.prepare.outputs.manifest }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Read the manifests and name the files
+      id: prepare
+      shell: bash
+      env:
+        FILES: ${{ inputs.files }}
+        TAG: ${{ inputs.tag }}
+        TOOL: ${{ inputs.manifest-tool }}
+      run: |
+        set -euo pipefail
+        directory="$RUNNER_TEMP/dbdcx-extension"
+        rm -rf "$directory" && mkdir "$directory"
+        manifest=''
+        variants='{}'
+        while read -r target path; do
+          [ -n "$target" ] || continue
+          case "$target" in
+            wasm32-wasip1 | wasm64-wasip1) ;;
+            *) echo "::error::$target is not a target of the registry: wasm32-wasip1, wasm64-wasip1"; exit 1 ;;
+          esac
+          if [ "$(jq --arg target "$target" 'has($target)' <<< "$variants")" = true ]; then
+            echo "::error::$target is named twice"
+            exit 1
+          fi
+          # The manifest in the file, which also checks that it has one
+          printed=$(bazel run --noshow_progress "$TOOL" -- print "$(realpath "$path")" | jq -c .)
+          if [ -z "$manifest" ]; then
+            manifest=$printed
+          elif [ "$printed" != "$manifest" ]; then
+            echo "::error::$path has another manifest than the variants before it"
+            exit 1
+          fi
+          asset="dbdcx-$(jq -r .name <<< "$manifest")-$target.wasm"
+          cp "$path" "$directory/$asset"
+          variants=$(jq -c --arg target "$target" --arg sha256 "$(sha256sum "$path" | cut -d ' ' -f 1)" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$asset" \
+            '.[$target] = {url: $url, sha256: $sha256}' <<< "$variants")
+        done <<< "$FILES"
+        if [ -z "$manifest" ]; then
+          echo "::error::no files"
+          exit 1
+        fi
+        version=$(jq -r .version <<< "$manifest")
+        if [ "$TAG" != "v$version" ]; then
+          echo "::error::the tag is $TAG, but the manifest is of version $version: its tag is v$version"
+          exit 1
+        fi
+        echo "directory=$directory" >> "$GITHUB_OUTPUT"
+        echo "variants=$variants" >> "$GITHUB_OUTPUT"
+        echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
+
+    - name: Attest the provenance of the extension
+      uses: actions/attest-build-provenance@v4
+      with:
+        subject-path: ${{ steps.prepare.outputs.directory }}/*.wasm
+
+    # A release asset never changes: the upload fails when the release already has a file of that name
+    - name: Attach the extension to the release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          gh release upload "$TAG" "$DIRECTORY"/*.wasm --repo "$GITHUB_REPOSITORY"
+        else
+          gh release create "$TAG" "$DIRECTORY"/*.wasm --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        fi
