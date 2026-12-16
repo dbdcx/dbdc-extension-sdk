@@ -11,3 +11,15 @@ jobs:
         uses: ./.github/workflows/build.yml
         with:
             commit: ${{ github.sha }}
+
+    # A build of main of @dbdcx/loader under the npm tag next, after the tests passed
+    publish-loader:
+        name: Publish @dbdcx/loader
+        needs: build
+        permissions:
+            contents: read
+            id-token: write
+        uses: ./.github/workflows/publish_loader.yml
+        with:
+            commit: ${{ github.sha }}
+            channel: next

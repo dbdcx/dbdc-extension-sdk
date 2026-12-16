@@ -1,0 +1,71 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
+
+# The versions of the contract (docs/design/versioning.md): the reference components of @dbdcx/loader, and the check of
+# an extension against its version
+genrule(
+    name = "contracts_rs",
+    srcs = ["//spec:contracts"],
+    outs = ["contracts.rs"],
+    cmd = "$(execpath contracts.sh) $@ $(SRCS)",
+    tools = ["contracts.sh"],
+)
+
+CONTRACT_DEPS = [
+    "@crates//:anyhow",
+    "@crates//:wasm-encoder",
+    "@crates//:wasmparser",
+    "@crates//:wit-component",
+    "@crates//:wit-parser",
+]
+
+rust_binary(
+    name = "contract",
+    srcs = [
+        "contract.rs",
+        ":contracts_rs",
+    ],
+    compile_data = ["@wasi_preview1_adapter//file"],
+    crate_root = "contract.rs",
+    rustc_env = {"DBDCX_ADAPTER": "$(execpath @wasi_preview1_adapter//file)"},
+    visibility = ["//visibility:public"],
+    deps = CONTRACT_DEPS,
+)
+
+# The test extensions, in Rust and C++, that fit their version
+TEST_EXTENSIONS = [
+    "//packages/dbdcx-test-extensions/" + extension
+    for extension in [
+        "external_sources",
+        "inputs",
+        "lifecycle",
+        "logging",
+        "preemption",
+        "scheduler",
+        "settings",
+        "simple",
+    ]
+] + [
+    "//packages/dbdcx-test-extensions/cpp:" + extension
+    for extension in [
+        "external_sources",
+        "inputs",
+        "lifecycle",
+        "logging",
+        "preemption",
+        "scheduler",
+        "settings",
+        "simple",
+    ]
+]
+
+rust_test(
+    name = "contract_test",
+    crate = ":contract",
+    data = TEST_EXTENSIONS,
+    env = {"DBDCX_EXTENSIONS": " ".join(["$(rootpath %s)" % extension for extension in TEST_EXTENSIONS])},
+)
+
+rustfmt_test()
+
+clippy_test(deps = [":contract"])

@@ -1,5 +1,7 @@
-# The lockfiles of the crate universe declared in crates.MODULE.bazel: of Cargo, and of rules_rust
+# The lockfiles of the crate universes declared in crates.MODULE.bazel: of Cargo, and of rules_rust
 exports_files([
     "lock/Cargo.lock",
     "lock/cargo-bazel-lock.json",
+    "lock/wasm_tools/Cargo.lock",
+    "lock/wasm_tools/cargo-bazel-lock.json",
 ])

@@ -20,7 +20,7 @@ template <typename T> class FutureSet;
 
 namespace detail {
 
-/// Why a call returns before it is done: `wait` of spec/runtime/runtime.wit, in the same order.
+/// Why a call returns before it is done: `wait` of spec/current/runtime/runtime.wit, in the same order.
 struct Wait {
     enum Reason : uint8_t { Turn, Http, ExternalSource, Morsel };
     Reason reason;

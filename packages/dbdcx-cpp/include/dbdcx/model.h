@@ -12,7 +12,7 @@
 #include "dbdcx/external_sources.h"
 #include "dbdcx/schemas_generated.h"
 
-// The documents: metadata and descriptions (spec/functions/functions.fbs)
+// The documents: metadata and descriptions (spec/current/functions/functions.fbs)
 namespace dbdcx {
 
 /// What the progress of a call counts.

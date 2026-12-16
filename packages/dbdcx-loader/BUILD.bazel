@@ -1,0 +1,63 @@
+load("@aspect_bazel_lib//lib:run_binary.bzl", "run_binary")
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary", "js_test")
+
+# @dbdcx/loader: runs extensions in JavaScript with glue for each version of the contract (docs/design/versioning.md).
+# CI publishes the folder :package to npm (.github/workflows/publish_loader.yml)
+
+# The reference component of every released version, and of spec/ if it is a draft: <version>.wasm
+run_binary(
+    name = "references",
+    args = [
+        "references",
+        "$(RULEDIR)/references",
+    ],
+    out_dirs = ["references"],
+    tool = "//packages/dbdcx-loader-contract:contract",
+)
+
+js_binary(
+    name = "build",
+    data = ["//:node_modules/@bytecodealliance/jco"],
+    entry_point = "build.mjs",
+)
+
+js_run_binary(
+    name = "package",
+    srcs = [
+        "README.md",
+        "package.json",
+        "src/index.d.ts",
+        "src/index.js",
+        "src/wasi.js",
+        ":references",
+    ],
+    args = [
+        "$(rootpath :references)",
+        "$(rootpath README.md)",
+        "$(rootpath package.json)",
+        "$(rootpath src/index.d.ts)",
+        "$(rootpath src/index.js)",
+        "$(rootpath src/wasi.js)",
+    ],
+    out_dirs = ["package"],
+    tool = ":build",
+    visibility = ["//visibility:public"],
+)
+
+# The package in Node.js: every test extension loads and instantiates
+TEST_EXTENSIONS = [
+    "//packages/dbdcx-test-extensions/simple",
+    "//packages/dbdcx-test-extensions/cpp:simple",
+    "//packages/dbdcx-test-extensions/inputs",
+    "//packages/dbdcx-test-extensions/cpp:inputs",
+]
+
+js_test(
+    name = "node_test",
+    data = [":package"] + TEST_EXTENSIONS,
+    entry_point = "node_test.mjs",
+    env = {
+        "DBDCX_LOADER": "$(rootpath :package)",
+        "DBDCX_EXTENSIONS": " ".join(["$(rootpath %s)" % extension for extension in TEST_EXTENSIONS]),
+    },
+)

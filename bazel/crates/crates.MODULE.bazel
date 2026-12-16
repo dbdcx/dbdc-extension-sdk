@@ -4,19 +4,22 @@
 # @crates//:<name>. After editing a spec, repin: CARGO_BAZEL_REPIN=1 bazel build //...
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
 
-# Payloads (spec/*.fbs); must match the flatc of MODULE.bazel
+# Payloads (spec/current/*/*.fbs); must match the flatc of MODULE.bazel
 crate.spec(package = "flatbuffers", version = "=25.12.19")
 
-# The bindings of the interfaces (spec/*/*.wit): wit-bindgen with its macro in Rust, and the generator in //spec/bindgen
+# The bindings of the interfaces (spec/current/*/*.wit): wit-bindgen with its macro in Rust, and the generator in //spec/bindgen
 # for C and for hosts. They must have the same version
 crate.spec(package = "wit-bindgen", default_features = False, features = ["macros", "realloc"], version = "=0.64.0")
 crate.spec(package = "wit-bindgen-c", default_features = False, version = "=0.64.0")
 crate.spec(package = "wit-bindgen-core", version = "=0.64.0")
 crate.spec(package = "anyhow", version = "1")
 
-# The files of extensions (//packages/dbdcx-pack); the version that wit-bindgen uses
-crate.spec(package = "wit-component", version = "=0.264.0")
+# The reference components of the contract versions (//packages/dbdcx-loader-contract); the versions of wasm-tools
+# (@wasm_tools below) and of the wit-component that wit-bindgen uses
+crate.spec(package = "wit-component", features = ["dummy-module"], version = "=0.264.0")
 crate.spec(package = "wit-parser", version = "=0.264.0")
+crate.spec(package = "wasm-encoder", features = ["wasmparser"], version = "=0.264.0")
+crate.spec(package = "wasmparser", version = "=0.264.0")
 
 # Types and values: Arrow IPC streams (settings, arguments, input, output), in extensions and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")
@@ -86,3 +89,25 @@ crate.from_specs(
     ],
 )
 use_repo(crate, "crates")
+
+# wasm-tools, which makes the component of an extension's module (bazel/wasm.bzl), in a repository of its own: Cargo
+# unifies the features of a crate across a repository, and those of wasm-tools (e.g. `std` of log, through env_logger)
+# would change the code of extensions. Repin it like @crates.
+wasm_tools = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
+wasm_tools.spec(package = "wasm-tools", default_features = False, features = ["component"], version = "=1.264.0")
+wasm_tools.annotation(
+    crate = "wasm-tools",
+    gen_binaries = ["wasm-tools"],
+)
+wasm_tools.from_specs(
+    name = "wasm_tools",
+    cargo_lockfile = "//bazel/crates:lock/wasm_tools/Cargo.lock",
+    lockfile = "//bazel/crates:lock/wasm_tools/cargo-bazel-lock.json",
+    supported_platform_triples = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+    ],
+)
+use_repo(wasm_tools, "wasm_tools")

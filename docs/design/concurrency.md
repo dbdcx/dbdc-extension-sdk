@@ -97,17 +97,19 @@ waiting call blocks nothing and can be canceled safely.
 
 The browser test host maps the same model onto Web Workers:
 
-- jco transpiles the component at build time into core modules and the JavaScript that instantiates them.
+- `@dbdcx/loader` runs the component with glue that jco generated for its version of the contract
+  ([versioning](versioning.md)).
 - The **host worker** runs the host module (the scheduler) and owns the tables of HTTP and external sources.
-- Each **instance worker** runs one instance of the extension, with the WASI shim of `@bytecodealliance/preview2-shim`.
+- Each **instance worker** runs one instance of the extension, with the WASI of `@dbdcx/loader`.
 - A call is a message to an instance worker; calls in different workers run in parallel.
 - The extension's imports are synchronous, but the tables are in the host worker: the instance worker posts the call
   and waits with `Atomics.wait` on a small shared channel until the host worker has written the outcome into it.
   Waiting is allowed in workers, never on the page's main thread.
 - The host worker keeps a reference to every instance worker until it terminates it. Firefox may collect a worker that
   only its own pending calls refer to, and those calls then never complete.
-- The instance workers compile and instantiate the core modules synchronously, which is allowed in workers. WebKit can
-  fail to wake an idle worker when `WebAssembly.compile` is done; the worker then sleeps until another event arrives.
+- The instance workers load the extension with `loadStreaming` of `@dbdcx/loader`, asynchronously. An earlier host
+  compiled synchronously because WebKit failed to wake an idle worker when `WebAssembly.compile` was done; the WebKit
+  suites now pass repeatedly without that, but a WebKit worker that hangs after loading is the first thing to suspect.
 - The page is cross-origin isolated (COOP and COEP headers), because the channels are `SharedArrayBuffer`s.
 - There is no preemption: `should-yield` and short calls are all a browser host has. Browsers also throttle timers
   in workers (WebKit heavily), so nothing may depend on them.

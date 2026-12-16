@@ -2,7 +2,7 @@
 
 `dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1, `dbdcx_cc` a `cc_binary`
 for //bazel/platforms:wasm32_wasip1_cc. Both link an explicit memory maximum (runtime contract), and pack the module into
-the component `<name>.wasm` with dbdcx-pack (runtime contract, Artifact). BUILD files load them from defs.bzl.
+the component `<name>.wasm` with wasm-tools (runtime contract, Artifact). BUILD files load them from defs.bzl.
 """
 
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -12,12 +12,10 @@ _WASIP1 = Label("//bazel/platforms:wasm32_wasip1")
 _WASIP1_CC = Label("//bazel/platforms:wasm32_wasip1_cc")
 _DBDCX = Label("//packages/dbdcx-rust:dbdcx")
 _DBDCX_CC = Label("//packages/dbdcx-cpp:dbdcx")
-_PACK = Label("//packages/dbdcx-pack:pack")
+_WASM_TOOLS = Label("@wasm_tools//:wasm-tools__wasm-tools")
 _ADAPTER = Label("@wasi_preview1_adapter//file")
-_INTERFACES = [
-    Label("//spec:runtime/runtime.wit"),
-    Label("//spec:functions/functions.wit"),
-]
+_WIT = Label("//spec:wit")
+_WORLD = "dbdcx:functions/extension"
 _TRIPLE = "wasm32-wasip1"
 
 def _wasip1_transition_impl(_settings, _attr):
@@ -45,24 +43,46 @@ def _wasm_file(target):
     return files[0]
 
 def _pack(ctx):
-    """Makes a component of the module of `library`."""
+    """Makes a component of the module of `library`: wasm-tools embeds the world of the WIT into the module, also for
+    modules whose bindings do not carry it (C), and makes a component of it with the adapter of WASI preview 1, which
+    implements the functions of WASI preview 1 that the module imports with WASI 0.2. It validates the component."""
     module = _wasm_file(ctx.attr.library[0])
-    adapter = ctx.file._adapter
-    interfaces = ctx.files._interfaces
+    wit = ctx.files._wit
+    folder = [file for file in wit if file.basename == "functions.wit"][0].dirname
+    embedded = ctx.actions.declare_file(ctx.label.name + ".embedded.wasm")
+    ctx.actions.run(
+        executable = ctx.executable._wasm_tools,
+        arguments = ["component", "embed", folder, "--world", _WORLD, module.path, "-o", embedded.path],
+        inputs = [module] + wit,
+        outputs = [embedded],
+        mnemonic = "WasmToolsEmbed",
+        progress_message = "Embedding the world into %{label}",
+    )
     output = ctx.actions.declare_file(ctx.label.name + ".wasm")
     ctx.actions.run(
-        executable = ctx.executable._pack,
-        arguments = [module.path, adapter.path, output.path] + [file.path for file in interfaces],
-        inputs = [module, adapter] + interfaces,
+        executable = ctx.executable._wasm_tools,
+        arguments = [
+            "component",
+            "new",
+            embedded.path,
+            "--adapt",
+            "wasi_snapshot_preview1=" + ctx.file._adapter.path,
+            # The names of the adapter's functions and of the wiring add about 10 KB, for traces through the adapter
+            "--debug-names=false",
+            "-o",
+            output.path,
+        ],
+        inputs = [embedded, ctx.file._adapter],
         outputs = [output],
-        mnemonic = "DbdcxPack",
+        mnemonic = "WasmToolsComponent",
+        progress_message = "Making the component %{output}",
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
 
 _PACK_ATTRS = {
-    "_pack": attr.label(default = _PACK, executable = True, cfg = "exec"),
+    "_wasm_tools": attr.label(default = _WASM_TOOLS, executable = True, cfg = "exec"),
     "_adapter": attr.label(default = _ADAPTER, allow_single_file = True),
-    "_interfaces": attr.label_list(default = _INTERFACES, allow_files = True),
+    "_wit": attr.label(default = _WIT, allow_files = True),
 }
 
 def _rust_extension_impl(ctx):

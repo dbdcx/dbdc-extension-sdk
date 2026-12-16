@@ -38,8 +38,8 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     # The interfaces of the macro of wasmtime (src/lib.rs)
     compile_data = [
-        "//spec:runtime/runtime.wit",
-        "//spec:functions/functions.wit",
+        "//spec:current/runtime/runtime.wit",
+        "//spec:current/functions/functions.wit",
     ],
     crate_name = "dbdcx_test_native",
     crate_root = "src/lib.rs",

@@ -18,7 +18,7 @@ bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "rules_nodejs", version = "6.7.7")
 
-# flatc and the FlatBuffers runtimes of the payload schemas (spec/*/*.fbs)
+# flatc and the FlatBuffers runtimes of the payload schemas (spec/current/*/*.fbs)
 bazel_dep(name = "flatbuffers", version = "25.12.19.bcr.1")
 
 # Rust: host tools and tests, wasm32-wasip1 for extensions, wasm32-unknown-unknown for the browser host module.
@@ -45,8 +45,8 @@ register_toolchains("@rust_toolchains//:all")
 
 include("//bazel/crates:crates.MODULE.bazel")
 
-# The adapter of WASI preview 1 to WASI 0.2, of the Wasmtime of the native test host: //packages/dbdcx-pack makes a
-# component of an extension with it
+# The adapter of WASI preview 1 to WASI 0.2, of the Wasmtime of the native test host: wasm-tools makes the component of
+# an extension with it (bazel/wasm.bzl)
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 http_file(

@@ -9,7 +9,8 @@ document is the map of the SDK that implements them for Rust, C++ and later Go.
 
 | Layer | Shared by | Package |
 | --- | --- | --- |
-| Packing: a component of the module that the language built | every language | `dbdcx-pack` |
+| Packing: a component of the module that the language built | every language | `wasm-tools` (`bazel/wasm.bzl`) |
+| Contract versions: reference components, checks of extensions | every language | `dbdcx-loader-contract` |
 | Embedding the manifest, validation of extensions | every language | `dbdcx-cli`, planned |
 | Test hosts: the host side of the contracts, for tests and as an example (not a production host) | every language | `dbdcx-test-core`, `dbdcx-test-native`, `dbdcx-test-web` |
 | Guest side of the runtime contract: calls that wait, HTTP client, external sources | one language | inside each SDK (`dbdcx::runtime` in Rust) |
@@ -23,22 +24,24 @@ The production host is the SQL engine itself (C++), which implements the host si
 ## Repository
 
 ```
-spec/<area>/*.wit                interfaces: the functions of the extension and of the host
+spec/current/<area>/*.wit        interfaces: the functions of the extension and of the host
+spec/current/<area>/*.fbs        documents: manifest, metadata, descriptions (structure; types and values are Arrow)
+spec/released/<version>/         the released versions of current/, frozen (docs/design/versioning.md)
 spec/bindgen/                    the bindings in C of the WIT for the C++ SDK, which wit-bindgen generates
-spec/<area>/*.fbs                documents: manifest, metadata, descriptions (structure only; types and values are Arrow)
 docs/contract/<capability>/      normative contracts, versioned
 docs/design/                     how the SDK is built
 docs/agents/                     instructions for coding agents
 docs/reports/                    results of spikes and experiments
 packages/
-  dbdcx-pack/                    makes the component of an extension from its module, with the adapter of WASI
+  dbdcx-loader-contract/         the versions of the contract: reference components, checks of extensions
+  dbdcx-loader/                  @dbdcx/loader: runs extensions in JavaScript, with glue for every contract version
   dbdcx-test-core/               test host core in Rust: tables of what the extension asked for, coroutine scheduler
   dbdcx-test-native/             test host on wasmtime's component API: instances on blocking threads, preemption tests
-  dbdcx-test-web/                test host in browsers: TypeScript around jco, the host module (host/), Mocha tests
+  dbdcx-test-web/                test host in browsers: TypeScript, @dbdcx/loader, the host module (host/), Mocha tests
   dbdcx-test-extensions/         the extensions under test, one file for both test hosts
   dbdcx-rust/                    crate `dbdcx`
   dbdcx-cpp/                     the library `dbdcx` in C++23, on nanoarrow; later CMake files for it
-bazel/                           rules (defs.bzl: the public ones), platforms, crate universes, jco
+bazel/                           rules (defs.bzl: the public ones), platforms, crate universes
 ```
 
 Planned: `dbdcx-cli` (`dbdcx pack | validate | inspect | run`), `dbdcx-go` after the Go spike, reference extensions in
@@ -47,7 +50,7 @@ Planned: `dbdcx-cli` (`dbdcx pack | validate | inspect | run`), `dbdcx-go` after
 The repository builds with Bazel, like dashql: one build graph across languages and targets, with pinned toolchains
 (rules_rust with the wasm targets, wasi-sdk, flatc). `bazel/defs.bzl` holds the public rules. `dbdcx_rust` builds an
 extension `<name>.wasm` from Rust sources: a module for the platform `wasm32-wasip1`, with an explicit memory maximum,
-which `dbdcx-pack` makes a component. Host tests depend on the extensions as data. `dbdcx_cc` is the same for C++
+which `wasm-tools` makes a component. Host tests depend on the extensions as data. `dbdcx_cc` is the same for C++
 sources. Its toolchain is wasi-sdk (`bazel/wasi_toolchain.bzl`), for a platform of its own, `wasm32_wasip1_cc`, because
 rules_rust would link with it otherwise. `dbdcx_browser_test` runs the tests of
 an extension in browsers. Planned is `dbdcx_test`, which runs one set of tests natively and in browsers. Crates come
@@ -103,8 +106,8 @@ Each SDK implements the guest side of the contracts:
 
 - **Target.** A module for `wasm32-wasip1`, linked with `--max-memory=…`, without threads or a shared memory. The
   build tooling makes it a component of the world `dbdcx:functions/extension` (see [packaging](packaging.md)).
-- **Interfaces.** `wit-bindgen` generates the exports and imports from `spec/*/*.wit`: in Rust with its macro, in C++
-  as bindings in C, which `spec/bindgen` generates and adapts. `functions/interfaces.rs` implements the interfaces for
+- **Interfaces.** `wit-bindgen` generates the exports and imports from `spec/current/*/*.wit`: in Rust with its macro,
+  in C++ as bindings in C, which `spec/bindgen` generates and adapts. `functions/interfaces.rs` implements the interfaces for
   every extension, with one type per resource. The Canonical ABI copies lists and strings between the host and the
   instance, so the SDK works on its own memory only.
 - **State in the instance.** Every instance has a memory of its own: its allocator and its resources are there. What it
@@ -122,10 +125,10 @@ Each SDK implements the guest side of the contracts:
   format is up to the extension.
 - **Yielding.** The `HostContext` has `should_yield()`, which asks the host, and `yield_now()`. Extensions check it in
   their long loops; the SDK has none.
-- **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/*/*.fbs`, generated with a pinned
-  `flatc` per language: they grow with new versions, and tables can gain fields. The records of the WIT cannot, so a new
-  version of an interface adds functions, or is another interface. The FlatBuffers runtime is needed for Arrow IPC
-  anyway.
+- **Documents.** Metadata, descriptions and the manifest are FlatBuffers of `spec/current/*/*.fbs`, generated with a
+  pinned `flatc` per language: they grow with new versions, and tables can gain fields. The records of the WIT cannot,
+  so a new version of an interface adds functions, or is another interface. The FlatBuffers runtime is needed for Arrow
+  IPC anyway.
 - **Errors.** Expected failures are `failed` with a message. Panics in Rust abort (trap); C++ builds without exceptions.
 - **Reports.** The `Reporter` collects progress, metrics and status, and sends them with `report-metrics` before the
   next morsel, output or task, and at the end of a worker.
@@ -295,15 +298,16 @@ C++ has the same shapes and names. What differs:
 - **No timing.** Tests wait for conditions, not durations (see `AGENTS.md`): the test extensions in
   `dbdcx-test-extensions` spin until the host wants its thread back, which it does when enough of them run at once, and
   the mock HTTP of both test hosts holds responses until enough requests are in flight.
-- **Validation.** `dbdcx-pack` validates every component that it makes; `dbdcx validate` is planned.
+- **Validation.** `wasm-tools component new` validates every component that it makes; `contract check` checks that
+  an extension fits its contract version; `dbdcx validate` is planned.
 - **Native test host.** `dbdcx-test-native` runs the extension on wasmtime: the scheduler of `dbdcx-test-core` with
   instances in parallel and HTTP on tokio, `should-yield`, preemption with epoch interruption,
   deadlines, scalar functions, table inputs, waits of executors and workers, and cancellation. Most tests run the same
   call on one and on several instances.
 - **Browser test host.** `dbdcx-test-web` is a TypeScript package around the host module (`dbdcx-test-core` compiled to
-  wasm32 with wasm-bindgen). jco transpiles every extension at build time (`bazel/jco.bzl`). The page talks to a host
-  worker that runs the host module; the host worker starts one instance worker per instance of the extension, which
-  instantiates the transpiled component with the WASI shim of `@bytecodealliance/preview2-shim`. Calls are messages to
+  wasm32 with wasm-bindgen). The page talks to a host worker that runs the host module; the host worker starts one
+  instance worker per instance of the extension, which runs the component with `@dbdcx/loader`
+  ([versioning](versioning.md)), as other JavaScript hosts do. Calls are messages to
   the instance workers and run in parallel; the functions that the extension imports reach the host worker as
   synchronous calls (a message and `Atomics.wait` on a `SharedArrayBuffer`); HTTP goes through `fetch`, in the tests of
   the host to static pages. The tests (`test/`, Mocha with its HTML reporter) are a static Vite site with relative paths

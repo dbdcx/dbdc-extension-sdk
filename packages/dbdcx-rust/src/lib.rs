@@ -3,7 +3,7 @@
 //! The contracts in `docs/contract/` are normative. `runtime` implements the guest side of the runtime contract
 //! (calls that wait, HTTP, external sources, logging), `functions` the functions capability. Events for the
 //! log of the host go through [`runtime::logging`], also what the extension and its dependencies log with the macros of
-//! [`log`]. The interfaces are in `spec/*/*.wit`.
+//! [`log`]. The interfaces are in `spec/current/*/*.wit`.
 
 // Allowed only where the extension meets the host: the generated bindings and the names of exports
 #![deny(unsafe_code)]
@@ -12,7 +12,7 @@
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: ["../../spec/runtime/runtime.wit", "../../spec/functions/functions.wit"],
+        path: ["../../spec/current/runtime/runtime.wit", "../../spec/current/functions/functions.wit"],
         world: "dbdcx:functions/extension",
         generate_all,
         pub_export_macro: true,

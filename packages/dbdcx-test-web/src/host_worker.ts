@@ -9,7 +9,7 @@ import type { HostRequest, HostResponse, TableArgument, WorkerScope } from './pr
 const scope = self as unknown as WorkerScope<HostRequest, HostResponse>;
 const ready = load();
 
-/// Loads the host module. Compiled and instantiated synchronously, like the extension (engine.ts).
+/// Loads the host module, compiled and instantiated synchronously.
 async function load(): Promise<void> {
     const response = await fetch(new URL('../wasm/dbdcx_test_web_bg.wasm', import.meta.url));
     host.initSync({ module: await response.arrayBuffer() });

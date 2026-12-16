@@ -1,3 +1,4 @@
+load("@aspect_bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
@@ -10,15 +11,50 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# Every version of the contract: current/ and the released ones (released/<version>/), which are frozen
+# (docs/design/versioning.md)
+filegroup(
+    name = "contracts",
+    srcs = glob([
+        "current/runtime/runtime.*",
+        "current/functions/functions.*",
+        "released/*/runtime/runtime.*",
+        "released/*/functions/functions.*",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+# The WIT of current/ as a folder that wasm-tools reads: the functions package, and the runtime package in deps/
+copy_file(
+    name = "wit_functions",
+    src = "current/functions/functions.wit",
+    out = "wit/functions.wit",
+)
+
+copy_file(
+    name = "wit_runtime",
+    src = "current/runtime/runtime.wit",
+    out = "wit/deps/runtime.wit",
+)
+
+filegroup(
+    name = "wit",
+    srcs = [
+        ":wit_functions",
+        ":wit_runtime",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 genrule(
     name = "schemas_rust",
     srcs = [
-        "functions/functions.fbs",
-        "runtime/runtime.fbs",
+        "current/functions/functions.fbs",
+        "current/runtime/runtime.fbs",
     ],
     # One file with every namespace (--gen-all), so the functions code finds the runtime types
     outs = ["schemas_generated.rs"],
-    cmd = "$(execpath @flatbuffers//:flatc) --rust --gen-all --gen-object-api -o $(RULEDIR) $(location functions/functions.fbs) && mv $(RULEDIR)/functions_generated.rs $@",
+    cmd = "$(execpath @flatbuffers//:flatc) --rust --gen-all --gen-object-api -o $(RULEDIR) $(location current/functions/functions.fbs) && mv $(RULEDIR)/functions_generated.rs $@",
     tools = ["@flatbuffers//:flatc"],
 )
 
@@ -38,12 +74,12 @@ rust_library(
 genrule(
     name = "schemas_cc_generated",
     srcs = [
-        "functions/functions.fbs",
-        "runtime/runtime.fbs",
+        "current/functions/functions.fbs",
+        "current/runtime/runtime.fbs",
     ],
     # One file with every namespace, like for Rust
     outs = ["dbdcx/schemas_generated.h"],
-    cmd = "$(execpath @flatbuffers//:flatc) --cpp --cpp-std c++17 --gen-all -o $(RULEDIR) $(location functions/functions.fbs) && mv $(RULEDIR)/functions_generated.h $@",
+    cmd = "$(execpath @flatbuffers//:flatc) --cpp --cpp-std c++17 --gen-all -o $(RULEDIR) $(location current/functions/functions.fbs) && mv $(RULEDIR)/functions_generated.h $@",
     tools = ["@flatbuffers//:flatc"],
 )
 

@@ -1,4 +1,4 @@
-//! The interfaces `scalar-function` and `table-function` of `spec/functions/functions.wit`, for every [`Extension`].
+//! The interfaces `scalar-function` and `table-function` of `spec/current/functions/functions.wit`, for every [`Extension`].
 //! Both have the same shape: a planner, and an executor that returns one task after the other. Dropping a resource cancels
 //! its call.
 

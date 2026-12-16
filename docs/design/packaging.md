@@ -26,16 +26,18 @@ A component imports only the interfaces that it uses: an extension without HTTP 
 
 ```
 sources of the extension ──► wasm32-wasip1 ──► core module ──┐
-spec/*/*.wit ──────────────────────────────────────────────────┼─ dbdcx-pack ──► <name>.wasm
-wasi_snapshot_preview1.reactor.wasm ──────────────────────────┘
+spec/current/*/*.wit ────────────────────────────────────────┼─ wasm-tools ──► <name>.wasm
+wasi_snapshot_preview1.reactor.wasm ─────────────────────────┘
 ```
 
 1. The extension is compiled for `wasm32-wasip1`, without threads, with an explicit memory maximum
    (`max_memory_bytes`, 64 MiB by default). The bindings are generated from the WIT: in Rust by the macro of
    `wit-bindgen`, in C++ as bindings in C by `spec/bindgen`.
-2. `packages/dbdcx-pack` embeds the world of the WIT into the module and makes a component of it with `wit-component`.
-   The adapter of WASI preview 1 to WASI 0.2, that of the Wasmtime release in `MODULE.bazel`, turns the imports of
-   `wasi_snapshot_preview1` into those of WASI 0.2. `dbdcx-pack` validates the component.
+2. `wasm-tools component embed` embeds the world of the WIT into the module, also for modules whose bindings do not
+   carry it (C), and `wasm-tools component new` makes a component of it. The adapter of WASI preview 1 to WASI 0.2,
+   that of the Wasmtime release in `MODULE.bazel`, turns the imports of `wasi_snapshot_preview1` into those of WASI
+   0.2. `wasm-tools` validates the component. It is built from crates.io in a crate universe of its own (`@wasm_tools`),
+   so that its features do not change the crates that extensions are built with.
 
 A repository with an extension needs the Rust target `wasm32-wasip1` in its toolchain, and `wasm32-unknown-unknown`
 for the browser tests (see [Architecture](architecture.md), Extensions in other repositories).
@@ -65,23 +67,21 @@ imports, and knows the threads and the HTTP client of the engine. It belongs to 
 
 ## Browsers
 
-Browsers have no components. A host transpiles the component, e.g. with jco, into its core modules and JavaScript that
-instantiates them and converts between the Canonical ABI and JavaScript values. The browser test host does it at build
-time (`bazel/jco.bzl`):
+Browsers have no components. JavaScript hosts run the code module of the component with `@dbdcx/loader`, which has glue
+that jco generated for every version of the contract, and a WASI of its own ([versioning](versioning.md)):
 
 ```
-<name>.wasm ── jco transpile ──► extension.js, extension.core.wasm, extension.core2.wasm, …
+<name>.wasm ── load ──► code module + glue/<version>/ of @dbdcx/loader ── instantiate(imports) ──► exports
 ```
 
-`extension.js` exports `instantiate(getCoreModule, imports, instantiateCore)`. The imports are objects by interface,
-e.g. `imports['dbdcx:runtime/http'].start`, and those of WASI come from `@bytecodealliance/preview2-shim`. An instance
-worker calls it once, and creates the resources of the extension with the classes that it exports.
+The imports are objects by interface, e.g. `imports['dbdcx:runtime/http'].start`. An instance worker of the browser test
+host instantiates the extension once, and creates its resources with the classes that the instance exports.
 
 - **Synchronous imports.** jco calls the imports synchronously. The browser test host implements them in the host
   worker, so the instance worker posts a message and waits with `Atomics.wait` until the host worker answers. The page
   must be cross-origin isolated (COOP and COEP headers) for that.
-- **Synchronous compilation.** The test host fetches the core modules and compiles them with `new WebAssembly.Module`
-  in the worker, because WebKit can fail to wake an idle worker when an asynchronous compilation is done.
+- **Streaming compilation.** The test host loads the extension with `loadStreaming(fetch(url))`, which compiles the
+  code module while it downloads.
 - **Values.** jco gives variants as `{tag, val}`, records as objects with fields in camel case, options as the value or
   `undefined`, `list<u8>` as `Uint8Array`, 64 bits as bigints, and the error of a `result` that an import returns as an
   exception with a `payload`.
@@ -95,7 +95,7 @@ worker calls it once, and creates the resources of the extension with the classe
 - **The module in a custom section of the component**, as in Hyper. The component would be a container that no host can
   use as it is.
 - **Two files.** They have to be published, versioned and loaded together.
-- **Transpiling in the browser.** jco can transpile at run time too, but it is large, and every page would do the same
-  work. The host that publishes an extension can transpile it once.
+- **Transpiling per extension**, at build time or in the browser. Pages would run JavaScript that comes with each
+  extension, or evaluate generated JavaScript ([versioning](versioning.md)).
 - **Threads within components** (shared-everything-threads) would let instances share a memory again. Engines do not
   have them yet, and the contract does not need them.

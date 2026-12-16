@@ -1,0 +1,77 @@
+name: Publish @dbdcx/loader
+
+# Builds @dbdcx/loader and publishes it to npm (packages/dbdcx-loader/publish.sh): every build of main that changes its
+# files as <version>-main.<run> under the tag next, and every tag v<version> as the release under latest.
+#
+# npm trusts the workflows that call this one through trusted publishing (OIDC): on npmjs.com, the package
+# @dbdcx/loader has two trusted publishers, the repository dbdcx/dbdc-extension-sdk with the workflow
+# on_push_main.yml and with on_push_tag.yml. npm checks the calling workflow, not this one, and both need
+# `id-token: write`. There is no token: the first version was published by a maintainer, before npm trusted the
+# workflows.
+
+on:
+    workflow_call:
+        inputs:
+            commit:
+                required: true
+                type: string
+            # next or latest
+            channel:
+                required: true
+                type: string
+
+jobs:
+    publish:
+        name: Publish
+        runs-on: ubuntu-26.04
+        # One at a time, in the order of the pushes
+        concurrency:
+            group: publish-loader
+            cancel-in-progress: false
+        permissions:
+            contents: read
+            # Trusted publishing and provenance
+            id-token: write
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  ref: ${{ inputs.commit }}
+
+            - name: Update the package lists
+              shell: bash
+              run: sudo apt-get update
+
+            # Host C/C++ builds with clang (.bazelrc)
+            - name: Install clang
+              shell: bash
+              run: sudo apt-get install -y clang lld
+
+            - uses: bazel-contrib/setup-bazel@0.15.0
+              with:
+                  bazelisk-cache: true
+                  disk-cache: ${{ github.workflow }}
+                  repository-cache: true
+
+            - name: Build
+              run: bazel build //packages/dbdcx-loader:package
+
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 24
+                  registry-url: https://registry.npmjs.org
+
+            # npm 11.5.1 or later publishes with OIDC, and 11.21.0 or later sets the dist-tag (next, latest) with it
+            - name: Update npm
+              run: npm install --global npm@^11.21.0
+
+            - name: Publish
+              env:
+                  CHANNEL: ${{ inputs.channel }}
+                  RUN: ${{ github.run_number }}
+                  TAG: ${{ github.ref_name }}
+              run: |
+                  if [ "$CHANNEL" = next ]; then
+                      packages/dbdcx-loader/publish.sh bazel-bin/packages/dbdcx-loader/package next "$RUN"
+                  else
+                      packages/dbdcx-loader/publish.sh bazel-bin/packages/dbdcx-loader/package latest "$TAG"
+                  fi

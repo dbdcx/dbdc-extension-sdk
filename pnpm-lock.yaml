@@ -11,9 +11,6 @@ importers:
       '@bytecodealliance/jco':
         specifier: 1.43.0
         version: 1.43.0
-      '@bytecodealliance/preview2-shim':
-        specifier: 0.32.0
-        version: 0.32.0
       '@types/mocha':
         specifier: ^10.0.10
         version: 10.0.10

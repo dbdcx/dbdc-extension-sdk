@@ -617,6 +617,8 @@ dependencies = [
  "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-encoder 0.264.0",
+ "wasmparser 0.264.0",
  "wasmtime",
  "wasmtime-wasi",
  "wit-bindgen",
@@ -2207,6 +2209,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "semver",
+ "serde",
 ]
 
 [[package]]
@@ -2845,6 +2848,7 @@ dependencies = [
  "wasm-encoder 0.264.0",
  "wasm-metadata 0.264.0",
  "wasmparser 0.264.0",
+ "wat",
  "wit-parser 0.264.0",
 ]
 

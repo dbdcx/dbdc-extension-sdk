@@ -1,0 +1,25 @@
+name: Release
+
+on:
+    push:
+        tags:
+            - 'v*'
+
+jobs:
+    build:
+        name: Build
+        uses: ./.github/workflows/build.yml
+        with:
+            commit: ${{ github.sha }}
+
+    # The release of @dbdcx/loader under the npm tag latest: the tag is v<version> of packages/dbdcx-loader/package.json
+    publish-loader:
+        name: Publish @dbdcx/loader
+        needs: build
+        permissions:
+            contents: read
+            id-token: write
+        uses: ./.github/workflows/publish_loader.yml
+        with:
+            commit: ${{ github.sha }}
+            channel: latest

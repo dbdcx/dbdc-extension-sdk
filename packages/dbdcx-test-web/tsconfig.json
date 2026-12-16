@@ -8,7 +8,8 @@
         "strict": true,
         "noEmit": true,
         "isolatedModules": true,
-        "skipLibCheck": true
+        "skipLibCheck": true,
+        "paths": { "@dbdcx/loader": ["../dbdcx-loader/package/index.d.ts"] }
     },
     "include": ["src", "test", "wasm/*.d.ts"]
 }

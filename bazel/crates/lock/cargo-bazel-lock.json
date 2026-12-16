@@ -1,5 +1,5 @@
 {
-  "checksum": "3bb8fafa631b67a385035f5b7a5d1792a1490f925a17eebbf030b3124532bbbe",
+  "checksum": "ec0a96119610959d6e1669f8e07fd75b17e313a3f6686572c4cf3dc3ccc08eae",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -3083,6 +3083,14 @@
           {
             "id": "wasm-bindgen-futures 0.4.71",
             "target": "wasm_bindgen_futures"
+          },
+          {
+            "id": "wasm-encoder 0.264.0",
+            "target": "wasm_encoder"
+          },
+          {
+            "id": "wasmparser 0.264.0",
+            "target": "wasmparser"
           },
           {
             "id": "wasmtime 51.0.1",
@@ -10763,8 +10771,10 @@
       "common_attrs": {
         "crate_features": [
           "component-model",
+          "default",
           "features",
           "hash-collections",
+          "serde",
           "simd",
           "std",
           "validate"
@@ -10785,6 +10795,10 @@
           {
             "id": "semver 1.0.28",
             "target": "semver"
+          },
+          {
+            "id": "serde 1.0.229",
+            "target": "serde"
           }
         ],
         "edition": "2024",
@@ -13809,6 +13823,9 @@
     },
     "wit-component 0.264.0": {
       "common_attrs": {
+        "crate_features": [
+          "dummy-module"
+        ],
         "deps": [
           {
             "id": "anyhow 1.0.105",
@@ -13845,6 +13862,10 @@
           {
             "id": "wasmparser 0.264.0",
             "target": "wasmparser"
+          },
+          {
+            "id": "wat 1.264.0",
+            "target": "wat"
           },
           {
             "id": "wit-parser 0.264.0",
@@ -14765,6 +14786,8 @@
     "ureq 3.6.0",
     "wasm-bindgen 0.2.121",
     "wasm-bindgen-futures 0.4.71",
+    "wasm-encoder 0.264.0",
+    "wasmparser 0.264.0",
     "wasmtime 51.0.1",
     "wasmtime-wasi 51.0.1",
     "wit-bindgen 0.64.0",

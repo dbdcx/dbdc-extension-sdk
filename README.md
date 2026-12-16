@@ -170,9 +170,9 @@ bazel run //bazel/compile_commands                  # compile_commands.json of t
 
 | | |
 | --- | --- |
-| Interfaces (WIT) | [runtime](spec/runtime/runtime.wit), [functions](spec/functions/functions.wit) |
+| Interfaces (WIT) | [runtime](spec/current/runtime/runtime.wit), [functions](spec/current/functions/functions.wit) |
 | Contracts between host and extension | [runtime](docs/contract/runtime/v0.1.0.md), [functions](docs/contract/functions/v0.1.0.md) |
-| Design | [architecture](docs/design/architecture.md), [concurrency](docs/design/concurrency.md), [flows](docs/design/flows.md), [packaging](docs/design/packaging.md) |
+| Design | [architecture](docs/design/architecture.md), [concurrency](docs/design/concurrency.md), [flows](docs/design/flows.md), [packaging](docs/design/packaging.md), [versioning](docs/design/versioning.md) |
 
 ## Status
 

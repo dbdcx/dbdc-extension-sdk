@@ -8,14 +8,14 @@ SANITIZED = ["-fsanitize=address,undefined"]
 genrule(
     name = "bindings",
     srcs = [
-        "//spec:runtime/runtime.wit",
-        "//spec:functions/functions.wit",
+        "//spec:current/runtime/runtime.wit",
+        "//spec:current/functions/functions.wit",
     ],
     outs = [
         "src/bindings.c",
         "src/bindings.h",
     ],
-    cmd = "$(execpath //spec/bindgen) $(RULEDIR)/src/bindings $(location //spec:runtime/runtime.wit) $(location //spec:functions/functions.wit)",
+    cmd = "$(execpath //spec/bindgen) $(RULEDIR)/src/bindings $(location //spec:current/runtime/runtime.wit) $(location //spec:current/functions/functions.wit)",
     tools = ["//spec/bindgen"],
 )
 

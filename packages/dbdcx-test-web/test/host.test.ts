@@ -1,5 +1,5 @@
-// The browser test host: the host module drives the extension's instances, each in a Web Worker of its own, as jco
-// transpiled the component. The extensions are the same components that the native test host runs.
+// The browser test host: the host module drives the extension's instances, each in a Web Worker of its own, run by
+// @dbdcx/loader. The extensions are the same components that the native test host runs.
 //
 // No test depends on timing: responses are held until enough requests are in flight, calls spin until enough of them run
 // at the same time, and a broken host makes a test fail or time out instead of passing by luck.
@@ -9,8 +9,8 @@ import { assert, assertEqual } from '../src/assert';
 import type { TableArgument } from '../src/protocol';
 
 const base = new URL('./', location.href).href;
-/// The URL of a test extension (packages/dbdcx-test-extensions).
-const extension = (name: string) => new URL(`./extensions/${name}/`, location.href).href;
+/// The URL of a test extension (packages/dbdcx-test-extensions), its component.
+const extension = (name: string) => new URL(`./extensions/${name}.wasm`, location.href).href;
 let host: TestHost;
 
 before(() => {

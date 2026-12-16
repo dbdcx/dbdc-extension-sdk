@@ -225,7 +225,7 @@ sequenceDiagram
 
 The same host core runs natively and in browsers, on the same extension component. Natively each wasmtime instance is
 called on a blocking thread; in a browser the host core is a WebAssembly module in the host worker, and each instance
-of the extension runs, transpiled by jco, in an instance worker of its own.
+of the extension runs, with `@dbdcx/loader`, in an instance worker of its own.
 
 ```mermaid
 flowchart LR
@@ -240,7 +240,7 @@ flowchart LR
             core2[host module: dbdcx-test-core<br/>compiled to wasm32] --> engine[engine.ts]
             core2 --> fetch[HTTP through fetch]
         end
-        engine -- calls as messages --> iw[Instance workers<br/>one per instance, transpiled by jco]
+        engine -- calls as messages --> iw[Instance workers<br/>one per instance, @dbdcx/loader]
         iw -- host functions: message + Atomics.wait --> engine
     end
     ext --> wt

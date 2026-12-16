@@ -1,4 +1,4 @@
-//! The functions capability from the host side: the interfaces (spec/functions/functions.wit), metadata and
+//! The functions capability from the host side: the interfaces (spec/current/functions/functions.wit), metadata and
 //! descriptions.
 
 use std::sync::Arc;

@@ -2,7 +2,7 @@
 //
 // The page talks to the host worker (index.ts ↔ host_worker.ts); the host worker talks to one instance worker per
 // instance of the extension (engine.ts ↔ instance_worker.ts). An instance worker runs the component of the extension,
-// transpiled by jco. It calls the functions of the host synchronously: it posts `import` and waits on the signal of its
+// run by @dbdcx/loader. It calls the functions of the host synchronously: it posts `import` and waits on the signal of its
 // channel; the host worker runs the function in the host module and writes its outcome into the channel. Only
 // `should-yield` needs no message: the instance worker reads the yield flag in the channel.
 

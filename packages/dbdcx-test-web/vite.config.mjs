@@ -27,6 +27,8 @@ export default defineConfig({
         target: 'es2022',
         rolldownOptions: { input: path.resolve(root, page) },
     },
+    // The package as npm has it, built by Bazel
+    resolve: { alias: { '@dbdcx/loader': path.resolve(root, '../dbdcx-loader/package/index.js') } },
     worker: { format: 'es' },
     server: { headers: isolation },
     preview: { headers: isolation },

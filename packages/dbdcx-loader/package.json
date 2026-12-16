@@ -1,0 +1,21 @@
+{
+    "name": "@dbdcx/loader",
+    "version": "0.1.0",
+    "description": "Runs dbdcx extensions in browsers, Node.js and other JavaScript runtimes",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dbdcx/dbdc-extension-sdk.git",
+        "directory": "packages/dbdcx-loader"
+    },
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./index.d.ts",
+            "default": "./index.js"
+        }
+    },
+    "engines": {
+        "node": ">=20"
+    }
+}

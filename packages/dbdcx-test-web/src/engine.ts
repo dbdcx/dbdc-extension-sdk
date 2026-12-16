@@ -158,15 +158,15 @@ export class Engine {
         private readonly trigger: YieldTrigger,
     ) {}
 
-    /// Loads the extension: the folder of jco with `extension.js`, in an instance worker for each instance.
+    /// Loads the extension, the URL of its component, in an instance worker for each instance.
     static async create(
         url: string,
         host: HostModule,
         options: { instances: number; base: string; gateRequests?: number; yieldWhenRunning?: number },
     ): Promise<Engine> {
-        const folder = new URL(url.endsWith('/') ? url : `${url}/`, self.location.href).href;
+        const component = new URL(url, self.location.href).href;
         const workers = Array.from({ length: options.instances }, (_, index) => new InstanceWorker(host, index));
-        await Promise.all(workers.map(worker => worker.init(folder)));
+        await Promise.all(workers.map(worker => worker.init(component)));
         const gate = new Gate(options.gateRequests ?? 0);
         const trigger = new YieldTrigger(options.yieldWhenRunning ?? 0);
         return new Engine(workers, options.base, gate, trigger);

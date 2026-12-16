@@ -41,7 +41,7 @@ runMocha(async () => {
     const host = new TestHost();
     const run = (call: TableCall) =>
         host.run<TableResult>('runTableCall', {
-            extension: new URL('extension/', base).href,
+            extension: new URL('extension.wasm', base).href,
             base,
             instances: 3,
             parallelism: 8,

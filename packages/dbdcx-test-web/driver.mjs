@@ -26,25 +26,16 @@ const isolation = {
     'Cross-Origin-Embedder-Policy': 'require-corp',
     'Cross-Origin-Opener-Policy': 'same-origin',
 };
-// Files outside the bundle by their path in the site, and folders by the path that they are at. An extension is the
-// folder of jco_transpile (bazel/jco.bzl)
+// Files outside the bundle by their path in the site. An extension is its component
 const files = new Map();
-const folders = new Map();
-if (process.env.DBDCX_EXTENSION) folders.set('extension/', process.env.DBDCX_EXTENSION);
+if (process.env.DBDCX_EXTENSION) files.set('extension.wasm', process.env.DBDCX_EXTENSION);
 // Instead of those in the bundle, e.g. the same extensions in another language
 for (const extension of (process.env.DBDCX_EXTENSIONS ?? '').split(' ').filter(Boolean)) {
-    folders.set(`extensions/${basename(extension)}/`, extension);
+    files.set(`extensions/${basename(extension)}`, extension);
 }
 
 /// The file of a path in the site that is outside the bundle; undefined if it is in the bundle.
-function outside(name) {
-    if (files.has(name)) return files.get(name);
-    for (const [prefix, folder] of folders) {
-        if (!name.startsWith(prefix)) continue;
-        const file = resolve(folder, name.slice(prefix.length));
-        return file.startsWith(`${resolve(folder)}${sep}`) ? file : null;
-    }
-}
+const outside = name => files.get(name);
 const tests = (process.env.DBDCX_TESTS ?? '').split(' ').filter(Boolean);
 tests.forEach((test, index) => files.set(`tests/${index}.mjs`, test));
 
@@ -73,7 +64,7 @@ const server = createServer((request, response) => {
     }
     const external = outside(name);
     const file = external ?? resolve(root, name);
-    if (external === null || (external === undefined && !file.startsWith(`${root}${sep}`))) {
+    if (external === undefined && !file.startsWith(`${root}${sep}`)) {
         response.writeHead(403).end('Forbidden');
         return;
     }

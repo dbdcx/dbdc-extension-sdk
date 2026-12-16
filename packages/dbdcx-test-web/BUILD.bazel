@@ -1,12 +1,15 @@
+load("@aspect_bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@npm//:typescript/package_json.bzl", typescript_bin = "bin")
 load("@npm//:vite/package_json.bzl", vite_bin = "bin")
 load("//bazel:browser_test.bzl", "browser_test")
-load("//bazel:jco.bzl", "jco_transpile")
 
-# The browser test host: TypeScript (src/) around the host module (host/), with Mocha tests (test/) in a Vite site
+# The browser test host: TypeScript (src/) around the host module (host/), with Mocha tests (test/) in a Vite site. The
+# instance workers run the extensions with @dbdcx/loader, as npm has it
+
+LOADER = "//packages/dbdcx-loader:package"
 
 copy_to_bin(
     name = "srcs",
@@ -53,9 +56,10 @@ EXTENSIONS = [
 ]
 
 [
-    jco_transpile(
+    copy_file(
         name = "public/extensions/" + extension,
-        component = "//packages/dbdcx-test-extensions/" + extension,
+        src = "//packages/dbdcx-test-extensions/" + extension,
+        out = "public/extensions/%s.wasm" % extension,
     )
     for extension in EXTENSIONS
 ]
@@ -70,7 +74,7 @@ typescript_bin.tsc_test(
     data = [
         ":srcs",
         ":wasm",
-        "//:node_modules/@bytecodealliance/preview2-shim",
+        LOADER,
         "//:node_modules/@types/mocha",
         "//:node_modules/typescript",
         "//:node_modules/vite",
@@ -85,7 +89,7 @@ vite_bin.vite(
         ":pages",
         ":srcs",
         ":wasm",
-        "//:node_modules/@bytecodealliance/preview2-shim",
+        LOADER,
         "//:node_modules/mocha",
         "//:node_modules/vite",
     ] + [":public/extensions/" + extension for extension in EXTENSIONS],
@@ -107,7 +111,7 @@ vite_bin.vite(
     srcs = [
         ":srcs",
         ":wasm",
-        "//:node_modules/@bytecodealliance/preview2-shim",
+        LOADER,
         "//:node_modules/mocha",
         "//:node_modules/vite",
     ],
@@ -145,17 +149,8 @@ js_binary(
     ]
 ]
 
-# The same tests with the extensions in C++
-# The same extensions in C++, by the same names in another folder
-[
-    jco_transpile(
-        name = "cpp/" + extension,
-        component = "//packages/dbdcx-test-extensions/cpp:" + extension,
-    )
-    for extension in EXTENSIONS
-]
-
-CPP_EXTENSIONS = [":cpp/" + extension for extension in EXTENSIONS]
+# The same tests with the same extensions in C++, by the same names
+CPP_EXTENSIONS = ["//packages/dbdcx-test-extensions/cpp:" + extension for extension in EXTENSIONS]
 
 [
     browser_test(

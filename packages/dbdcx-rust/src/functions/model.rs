@@ -1,4 +1,4 @@
-//! The documents: descriptions and metadata (spec/functions/functions.fbs), and Arrow streams.
+//! The documents: descriptions and metadata (spec/current/functions/functions.fbs), and Arrow streams.
 
 use arrow_array::{Array, RecordBatch, StringArray};
 use arrow_buffer::Buffer;

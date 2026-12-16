@@ -1,7 +1,7 @@
-// An instance worker: one instance of the component of the extension, transpiled by jco, in a thread of its own. The
-// host worker creates its resources, calls their functions and drops them, one call at a time.
+// An instance worker: one instance of the extension, run by @dbdcx/loader, in a thread of its own. The host worker
+// creates its resources, calls their functions and drops them, one call at a time.
 
-import * as wasi from '@bytecodealliance/preview2-shim';
+import { loadStreaming } from '@dbdcx/loader';
 
 import { errorText } from './errors';
 import { type FromInstance, LENGTH, Outcome, type ToInstance, type WorkerScope, YIELD_FLAG, decode } from './protocol';
@@ -39,10 +39,8 @@ const HOST_RESOURCES: Record<string, Record<string, string>> = {
 
 /// `random-reader` for `RandomReader`.
 const kebab = (name: string) => name.replace(/[A-Z]/g, (letter, at) => (at > 0 ? '-' : '') + letter.toLowerCase());
-/// `monotonicClock` for `monotonic-clock`.
-const camel = (name: string) => name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
 
-function imports(channel: SharedArrayBuffer, data: SharedArrayBuffer): Record<string, unknown> {
+function imports(channel: SharedArrayBuffer, data: SharedArrayBuffer): Record<string, Record<string, unknown>> {
     const signal = new Int32Array(channel);
     // Calls a function of the host synchronously: post it and wait until the host worker has run it
     const call = (name: string, args: unknown[]): unknown => {
@@ -93,31 +91,14 @@ function imports(channel: SharedArrayBuffer, data: SharedArrayBuffer): Record<st
         openStreamReader: open('StreamReader', 'open-stream-reader'),
     };
     interfaces['dbdcx:runtime/scheduler'] = { shouldYield: () => Atomics.load(signal, YIELD_FLAG) === 1 };
-    // WASI: `wasi:cli/environment` is `cli.environment` of the shim
-    const shim = wasi as unknown as Record<string, Record<string, unknown>>;
-    return new Proxy(interfaces, {
-        get(target, key: string) {
-            const [, pkg, name] = /^wasi:([a-z-]+)\/([a-z-]+)/.exec(key) ?? [];
-            return pkg ? shim[pkg]?.[camel(name)] : target[key];
-        },
-    });
+    return interfaces;
 }
 
+/// Loads the component of the extension and instantiates it, with WASI of @dbdcx/loader.
 async function instantiate(message: Extract<ToInstance, { type: 'init' }>): Promise<Exports> {
-    const { instantiate } = (await import(/* @vite-ignore */ new URL('extension.js', message.url).href)) as {
-        instantiate: (
-            getCoreModule: (name: string) => Promise<WebAssembly.Module>,
-            imports: Record<string, unknown>,
-            instantiateCore: (module: WebAssembly.Module, imports: WebAssembly.Imports) => WebAssembly.Instance,
-        ) => Promise<Exports>;
-    };
-    // Compiled and instantiated synchronously, which workers may: WebKit can fail to wake an idle worker when
-    // WebAssembly.compile is done
-    const getCoreModule = async (name: string) =>
-        new WebAssembly.Module(await (await fetch(new URL(name, message.url))).arrayBuffer());
-    return instantiate(getCoreModule, imports(message.channel, message.data), (module, imports) => {
-        return new WebAssembly.Instance(module, imports);
-    });
+    // Compiled while it downloads
+    const extension = await loadStreaming(fetch(message.url));
+    return (await extension.instantiate(imports(message.channel, message.data))) as unknown as Exports;
 }
 
 function create(message: Extract<ToInstance, { type: 'create' }>): number {

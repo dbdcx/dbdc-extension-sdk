@@ -27,7 +27,7 @@ pub use dbdcx_test_core::{Report, Status, Wait};
 /// The interfaces of the world of extensions.
 pub mod bindings {
     wasmtime::component::bindgen!({
-        path: ["../../spec/runtime/runtime.wit", "../../spec/functions/functions.wit"],
+        path: ["../../spec/current/runtime/runtime.wit", "../../spec/current/functions/functions.wit"],
         world: "dbdcx:functions/extension",
         imports: { default: trappable },
         exports: { default: async },

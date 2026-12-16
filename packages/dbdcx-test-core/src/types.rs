@@ -1,4 +1,4 @@
-//! The types of the interfaces (`spec/*/*.wit`) as the host core uses them. Engines convert the types of their bindings,
+//! The types of the interfaces (`spec/current/*/*.wit`) as the host core uses them. Engines convert the types of their bindings,
 //! e.g. those of wasmtime or jco, into these, so the tables and the scheduler are the same for every engine.
 
 /// Why a call returned before it was done (`dbdcx:runtime/types.wait`).
