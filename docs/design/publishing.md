@@ -6,7 +6,7 @@ its index.
 
 ```
 tag v0.3.0 ──► extension.yml: test, build, package, attest, release ──► register ──► pull request on the registry
-               the files of every target, and their Brotli               extensions/snowflake/0.3.0.json
+               the files of every target                                 extensions/dbdcx-snowflake/0.3.0.json
                an attestation of GitHub (Sigstore), the release                         │ check: manifest, digests,
                                                                                         ▼        attestations, owner
                                                R2: the files and the signed index ◄── merge by a maintainer
@@ -18,7 +18,7 @@ Every file of an extension carries its manifest: the custom section `dbdcx-manif
 `dbdcx.toml` in the repository of the extension ([packaging](packaging.md)):
 
 ```toml
-name = "snowflake"
+name = "dbdcx-snowflake"
 title = "Snowflake"
 description = "Runs queries in Snowflake and reads their results."
 version = "0.3.0"
@@ -41,9 +41,10 @@ statements = [
 ]
 ```
 
-The build checks it: names are lowercase letters, digits and `_`, starting with a letter, titles one line of at most 100
-characters, descriptions at most 1000; 1 to 100 functions, which are exactly those that the extension registers; at
-most 20 examples of 1 to 20 statements. Nothing runs the examples: the SDK's test hosts run no SQL, so they are best
+The build checks it: the name of the extension, e.g. `dbdcx-snowflake`, is lowercase letters, digits, `_` and `-`,
+starting with a letter, those of functions and settings without `-`; titles are one line of at most 100 characters,
+descriptions at most 1000; 1 to 100 functions, which are exactly those that the extension registers; at most 20
+examples of 1 to 20 statements. Nothing runs the examples: the SDK's test hosts run no SQL, so they are best
 copied from tests that run in a host.
 
 The manifest is in the file, so the attestation of the file covers it, and nothing else is published: the registry reads
@@ -65,10 +66,10 @@ The registry takes only targets that it knows, because hosts have to know them t
 
 The SDK has the workflow of extensions, `.github/workflows/extension.yml`, which their repositories call with the commit
 of the SDK in their `MODULE.bazel`. It tests the repository, builds the extension with `-c opt`, and makes the files of
-a release with `manifest package`: `dbdcx-<name>-<target>.wasm`, e.g. `dbdcx-snowflake-wasm32-wasip1.wasm`, so a file
-says what it is without its URL, and its Brotli, `.wasm.br`, about a seventh of it, for hosts that do not get it with
-`Content-Encoding: br`. The variants must have the same manifest and the memory of their target. The names have no
-version, so `releases/latest/download/<file>` is always the newest.
+a release with `manifest package`: `<name>-<target>.wasm`, e.g. `dbdcx-snowflake-wasm32-wasip1.wasm`, so a file
+says what it is without its URL. The variants must have the same manifest and the memory of their target. The names
+have no version, so `releases/latest/download/<file>` is always the newest, and native hosts can download a release
+from its URL.
 
 - **A push to main** keeps the files as artifacts of its run, not zipped, so a download is the file. They are not
   signed: only a tag publishes a release, and only a release goes to the registry.
@@ -184,11 +185,11 @@ The index has three fields more:
     "serial": 412,
     "expires": "2027-01-15T00:00:00Z",
     "extensions": {
-        "snowflake": {
+        "dbdcx-snowflake": {
             "versions": {
                 "0.3.0": {
                     "manifest": {
-                        "file": "extensions/snowflake/0.3.0/manifest.json",
+                        "file": "extensions/dbdcx-snowflake/0.3.0/manifest.json",
                         "sha256": "9b1d6f0c2e..."
                     }
                 }
@@ -226,7 +227,7 @@ a cache in between: they can withhold the index or a file, but not change them. 
 workflow, which runs on `main`, which only maintainers change. The registry trusts GitHub, whose attestation says which
 repository and commit built the file, and its maintainers, who decide which repository has a name. Anyone can check an
 attestation without the registry:
-`gh attestation verify dbdcx-snowflake-wasm32-wasip1.wasm --repo dbdcx/snowflake`.
+`gh attestation verify dbdcx-snowflake-wasm32-wasip1.wasm --repo dbdcx/dbdcx-snowflake`.
 
 The attestation does not say what the workflow did: a repository that is compromised can build and sign anything. The
 attestations of releases name `extension.yml` of the SDK as the workflow that signed them, so the registry can require

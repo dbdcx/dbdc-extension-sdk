@@ -10,7 +10,6 @@ rust_library(
     deps = [
         "//spec:schemas",
         "@crates//:anyhow",
-        "@crates//:brotli",
         "@crates//:flatbuffers",
         "@crates//:serde",
         "@crates//:toml",

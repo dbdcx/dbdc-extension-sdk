@@ -136,7 +136,7 @@ impl Manifest {
     /// Checks the rules of the contracts and of the registry, and lists every problem.
     pub fn validate(&self) -> Result<()> {
         let mut problems = Vec::new();
-        identifier(&mut problems, "the name", &self.name);
+        name(&mut problems, &self.name);
         line(&mut problems, "the title", &self.title);
         text(&mut problems, "the description", &self.description);
         if !is_version(&self.version) {
@@ -371,9 +371,8 @@ pub type Files = Vec<(String, Vec<u8>)>;
 /// The targets of the registry: a component of a module with a 32-bit or with a 64-bit memory.
 pub const TARGETS: [&str; 2] = ["wasm32-wasip1", "wasm64-wasip1"];
 
-/// The files of a release of an extension: of every variant, `dbdcx-<name>-<target>.wasm` and its Brotli,
-/// `dbdcx-<name>-<target>.wasm.br`. The variants must have the same manifest and the memory of their target, and a tag
-/// must be `v<version>` of the manifest.
+/// The files of a release of an extension: of every variant, `<name>-<target>.wasm`. The variants must have the same
+/// manifest and the memory of their target, and a tag must be `v<version>` of the manifest.
 pub fn package(variants: &[(String, Vec<u8>)], tag: Option<&str>) -> Result<(Manifest, Files)> {
     let mut manifest: Option<Manifest> = None;
     let mut files = Vec::new();
@@ -401,10 +400,9 @@ pub fn package(variants: &[(String, Vec<u8>)], tag: Option<&str>) -> Result<(Man
             Some(_) => {}
         }
         let name = format!(
-            "dbdcx-{}-{target}.wasm",
+            "{}-{target}.wasm",
             manifest.as_ref().map_or("", |manifest| &manifest.name)
         );
-        files.push((format!("{name}.br"), brotli(component)?));
         files.push((name, component.clone()));
     }
     let manifest = manifest.context("no files")?;
@@ -428,18 +426,6 @@ fn memory64(module: &[u8]) -> Result<bool> {
         }
     }
     bail!("the module defines no memory")
-}
-
-/// Brotli of the highest quality, with the largest window that browsers decode, 16 MiB.
-fn brotli(bytes: &[u8]) -> Result<Vec<u8>> {
-    let parameters = brotli::enc::BrotliEncoderParams {
-        quality: 11,
-        lgwin: 24,
-        ..Default::default()
-    };
-    let mut compressed = Vec::new();
-    brotli::BrotliCompress(&mut &bytes[..], &mut compressed, &parameters)?;
-    Ok(compressed)
 }
 
 /// Checks that the functions of the manifest are those that the code module registers.
@@ -597,6 +583,22 @@ fn dedent(text: &str) -> String {
     lines.join("\n").trim_matches('\n').to_string()
 }
 
+/// The name of an extension, e.g. `dbdcx-excel`: lowercase letters, digits, underscores and hyphens, starting with a
+/// letter and not ending with a hyphen, at most 63 characters. Its files are named after it, and hosts its settings.
+fn name(problems: &mut Vec<String>, name: &str) {
+    let mut characters = name.chars();
+    let valid = matches!(characters.next(), Some('a'..='z'))
+        && characters.all(|character| matches!(character, 'a'..='z' | '0'..='9' | '_' | '-'))
+        && !name.ends_with('-')
+        && name.len() <= 63;
+    if !valid {
+        problems.push(format!(
+            "the name, {name:?}, is not lowercase letters, digits, underscores and hyphens, starting with a letter and not \
+             ending with a hyphen, at most 63"
+        ));
+    }
+}
+
 /// An identifier: lowercase letters, digits and underscores, starting with a letter, at most 63 characters.
 fn identifier(problems: &mut Vec<String>, what: &str, name: &str) {
     let mut characters = name.chars();
@@ -739,6 +741,13 @@ statements = ["SELECT 2"]
         assert!(error.contains(r#"the name, "Sheets""#), "{error}");
         assert!(error.contains("the version"), "{error}");
         assert!(error.contains("cell is a scalar and a table function"), "{error}");
+        // Names of extensions may have hyphens, those of functions and settings not
+        assert!(Manifest::parse(&MANIFEST.replace(r#"name = "sheets""#, r#"name = "dbdcx-sheets""#)).is_ok());
+        let error = format!(
+            "{:#}",
+            Manifest::parse(&MANIFEST.replace(r#"name = "read_sheet""#, r#"name = "read-sheet""#)).unwrap_err()
+        );
+        assert!(error.contains(r#"a function, "read-sheet""#), "{error}");
     }
 
     #[test]
@@ -815,14 +824,8 @@ description = "Reads a sheet."
         let (manifest, files) = package(&[("wasm32-wasip1".to_string(), file.clone())], Some("v1.2.0"))?;
         assert_eq!(manifest.name, "sheets");
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["dbdcx-sheets-wasm32-wasip1.wasm", "dbdcx-sheets-wasm32-wasip1.wasm.br"]
-        );
-        let mut decompressed = Vec::new();
-        brotli::BrotliDecompress(&mut files[1].1.as_slice(), &mut decompressed)?;
-        assert_eq!(decompressed, file);
-        assert!(files[1].1.len() < file.len());
+        assert_eq!(names, ["sheets-wasm32-wasip1.wasm"]);
+        assert_eq!(files[0].1, file);
         Ok(())
     }
 

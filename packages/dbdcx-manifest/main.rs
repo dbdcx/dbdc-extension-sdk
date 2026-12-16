@@ -4,7 +4,7 @@
 //!   that its functions are those that the extension registers. `dbdcx_rust` and `dbdcx_cc` run it.
 //! - `manifest print <extension>` prints the manifest of an extension as JSON, with the version of its contract.
 //! - `manifest package <directory> [--tag <tag>] <target>=<file>…` writes the files of a release of an extension into
-//!   the directory, `dbdcx-<name>-<target>.wasm` and their Brotli `.wasm.br`, after checking that the variants have the
+//!   the directory, `<name>-<target>.wasm`, after checking that the variants have the
 //!   same manifest and the memory of their target, and that the tag is `v<version>` of the manifest. The workflow of
 //!   extensions runs it (.github/workflows/extension.yml).
 

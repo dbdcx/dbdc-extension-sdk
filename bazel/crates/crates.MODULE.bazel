@@ -25,8 +25,6 @@ crate.spec(package = "wasmparser", version = "=0.264.0")
 crate.spec(package = "serde", features = ["derive"], version = "1")
 crate.spec(package = "serde_json", version = "1")
 crate.spec(package = "toml", version = "1")
-# The files of a release, compressed (manifest package)
-crate.spec(package = "brotli", version = "9")
 
 # Types and values: Arrow IPC streams (settings, arguments, input, output), in extensions and hosts
 crate.spec(package = "arrow-array", default_features = False, version = "=60.1.0")

@@ -48,12 +48,12 @@ dbdcx.toml ───────────────────────
 `dbdcx.toml` of an extension:
 
 ```toml
-name = "xlsx"
+name = "dbdcx-excel"
 title = "Excel Files"
 description = "Reads the sheets of Excel files."
 version = "0.3.0"
 
-# Set by the host as xlsx.max_rows
+# Set by the host as dbdcx-excel.max_rows
 [[settings]]
 name = "max_rows"
 description = "The most rows that a sheet may have."

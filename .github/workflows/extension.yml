@@ -9,9 +9,9 @@ name: Extension
 #                 extension: xlsx
 #
 # It tests the repository, builds the extension //:<extension> with -c opt and makes the files of a release with the
-# manifest tool: dbdcx-<name>-wasm32-wasip1.wasm and its Brotli, .wasm.br. A push to main keeps them as artifacts of
+# manifest tool: <name>-wasm32-wasip1.wasm, with the name of the manifest. A push to main keeps them as artifacts of
 # its run, a pull request only tests, and with `release: true`, on a tag v<version> of the manifest, it attests their
-# provenance with GitHub and attaches them to the release of the tag. A release needs the permissions `contents: write`,
+# provenance with GitHub and attaches them to the release of the tag, from which native hosts can download them. A release needs the permissions `contents: write`,
 # `id-token: write` and `attestations: write`. docs/design/publishing.md describes the whole flow.
 #
 # What it needs of the SDK, the WebKit libraries and the manifest tool, it runs with Bazel from @dbdcx, the commit of
@@ -85,14 +85,6 @@ jobs:
               uses: actions/upload-artifact@v7
               with:
                   path: dist/*.wasm
-                  archive: false
-                  if-no-files-found: error
-
-            - name: Upload the file with Brotli
-              if: github.event_name == 'push' && !inputs.release
-              uses: actions/upload-artifact@v7
-              with:
-                  path: dist/*.wasm.br
                   archive: false
                   if-no-files-found: error
 
