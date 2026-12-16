@@ -74,9 +74,12 @@ from its URL.
 - **A push to main** keeps the files as artifacts of its run, not zipped, so a download is the file. They are not
   signed: only a tag publishes a release, and only a release goes to the registry.
 - **A pull request** only tests.
-- **A tag `v<version>`** of the manifest publishes the release. `manifest package` fails if the tag is another version.
-  `actions/attest-build-provenance` attests the provenance of the files: GitHub signs, with Sigstore, that a workflow of
-  the repository built files of these digests at this commit. The files go into the release of the tag.
+- **A tag `v<version>`** of the manifest publishes the release of a commit of main whose build passed. It waits for
+  the run of `build.yml` of that commit on main, also when the tag was pushed with the commit, and fails if there is
+  none or it failed. It does not test again, and builds with the disk cache that this run left, so it mostly packages:
+  `manifest package` fails if the tag is another version. `actions/attest-build-provenance` attests the provenance of
+  the files: GitHub signs, with Sigstore, that a workflow of the repository built files of these digests at this
+  commit. The files go into the release of the tag.
 
 What the workflow needs of the SDK, the WebKit libraries of the browser tests and the manifest tool, it runs with Bazel
 from the SDK of `MODULE.bazel` (`bazel run @dbdcx//...`): a reusable workflow cannot name its own commit to check out
@@ -120,6 +123,7 @@ jobs:
             contents: write     # the release
             id-token: write     # the attestation
             attestations: write
+            actions: read       # the build of the commit
         uses: dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml@<commit>
         with:
             extension: snowflake

@@ -10,9 +10,14 @@ name: Extension
 #
 # It tests the repository, builds the extension //:<extension> with -c opt and makes the files of a release with the
 # manifest tool: <name>-wasm32-wasip1.wasm, with the name of the manifest. A push to main keeps them as artifacts of
-# its run, a pull request only tests, and with `release: true`, on a tag v<version> of the manifest, it attests their
-# provenance with GitHub and attaches them to the release of the tag, from which native hosts can download them. A release needs the permissions `contents: write`,
-# `id-token: write` and `attestations: write`. docs/design/publishing.md describes the whole flow.
+# its run, and a pull request only tests.
+#
+# With `release: true`, on a tag v<version> of the manifest, it publishes the release of a commit of main that its
+# build passed: it waits for the run of the workflow `build-workflow` of that commit on main, which tested it, and then
+# only builds, from the disk cache that run left, attests the provenance of the files with GitHub and attaches them to
+# the release of the tag, from which native hosts can download them. A release needs the permissions
+# `contents: write`, `id-token: write`, `attestations: write` and `actions: read`. docs/design/publishing.md describes
+# the whole flow.
 #
 # What it needs of the SDK, the WebKit libraries and the manifest tool, it runs with Bazel from @dbdcx, the commit of
 # MODULE.bazel: a reusable workflow cannot name its own commit.
@@ -28,6 +33,10 @@ on:
                 description: 'Whether to publish the release of the tag'
                 default: false
                 type: boolean
+            build-workflow:
+                description: 'The workflow of the repository that builds main with this one, whose run a release waits for'
+                default: 'build.yml'
+                type: string
 
 jobs:
     extension:
@@ -43,6 +52,32 @@ jobs:
             # Repositories of extensions have SHA-256 commits, which checkout v5 cannot check out
             - uses: actions/checkout@v7
 
+            # A release is of a commit of main whose build passed. A tag pushed with its commit waits for that build,
+            # and the release reuses what it tested and built
+            - name: Wait for the build of the commit
+              if: inputs.release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  WORKFLOW: ${{ inputs.build-workflow }}
+              run: |
+                  run=''
+                  # The push of the commit may reach GitHub after that of the tag
+                  for attempt in $(seq 1 30); do
+                      run=$(gh run list --workflow "$WORKFLOW" --branch main --commit "$GITHUB_SHA" --event push \
+                          --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                      [ -n "$run" ] && break
+                      sleep 10
+                  done
+                  if [ -z "$run" ]; then
+                      echo "::error::$GITHUB_SHA has no run of $WORKFLOW on main: tag a commit of main"
+                      exit 1
+                  fi
+                  if ! gh run watch "$run" --exit-status --interval 30 > /dev/null; then
+                      echo "::error::run $run of $WORKFLOW for $GITHUB_SHA did not pass: tag a commit of main that passes"
+                      exit 1
+                  fi
+
             - name: Update the package lists
               run: sudo apt-get update
 
@@ -51,18 +86,21 @@ jobs:
               run: sudo apt-get install -y clang lld
 
             # Bazelisk reads .bazelversion. One disk cache for every run of the repository, so a release reuses what
-            # the builds of main built with -c opt
+            # the build of its commit built with -c opt
             - uses: bazel-contrib/setup-bazel@0.15.0
               with:
                   bazelisk-cache: true
                   disk-cache: extension
                   repository-cache: true
 
+            # A release does not test again: the build that it waited for did
             - name: Install WebKit libraries
+              if: '!inputs.release'
               run: bazel run @dbdcx//bazel:install_webkit_libraries
 
             # The native test host, Chromium, Firefox and WebKit, and the tests of the repository
             - name: Test
+              if: '!inputs.release'
               run: bazel test //...
 
             - name: Build
@@ -80,7 +118,7 @@ jobs:
                       ${TAG:+--tag "$TAG"} "wasm32-wasip1=$(realpath "bazel-bin/$EXTENSION.wasm")"
 
             # Not zipped, so a download is the file itself, named after it
-            - name: Upload the file
+            - name: Upload
               if: github.event_name == 'push' && !inputs.release
               uses: actions/upload-artifact@v7
               with:
