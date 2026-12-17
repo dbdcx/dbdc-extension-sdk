@@ -38,6 +38,7 @@ TEST_EXTENSIONS = [
     "//packages/dbdcx-test-extensions/" + extension
     for extension in [
         "external_sources",
+        "federation",
         "inputs",
         "lifecycle",
         "logging",
@@ -50,6 +51,7 @@ TEST_EXTENSIONS = [
     "//packages/dbdcx-test-extensions/cpp:" + extension
     for extension in [
         "external_sources",
+        "federation",
         "inputs",
         "lifecycle",
         "logging",

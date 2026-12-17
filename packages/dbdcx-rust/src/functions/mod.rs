@@ -102,7 +102,10 @@ use std::rc::Rc;
 use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
 
-pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind, Unit, read_batch};
+pub use model::{
+    Description, FederationDescription, FederationMetadata, InputDescriptor, InputMode, Metadata, MetricDescriptor,
+    MetricKind, NATIVE_TYPE, QualifiedName, Unit, read_batch,
+};
 pub use scalar::ScalarFunction;
 pub use tasks::{MorselGenerator, Scheduler, Task};
 
@@ -123,7 +126,8 @@ pub trait Function: 'static {
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
     /// Executes one call: schedules its tasks, one after the other. [`Metadata::plan_data`] is what `describe_call` left for
-    /// the execution.
+    /// the execution. For federation, the host may instead combine several sources into one SQL argument
+    /// and supply a fresh result schema without source plan data.
     ///
     /// Breaking inputs come first: each is read to its end before a task reads a pipelined one or emits.
     fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> impl Future<Output = Result<(), Error>>;

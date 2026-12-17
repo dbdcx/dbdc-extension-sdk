@@ -20,6 +20,7 @@ load("//bazel:lint.bzl", "clang_format_test")
     )
     for extension in [
         "external_sources",
+        "federation",
         "inputs",
         "lifecycle",
         "logging",

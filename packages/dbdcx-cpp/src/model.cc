@@ -54,15 +54,46 @@ Buffer detail::encode(const Description& description) {
     if (description.plan_data) {
         plan_data = builder.CreateVector(description.plan_data->data(), description.plan_data->size());
     }
-    builder.Finish(
-        functions::CreateDescription(builder, schema, inputs_vector, metrics_vector, plan_data, description.progress));
+    flatbuffers::Offset<functions::FederationDescription> federation;
+    if (description.federation) {
+        flatbuffers::Offset<functions::QualifiedName> name;
+        if (const auto& q = description.federation->qualified_name) {
+            name = functions::CreateQualifiedName(builder, q->database ? builder.CreateString(*q->database) : 0,
+                                                  q->schema ? builder.CreateString(*q->schema) : 0,
+                                                  builder.CreateString(q->table));
+        }
+        federation = functions::CreateFederationDescription(
+            builder, builder.CreateString(description.federation->dialect), name);
+    }
+    builder.Finish(functions::CreateDescription(builder, schema, inputs_vector, metrics_vector, plan_data,
+                                                description.progress, federation));
     return std::vector<uint8_t>(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 }
 
 Result<Metadata> Metadata::parse(Buffer bytes) {
     flatbuffers::Verifier verifier(bytes.data(), bytes.size());
     if (!functions::VerifyMetadataBuffer(verifier)) return fail("invalid metadata");
+    if (auto* request = functions::GetMetadata(bytes.data())->federation()) {
+        auto* table = request->table_name()->table();
+        if (!table || !table->size()) return fail("missing federation table name");
+    }
     return Metadata(std::move(bytes));
+}
+
+std::optional<FederationMetadata> Metadata::federation() const {
+    const auto* request = root()->federation();
+    if (!request) return std::nullopt;
+    const auto* name = request->table_name();
+    QualifiedName table;
+    if (name->database()) table.database = name->database()->str();
+    if (name->schema()) table.schema = name->schema()->str();
+    table.table = name->table()->str();
+    return FederationMetadata{std::move(table)};
+}
+
+std::optional<Buffer> Metadata::result_schema() const {
+    const auto* schema = root()->result_schema();
+    return schema ? std::optional(part(bytes_, *schema)) : std::nullopt;
 }
 
 std::string_view Metadata::name() const { return root()->name() ? root()->name()->string_view() : std::string_view(); }

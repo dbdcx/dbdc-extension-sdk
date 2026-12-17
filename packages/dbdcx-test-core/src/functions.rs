@@ -80,6 +80,36 @@ pub fn table_metadata(name: &str, arguments: &[&str], settings: &[(&str, &str)])
     Ok(encode_metadata(&metadata))
 }
 
+/// A table discovery request, without a SQL argument.
+pub fn table_request(
+    name: &str,
+    database: Option<&str>,
+    schema: Option<&str>,
+    table: &str,
+    settings: &[(&str, &str)],
+) -> Vec<u8> {
+    let mut request = fb::FederationMetadataT::default();
+    request.table_name.database = database.map(str::to_owned);
+    request.table_name.schema = schema.map(str::to_owned);
+    request.table_name.table = Some(table.to_owned());
+    let mut metadata = fb::MetadataT::default();
+    metadata.name = Some(name.to_owned());
+    metadata.settings = Some(settings_of(
+        settings.iter().map(|(key, value)| (*key, (*value).to_owned())),
+    ));
+    metadata.federation = Some(Box::new(request));
+    encode_metadata(&metadata)
+}
+
+/// The final projection of a query that returns one text column.
+pub fn with_text_result(metadata: &[u8]) -> Result<(Vec<u8>, usize)> {
+    let mut metadata = decode_metadata(metadata)?;
+    let schema = stream(&Schema::new(vec![Field::new("text", DataType::Utf8, false)]), None)?;
+    let size = schema.len();
+    metadata.result_schema = Some(schema);
+    Ok((encode_metadata(&metadata), size))
+}
+
 /// The settings of the metadata: a table by key, so sorted by name.
 fn settings_of<'a>(settings: impl Iterator<Item = (&'a str, String)>) -> Vec<runtime::SettingT> {
     let mut settings: Vec<_> = settings
@@ -279,6 +309,14 @@ pub struct Input {
     pub serial: bool,
 }
 
+/// How a table function resolved a remote name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualifiedName {
+    pub database: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+}
+
 /// What the test hosts use of the `Description` that `describe` returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
@@ -286,6 +324,10 @@ pub struct Description {
     pub columns: Vec<String>,
     /// Their `dbdcx:type`, where the Arrow type is ambiguous
     pub types: Vec<Option<String>>,
+    pub dialect: Option<String>,
+    pub qualified_name: Option<QualifiedName>,
+    /// Optional `dbdcx:native_type` metadata in field order.
+    pub native_types: Vec<Option<String>>,
     pub inputs: Vec<Input>,
     pub plan_data: Option<Vec<u8>>,
 }
@@ -311,8 +353,22 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
             })
         })
         .collect::<Result<_>>()?;
+    let federation = description.federation();
+    let name = federation.and_then(|source| source.qualified_name());
     Ok(Description {
         inputs,
+        dialect: federation.map(|source| source.dialect().to_owned()),
+        qualified_name: name.map(|name| QualifiedName {
+            database: name.database().map(str::to_owned),
+            schema: name.schema().map(str::to_owned),
+            table: name.table().unwrap_or_default().to_owned(),
+        }),
+        native_types: reader
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| field.metadata().get("dbdcx:native_type").cloned())
+            .collect(),
         columns: reader.schema().fields().iter().map(|f| f.name().clone()).collect(),
         types: reader
             .schema()
