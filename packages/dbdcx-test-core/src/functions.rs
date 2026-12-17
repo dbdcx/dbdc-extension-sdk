@@ -26,6 +26,8 @@ pub enum Status {
     Waiting(Vec<Wait>),
     /// A worker gave a batch of output, copied. It goes on at once.
     Output(Vec<u8>),
+    /// A worker gave a batch and is waiting for its next morsel.
+    OutputNeedsMorsel(Vec<u8>),
     /// A morsel generator produced a morsel, copied.
     Morsel(Vec<u8>),
 }
@@ -34,6 +36,7 @@ impl Status {
     /// What the call waits for, if it is only one thing.
     pub fn wait(&self) -> Option<Wait> {
         match self {
+            Self::OutputNeedsMorsel(_) => Some(Wait::Morsel),
             Self::Waiting(waits) => <[Wait; 1]>::try_from(&waits[..]).ok().map(|[wait]| wait),
             Self::Done(_) | Self::Scheduled(_) | Self::Output(..) | Self::Morsel(_) => None,
         }

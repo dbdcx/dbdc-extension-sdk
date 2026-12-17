@@ -75,6 +75,28 @@ Future<uint32_t> yields_once(uint32_t value) {
     co_return value;
 }
 
+Future<uint32_t> pause_for_output() {
+    co_await Suspension({});
+    co_return 0;
+}
+
+Future<uint32_t> wait_for_morsel() {
+    FutureSet<uint32_t> set;
+    set.push(pause_for_output());
+    co_await Suspension({{Wait::Morsel}});
+    co_await Suspension({{Wait::Morsel}});
+    co_return 1;
+}
+
+void a_pause_adds_a_suspension_without_a_wait_reason() {
+    Call<uint32_t> call;
+    CHECK(std::get<detail::Waiting>(call.start(wait_for_morsel())) == detail::Waiting{{Wait::Morsel}});
+    CHECK(!call.has_single_suspension());
+    CHECK(std::get<detail::Waiting>(call.resume()) == detail::Waiting{{Wait::Morsel}});
+    CHECK(call.has_single_suspension());
+    CHECK(done(call.resume()) == 1);
+}
+
 void a_function_is_called_once() {
     Call<uint32_t> call;
     failed(call.resume());
@@ -257,6 +279,7 @@ void buffers_share_their_bytes() {
 
 int main() {
     a_function_is_called_once();
+    a_pause_adds_a_suspension_without_a_wait_reason();
     a_call_waits_again_if_it_is_resumed_early();
     a_set_goes_on_with_whatever_is_ready();
     a_set_has_what_ended_at_once();

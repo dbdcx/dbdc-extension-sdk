@@ -170,6 +170,13 @@ impl Host<'_> {
                 routine.waits = waits;
                 Outcome::Waiting(routine)
             }
+            Status::OutputNeedsMorsel(output) => {
+                routine.waits = vec![Wait::Morsel];
+                self.imports
+                    .execution()?
+                    .returned(caller, &routine.waits, Some(&output))?;
+                Outcome::Output(routine, output)
+            }
             Status::Output(output) => {
                 self.imports.execution()?.returned(caller, &[], Some(&output))?;
                 routine.waits = vec![];

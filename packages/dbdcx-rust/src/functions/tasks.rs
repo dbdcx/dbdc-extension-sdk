@@ -14,6 +14,7 @@ use arrow_buffer::Buffer;
 use super::{Extension, Reporter, Worker};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::tasks as host;
+use crate::bindings::dbdcx::runtime::types::Wait;
 use crate::bindings::exports::dbdcx::runtime::task_execution::{
     Guest, GuestMorselGenerator, GuestWorker, MorselGeneratorResult, WorkerResult,
 };
@@ -373,7 +374,9 @@ impl RunningWorker {
             Progress::Done(result) => WorkerResult::Done((!result.is_empty()).then_some(result)),
             Progress::Waiting(waits) => match self.0.exchange.hand_over() {
                 None => WorkerResult::Waiting(waits),
-                // The host calls `run-resume` at once, and what the worker waits for is asked again
+                Some(batch) if matches!(waits[..], [Wait::Morsel]) && self.0.call.has_single_suspension() => {
+                    WorkerResult::OutputNeedsMorsel(batch)
+                }
                 Some(batch) => WorkerResult::Output(batch),
             },
             Progress::Failed(message) => WorkerResult::Failed(message),

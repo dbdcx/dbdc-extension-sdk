@@ -161,12 +161,10 @@ fn a_morsel_is_consumed_while_the_others_download() {
     execution.returned(worker.caller, &[Wait::Morsel], None).unwrap();
     assert!(execution.give_morsel(worker.caller, None));
     drop(execution);
-    let Status::Output(output) = owner.resume(consumer).unwrap() else {
+    let Status::OutputNeedsMorsel(output) = owner.resume(consumer).unwrap() else {
         panic!("expected output");
     };
     assert_eq!(text_output(&output).unwrap(), "page 1");
-    // Resumed at once, it asks for the next morsel
-    assert_eq!(owner.resume(consumer).unwrap(), Status::Waiting(vec![Wait::Morsel]));
     assert_eq!(runtime.http().lock().unwrap().live(), 1, "page 0 is on its way");
 
     // Asked for the next morsel, the generator downloads the last page

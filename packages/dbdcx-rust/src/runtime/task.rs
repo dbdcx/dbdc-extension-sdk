@@ -167,6 +167,11 @@ impl<T> Call<T> {
         }
     }
 
+    /// A pause for the host to take output adds no reason to the list of waits.
+    pub(crate) fn has_single_suspension(&self) -> bool {
+        matches!(&*self.0.borrow(), State::Waiting { wakers, .. } if wakers.len() == 1)
+    }
+
     /// Continues the call that waits.
     pub(crate) fn resume(&self) -> Progress<T> {
         match self.0.replace(State::Ended) {
@@ -336,6 +341,20 @@ mod tests {
             host.answer(3);
             assert_eq!(done(call.resume()), expected);
         }
+    }
+
+    #[test]
+    fn a_pause_is_a_second_suspension_even_without_a_wait_reason() {
+        let (call, started) = start(async {
+            join(wait(vec![Wait::Morsel]), pause()).await;
+            wait(vec![Wait::Morsel]).await;
+            Ok(())
+        });
+        assert!(matches!(started, Progress::Waiting(waits) if matches!(waits[..], [Wait::Morsel])));
+        assert!(!call.has_single_suspension());
+        assert!(matches!(call.resume(), Progress::Waiting(waits) if matches!(waits[..], [Wait::Morsel])));
+        assert!(call.has_single_suspension());
+        done(call.resume());
     }
 
     #[test]

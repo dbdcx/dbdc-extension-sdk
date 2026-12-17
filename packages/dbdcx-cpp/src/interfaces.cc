@@ -219,10 +219,15 @@ struct exports_dbdcx_runtime_task_execution_worker_t : dbdcx::Running<dbdcx::Buf
             lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_DONE;
             lowered->val.done = {!result.empty(), dbdcx::detail::give(result)};
         } else if (auto* waiting = std::get_if<dbdcx::detail::Waiting>(&progress)) {
-            // With output, the host calls `run-resume` at once, and what the worker waits for is asked again
             if (auto batch = exchange.hand_over()) {
-                lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_OUTPUT;
-                lowered->val.output = dbdcx::detail::give(*batch);
+                if (call.has_single_suspension() && waiting->size() == 1 &&
+                    waiting->front().reason == dbdcx::detail::Wait::Morsel) {
+                    lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_OUTPUT_NEEDS_MORSEL;
+                    lowered->val.output_needs_morsel = dbdcx::detail::give(*batch);
+                } else {
+                    lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_OUTPUT;
+                    lowered->val.output = dbdcx::detail::give(*batch);
+                }
             } else {
                 auto waits = dbdcx::lower_waits(*waiting);
                 lowered->tag = EXPORTS_DBDCX_RUNTIME_TASK_EXECUTION_WORKER_RESULT_WAITING;

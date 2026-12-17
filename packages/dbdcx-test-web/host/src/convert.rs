@@ -129,6 +129,7 @@ pub(crate) fn status(value: &JsValue) -> Result<Status> {
         "task" => Status::Scheduled(task(&payload)?),
         "waiting" => Status::Waiting(list(&payload, wait)?),
         "output" => Status::Output(bytes(&payload)?),
+        "output-needs-morsel" => Status::OutputNeedsMorsel(bytes(&payload)?),
         "morsel" => Status::Morsel(bytes(&payload)?),
         "failed" => return Err(Error(string(&payload)?)),
         other => return Err(Error::new(format!("unknown result {other}"))),

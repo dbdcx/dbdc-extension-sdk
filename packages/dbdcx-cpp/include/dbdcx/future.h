@@ -302,6 +302,11 @@ template <typename T> class Call {
         return run(future_->promise_->handle);
     }
 
+    /// A pause for the host to take output adds no reason to the list of waits.
+    bool has_single_suspension() const {
+        return state_.suspended.linked() && state_.suspended.next == state_.suspended.previous;
+    }
+
     /// Continues the call that waits.
     Progress<T> resume() {
         if (!future_) return Error{"there is no call to resume"};

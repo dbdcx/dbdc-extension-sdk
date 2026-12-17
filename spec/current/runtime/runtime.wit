@@ -10,7 +10,7 @@
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
 /// What only asks for a state, e.g. `http.get-response`, has no `...-resume`: it is called again.
-package dbdcx:runtime@0.1.0;
+package dbdcx:runtime@0.2.0-draft;
 
 /// The types that the other interfaces share.
 interface types {
@@ -44,6 +44,9 @@ interface task-execution {
         waiting(list<wait>),
         /// The worker failed with this message, which is for users. The call of the function fails.
         failed(string),
+        /// As for output, but the worker is already waiting only for its next morsel. After taking the
+        /// batch, the host resumes it when produce-morsel can return ready or end.
+        output-needs-morsel(list<u8>),
     }
 
     /// One of those who work on a task. The host creates as many as it wants, when it wants, on any instance: at least
