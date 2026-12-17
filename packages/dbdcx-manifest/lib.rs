@@ -1090,7 +1090,7 @@ fn tidy(text: &str) -> String {
     lines.join("\n").trim_matches('\n').to_string()
 }
 
-/// The name of an extension, e.g. `dbdcx-excel`: lowercase letters, digits, underscores and hyphens, starting with a
+/// The name of an extension, e.g. `excel`: lowercase letters, digits, underscores and hyphens, starting with a
 /// letter and not ending with a hyphen, at most 63 characters. Its files are named after it.
 fn name(problems: &mut Vec<String>, name: &str) {
     let mut characters = name.chars();
