@@ -17,4 +17,4 @@ dbdcx_rust(
 rustfmt_test()
 
 # The manifest, which the extension in C++ has too
-exports_files(["dbdcx.toml"])
+exports_files(["dbdcx.yaml"])

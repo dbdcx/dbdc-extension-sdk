@@ -114,24 +114,24 @@ fn process(part: &[u8]) -> Vec<u8> {
 dbdcx::export! { table "remote_query" => RemoteQuery }
 ```
 
-Next to the code, `dbdcx.toml` declares the extension: its name, title, description, version, settings, functions and
+Next to the code, `dbdcx.yaml` declares the extension: its name, title, description, version, settings, functions and
 examples of them. The build writes it into the file, the manifest that hosts and the registry read, and fails if its
 functions are not those that the code registers ([packaging](docs/design/packaging.md)):
 
-```toml
-name = "remote"
-title = "Remote Queries"
-description = "Runs queries on a remote server."
-version = "0.1.0"
+```yaml
+name: remote
+title: Remote Queries
+description: Runs queries on a remote server.
+version: 0.1.0
 
-[[functions]]
-name = "remote_query"
-kind = "table"
-description = "Runs a query and returns its result."
+functions:
+  - name: remote_query
+    kind: table
+    description: Runs a query and returns its result.
 ```
 
 Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tpch),
-[Excel files](https://github.com/dbdcx/dbdcx-xlsx) and [Snowflake](https://github.com/dbdcx/snowflake).
+[Excel files](https://github.com/dbdcx/dbdcx-excel) and [Snowflake](https://github.com/dbdcx/dbdcx-snowflake).
 
 ## How A Table Function Runs
 

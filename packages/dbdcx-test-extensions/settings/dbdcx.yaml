@@ -1,0 +1,22 @@
+name: settings
+title: "Test: settings"
+description: A function that reads a setting.
+version: 0.1.0
+
+settings:
+  - name: empty
+    description: The test setting empty.
+
+  - name: endpoint
+    description: The test setting endpoint.
+
+  - name: long
+    description: The test setting long.
+
+  - name: region
+    description: The test setting region.
+
+functions:
+  - name: read_setting
+    kind: table
+    description: "Reads the setting named in its first argument, and emits two rows: the value and a NULL."

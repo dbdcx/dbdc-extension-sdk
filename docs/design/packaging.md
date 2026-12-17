@@ -29,7 +29,7 @@ The manifest comes first, so a host or the registry reads it from the first byte
 sources of the extension ──► wasm32-wasip1 ──► core module ──┐
 spec/current/*/*.wit ────────────────────────────────────────┼─ wasm-tools ──► component ─┐
 wasi_snapshot_preview1.reactor.wasm ─────────────────────────┘                            ├─ manifest ──► <name>.wasm
-dbdcx.toml ───────────────────────────────────────────────────────────────────────────────┘
+dbdcx.yaml ───────────────────────────────────────────────────────────────────────────────┘
 ```
 
 1. The extension is compiled for `wasm32-wasip1`, without threads, with an explicit memory maximum
@@ -40,43 +40,45 @@ dbdcx.toml ───────────────────────
    that of the Wasmtime release in `MODULE.bazel`, turns the imports of `wasi_snapshot_preview1` into those of WASI
    0.2. `wasm-tools` validates the component. It is built from crates.io in a crate universe of its own (`@wasm_tools`),
    so that its features do not change the crates that extensions are built with.
-3. `packages/dbdcx-manifest` writes the manifest of `dbdcx.toml` (the `manifest` of the rule) into the component. It
+3. `packages/dbdcx-manifest` writes the manifest of `dbdcx.yaml` (the `manifest` of the rule) into the component. It
    checks the manifest, and that its functions are those that the extension registers: `dbdcx::export!` and
    `DBDCX_SCALAR`/`DBDCX_TABLE` list them as lines `<kind> <name>` in the custom section `dbdcx-registered` of the
    module. The version of the capability `functions` is that of the interfaces of the component.
 
-`dbdcx.toml` of an extension:
+`dbdcx.yaml` of an extension:
 
-```toml
-name = "dbdcx-excel"
-title = "Excel Files"
-description = "Reads the sheets of Excel files."
-version = "0.3.0"
+```yaml
+name: dbdcx-excel
+title: Excel Files
+description: >
+  Reads the sheets of Excel files. A long description is a folded block, whose lines YAML joins with spaces.
+version: 0.3.0
 
-# Set by the host as dbdcx-excel.max_rows
-[[settings]]
-name = "max_rows"
-description = "The most rows that a sheet may have."
+settings:
+  # Set by the host as dbdcx-excel.max_rows
+  - name: max_rows
+    description: The most rows that a sheet may have.
 
-[[functions]]
-name = "read_xlsx"
-kind = "table"
-description = "Reads a sheet of an Excel file."
+functions:
+  - name: read_xlsx
+    kind: table
+    description: Reads a sheet of an Excel file.
 
-[[examples]]
-title = "Read a sheet"
-description = "Reads the first sheet of a file."
-function = "read_xlsx"
-statements = [
-    """
-    SELECT *
-    FROM read_xlsx('s3://bucket/report.xlsx')
-    """,
-]
+examples:
+  - title: Read a sheet
+    description: Reads the first sheet of a file.
+    function: read_xlsx
+    statements:
+      - |
+        SELECT *
+        FROM read_xlsx('s3://bucket/report.xlsx')
 ```
 
-An example names the `kind` of its function only if a scalar and a table function have its name. Descriptions and
-statements lose the indentation that their lines have in common, so multi-line SQL keeps only its own indentation.
+An example names the `kind` of its function only if a scalar and a table function have its name. Every value is a
+string as written: the manifest tool asks for strings, so `version: 0.10.0` or `title: yes` need no quotes, as they
+would for a YAML reader that guesses types. Multi-line SQL is a literal block (`|`), which keeps only the indentation
+within it; descriptions and statements lose trailing whitespace and the blank lines around them, e.g. the final newline
+of a block. A key twice and a key that the manifest does not have are errors.
 `bazel run @dbdcx//packages/dbdcx-manifest:manifest -- print <file>` prints the manifest of an extension as JSON.
 
 A repository with an extension needs the Rust target `wasm32-wasip1` in its toolchain, and `wasm32-unknown-unknown`

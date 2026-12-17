@@ -12,7 +12,7 @@ rust_library(
         "@crates//:anyhow",
         "@crates//:flatbuffers",
         "@crates//:serde",
-        "@crates//:toml",
+        "@crates//:serde-saphyr",
         "@crates//:wasmparser",
     ],
 )
@@ -27,7 +27,7 @@ rust_test(
     ],
 )
 
-# Writes the manifest of dbdcx.toml into the component of an extension (dbdcx_rust and dbdcx_cc of //bazel:defs.bzl),
+# Writes the manifest of dbdcx.yaml into the component of an extension (dbdcx_rust and dbdcx_cc of //bazel:defs.bzl),
 # prints the manifest of an extension, and makes the files of its releases (.github/workflows/extension.yml)
 rust_binary(
     name = "manifest",

@@ -33,7 +33,7 @@ docs/design/                     how the SDK is built
 docs/agents/                     instructions for coding agents
 docs/reports/                    results of spikes and experiments
 packages/
-  dbdcx-manifest/                 the manifest of an extension: checks dbdcx.toml, writes it into the file, reads it back
+  dbdcx-manifest/                 the manifest of an extension: checks dbdcx.yaml, writes it into the file, reads it back
   dbdcx-loader-contract/         the versions of the contract: reference components, checks of extensions
   dbdcx-loader/                  @dbdcx/loader: runs extensions in JavaScript, with glue for every contract version
   dbdcx-test-core/               test host core in Rust: tables of what the extension asked for, coroutine scheduler

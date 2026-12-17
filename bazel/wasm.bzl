@@ -2,7 +2,7 @@
 
 `dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1, `dbdcx_cc` a `cc_binary`
 for //bazel/platforms:wasm32_wasip1_cc. Both link an explicit memory maximum (runtime contract), and pack the module into
-the component `<name>.wasm` with wasm-tools and the manifest of `dbdcx.toml` (runtime contract, Artifact). BUILD files load
+the component `<name>.wasm` with wasm-tools and the manifest of `dbdcx.yaml` (runtime contract, Artifact). BUILD files load
 them from defs.bzl.
 """
 
@@ -94,8 +94,8 @@ def _pack(ctx):
 _PACK_ATTRS = {
     "manifest": attr.label(
         mandatory = True,
-        allow_single_file = [".toml"],
-        doc = "The manifest of the extension, dbdcx.toml: name, title, description, version, settings, functions, examples",
+        allow_single_file = [".yaml"],
+        doc = "The manifest of the extension, dbdcx.yaml: name, title, description, version, settings, functions, examples",
     ),
     "_manifest": attr.label(default = _MANIFEST, executable = True, cfg = "exec"),
     "_wasm_tools": attr.label(default = _WASM_TOOLS, executable = True, cfg = "exec"),
@@ -139,7 +139,7 @@ def dbdcx_rust(
         srcs,
         deps = [],
         crate_name = None,
-        manifest = "dbdcx.toml",
+        manifest = "dbdcx.yaml",
         max_memory_bytes = 64 * 1024 * 1024,
         visibility = None,
         **kwargs):
@@ -176,7 +176,7 @@ def dbdcx_cc(
         name,
         srcs,
         deps = [],
-        manifest = "dbdcx.toml",
+        manifest = "dbdcx.yaml",
         max_memory_bytes = 64 * 1024 * 1024,
         visibility = None,
         **kwargs):

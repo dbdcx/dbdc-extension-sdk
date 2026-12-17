@@ -1,0 +1,11 @@
+name: preemption
+title: "Test: preemption"
+description: A function that does not cooperate.
+version: 0.1.0
+
+functions:
+  - name: spin_until_flag
+    kind: table
+    description: >
+      Ignores cooperation: it spins until the host wants its thread back, without ever suspending, then emits
+      `released`. Only preemption lets anything else run on its thread meanwhile.

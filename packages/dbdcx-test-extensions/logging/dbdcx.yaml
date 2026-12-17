@@ -1,0 +1,11 @@
+name: logging
+title: "Test: logging"
+description: "A function that logs at every level: while it is planned, in `run` and in a worker."
+version: 0.1.0
+
+functions:
+  - name: log
+    kind: table
+    description: >
+      Logs the text in its first argument, which must need no escaping in JSON: `info` while it is planned, `warning` in
+      `run`, and `trace` and `error` in its one worker. Emits nothing.

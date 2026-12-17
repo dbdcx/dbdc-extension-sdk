@@ -19,30 +19,31 @@ R2: the files and the Parquet files that list the extensions and their builds
 ## The Manifest
 
 Every file of an extension carries its manifest: the custom section `dbdcx-manifest`, which the build writes from
-`dbdcx.toml` in the repository of the extension ([packaging](packaging.md)):
+`dbdcx.yaml` in the repository of the extension ([packaging](packaging.md)):
 
-```toml
-name = "dbdcx-snowflake"
-title = "Snowflake"
-description = "Runs queries in Snowflake and reads their results."
-version = "0.3.0"
+```yaml
+name: dbdcx-snowflake
+title: Snowflake
+description: Runs queries in Snowflake and reads their results.
+version: 0.3.0
 
-[[functions]]
-name = "snowflake_query"
-kind = "table"
-description = "Runs a query in Snowflake and returns its result."
+settings:
+  - name: account_url
+    description: Required, the URL of the account.
 
-[[examples]]
-title = "Run a query"
-description = "Runs a query in Snowflake with a secret of the type snowflake.key_pair."
-function = "snowflake_query"
-statements = [
-    "CREATE SECRET sf (TYPE snowflake.key_pair, ACCOUNT 'xy12345', USER 'me', KEY '...')",
-    """
-    SELECT *
-    FROM snowflake_query('SELECT * FROM orders LIMIT 10', secret => 'sf')
-    """,
-]
+functions:
+  - name: query
+    kind: table
+    description: Runs a query in Snowflake and returns its result.
+
+examples:
+  - title: Run a query
+    description: Reads ten orders, with the setting dbdcx-snowflake.account_url of the host.
+    function: query
+    statements:
+      - |
+        SELECT *
+        FROM query('SELECT * FROM orders LIMIT 10')
 ```
 
 The build checks it: the name of the extension, e.g. `dbdcx-snowflake`, is lowercase letters, digits, `_` and `-`,

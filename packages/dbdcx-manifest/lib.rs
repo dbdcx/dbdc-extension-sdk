@@ -1,4 +1,4 @@
-//! The manifest of an extension (runtime contract, Manifest). Its author writes it as `dbdcx.toml`. The build validates
+//! The manifest of an extension (runtime contract, Manifest). Its author writes it as `dbdcx.yaml`. The build validates
 //! it, checks that its functions are those that the extension registers, and writes it into the component as the custom
 //! section `dbdcx-manifest`, right after the header, so that a host reads it from the first bytes of the file. Hosts,
 //! the registry and `contract check` read it back.
@@ -23,7 +23,7 @@ pub const REGISTERED_SECTION: &str = "dbdcx-registered";
 /// The capability of the functions, which every extension has.
 const FUNCTIONS: &str = "functions";
 
-/// The manifest, as its author writes it in `dbdcx.toml`.
+/// The manifest, as its author writes it in `dbdcx.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -112,21 +112,22 @@ pub struct Example {
 }
 
 impl Manifest {
-    /// The manifest of `dbdcx.toml`, valid. Descriptions and statements lose the indentation that their lines have in
-    /// common and the blank lines around them, so a multi-line string of TOML keeps only the indentation within it.
-    pub fn parse(toml: &str) -> Result<Manifest> {
-        let mut manifest: Manifest = toml::from_str(toml)?;
-        manifest.description = dedent(&manifest.description);
+    /// The manifest of `dbdcx.yaml`, valid. Its values are strings as written, also e.g. `0.10` or `yes`, as serde
+    /// asks for strings. Descriptions and statements lose trailing whitespace and the blank lines around them, e.g. the
+    /// final newline of a block scalar (`|` or `>`), which already has no indentation of its own.
+    pub fn parse(yaml: &str) -> Result<Manifest> {
+        let mut manifest: Manifest = serde_saphyr::from_str(yaml)?;
+        manifest.description = tidy(&manifest.description);
         for setting in &mut manifest.settings {
-            setting.description = dedent(&setting.description);
+            setting.description = tidy(&setting.description);
         }
         for function in &mut manifest.functions {
-            function.description = dedent(&function.description);
+            function.description = tidy(&function.description);
         }
         for example in &mut manifest.examples {
-            example.description = dedent(&example.description);
+            example.description = tidy(&example.description);
             for statement in &mut example.statements {
-                *statement = dedent(statement);
+                *statement = tidy(statement);
             }
         }
         manifest.validate()?;
@@ -569,17 +570,9 @@ fn leb128(output: &mut Vec<u8>, mut value: usize) {
     }
 }
 
-/// A text without the indentation that its lines have in common, without trailing whitespace and without blank lines
-/// before and after it.
-fn dedent(text: &str) -> String {
+/// A text without trailing whitespace and without blank lines before and after it.
+fn tidy(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-    let indentation = lines
-        .iter()
-        .filter(|line| !line.is_empty())
-        .map(|line| line.len() - line.trim_start().len())
-        .min()
-        .unwrap_or(0);
-    let lines: Vec<&str> = lines.iter().map(|line| line.get(indentation..).unwrap_or("")).collect();
     lines.join("\n").trim_matches('\n').to_string()
 }
 
@@ -650,48 +643,44 @@ mod tests {
     use super::*;
 
     const MANIFEST: &str = r#"
-name = "sheets"
-title = "Sheets"
-description = "Reads sheets."
-version = "1.2.0"
+name: sheets
+title: Sheets
+description: Reads sheets.
+version: 1.2.0
 
-[[settings]]
-name = "max_rows"
-description = "The most rows that a sheet has."
+settings:
+  - name: max_rows
+    description: The most rows that a sheet has.
 
-[[functions]]
-name = "read_sheet"
-kind = "table"
-description = "Reads a sheet."
+functions:
+  - name: read_sheet
+    kind: table
+    description: Reads a sheet.
 
-[[functions]]
-name = "cell"
-kind = "scalar"
-description = "A cell."
+  - name: cell
+    kind: scalar
+    description: A cell.
 
-[[functions]]
-name = "cell"
-kind = "table"
-description = "The cells."
+  - name: cell
+    kind: table
+    description: The cells.
 
-[[examples]]
-title = "Read"
-description = "Reads one."
-function = "read_sheet"
-statements = [
-    """
-    SELECT *
-    FROM read_sheet('a.xlsx')
-      WHERE true
-    """,
-]
+examples:
+  - title: Read
+    description: Reads one.
+    function: read_sheet
+    statements:
+      - |
+        SELECT *
+        FROM read_sheet('a.xlsx')
+          WHERE true
 
-[[examples]]
-title = "Cells"
-description = "All."
-function = "cell"
-kind = "table"
-statements = ["SELECT 2"]
+  - title: Cells
+    description: All.
+    function: cell
+    kind: table
+    statements:
+      - SELECT 2
 "#;
 
     /// A code module that registers functions.
@@ -715,10 +704,27 @@ statements = ["SELECT 2"]
     }
 
     #[test]
+    fn values_are_strings_as_written() -> Result<()> {
+        // A YAML reader that guesses types makes 1.10 a number and yes a boolean
+        let manifest = Manifest::parse(
+            &MANIFEST
+                .replace("version: 1.2.0", "version: 1.10.0")
+                .replace("title: Sheets", "title: yes"),
+        )?;
+        assert_eq!((manifest.version.as_str(), manifest.title.as_str()), ("1.10.0", "yes"));
+        let error = format!(
+            "{:#}",
+            Manifest::parse(&format!("{MANIFEST}name: other\n")).unwrap_err()
+        );
+        assert!(error.contains("duplicate"), "{error}");
+        Ok(())
+    }
+
+    #[test]
     fn unknown_fields_are_errors() {
         let error = format!(
             "{:#}",
-            Manifest::parse(&format!("{MANIFEST}\nlicense = \"MIT\"")).unwrap_err()
+            Manifest::parse(&format!("{MANIFEST}license: MIT\n")).unwrap_err()
         );
         assert!(error.contains("license"), "{error}");
     }
@@ -734,18 +740,18 @@ statements = ["SELECT 2"]
     #[test]
     fn lists_every_problem() {
         let invalid = MANIFEST
-            .replace(r#"name = "sheets""#, r#"name = "Sheets""#)
-            .replace(r#"version = "1.2.0""#, r#"version = "1.2""#)
-            .replace("kind = \"table\"\nstatements", "statements");
+            .replace("name: sheets", "name: Sheets")
+            .replace("version: 1.2.0", "version: 1.2")
+            .replace("    kind: table\n    statements", "    statements");
         let error = format!("{:#}", Manifest::parse(&invalid).unwrap_err());
         assert!(error.contains(r#"the name, "Sheets""#), "{error}");
         assert!(error.contains("the version"), "{error}");
         assert!(error.contains("cell is a scalar and a table function"), "{error}");
         // Names of extensions may have hyphens, those of functions and settings not
-        assert!(Manifest::parse(&MANIFEST.replace(r#"name = "sheets""#, r#"name = "dbdcx-sheets""#)).is_ok());
+        assert!(Manifest::parse(&MANIFEST.replace("name: sheets", "name: dbdcx-sheets")).is_ok());
         let error = format!(
             "{:#}",
-            Manifest::parse(&MANIFEST.replace(r#"name = "read_sheet""#, r#"name = "read-sheet""#)).unwrap_err()
+            Manifest::parse(&MANIFEST.replace("name: read_sheet", "name: read-sheet")).unwrap_err()
         );
         assert!(error.contains(r#"a function, "read-sheet""#), "{error}");
     }
@@ -804,15 +810,14 @@ statements = ["SELECT 2"]
         let component = wit_component::ComponentEncoder::default().module(&module)?.encode()?;
         let manifest = Manifest::parse(
             r#"
-name = "sheets"
-title = "Sheets"
-description = "Reads sheets."
-version = "1.2.0"
-
-[[functions]]
-name = "read_sheet"
-kind = "table"
-description = "Reads a sheet."
+name: sheets
+title: Sheets
+description: Reads sheets.
+version: 1.2.0
+functions:
+  - name: read_sheet
+    kind: table
+    description: Reads a sheet.
 "#,
         )?;
         embed(&manifest, &component)

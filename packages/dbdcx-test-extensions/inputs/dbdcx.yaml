@@ -1,0 +1,36 @@
+name: inputs
+title: "Test: inputs"
+description: Table functions with table inputs. Every input has one BigInt column; the outputs are text.
+version: 0.1.0
+
+settings:
+  - name: emit_early
+    description: The test setting emit_early.
+
+  - name: probe_first
+    description: The test setting probe_first.
+
+  - name: serial
+    description: The test setting serial.
+
+functions:
+  - name: sum_rows
+    kind: table
+    description: >
+      Adds up its breaking input, with as many readers as the host wants, and emits `sum <s>, <n> rows, <n> batches`.
+      Settings: `serial`, 1 for one reader; `emit_early`, 1 to emit before the end of the input, which is a mistake.
+
+  - name: enrich_rows
+    kind: table
+    description: >
+      A build and a probe side: collects the breaking input 1, and emits every value of the pipelined input 0 that is
+      among its values. Setting: `probe_first`, 1 to read input 0 before the end of input 1, which is a mistake.
+
+  - name: fetch_rows
+    kind: table
+    description: "Pipelined: fetches `http://mock/pages/<value>` for every value and emits `<value>: <body>`."
+
+  - name: describe_inputs
+    kind: table
+    description: >
+      Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.
