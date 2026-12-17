@@ -253,17 +253,6 @@ pub async fn plan_call_site(host: Host<'_>, metadata: &[u8], options: &Options) 
     describe(host, metadata, options, &()).await
 }
 
-/// Plan and execute with complete argument metadata. The observer can stop execution before a worker resumes.
-pub async fn run_with_metadata(
-    host: Host<'_>,
-    metadata: Vec<u8>,
-    options: &Options,
-    observer: &dyn Observer,
-) -> Result<Run> {
-    let description = describe(host, metadata.clone(), options, observer).await?;
-    run_with_plan(host, description, &metadata, options, observer).await
-}
-
 /// Events delivered on the scheduler thread, outside the host table locks.
 pub trait Observer {
     fn event(&self, _event: ExecutionEvent<'_>) -> Result<()> {
@@ -285,7 +274,8 @@ pub enum ExecutionEvent<'a> {
     Output(usize, &'a [u8]),
 }
 
-async fn describe(
+/// Plan with complete argument metadata, including any table inputs.
+pub async fn describe(
     host: Host<'_>,
     metadata: Vec<u8>,
     options: &Options,
@@ -312,7 +302,8 @@ pub async fn run_planned(host: Host<'_>, description: Description, metadata: &[u
     run_with_plan(host, description, &metadata, options, &()).await
 }
 
-async fn run_with_plan(
+/// Execute the plan with complete metadata, which may refer to updated external sources.
+pub async fn run_with_plan(
     host: Host<'_>,
     description: Description,
     metadata: &[u8],

@@ -107,6 +107,12 @@ pub fn with_external_sources(
     if position > arguments.len() {
         return Err(Error::new(format!("the call has no position {position}")));
     }
+    arguments.insert(position, external_source_argument(binding, sources));
+    Ok(encode_metadata(&metadata))
+}
+
+/// The descriptors that match a binding in the host's external source table.
+pub fn external_source_argument(binding: u32, sources: Option<&[ExternalSourceFile]>) -> fb::ArgumentT {
     let source = |file: &ExternalSourceFile| {
         let mut source = runtime::ExternalSourceT::default();
         source.path = Some(file.path.clone());
@@ -120,9 +126,7 @@ pub fn with_external_sources(
     set.sources = sources.map(|sources| sources.iter().map(source).collect());
     let mut argument = fb::ExternalSourceArgumentT::default();
     argument.source_set = Some(Box::new(set));
-    let data = fb::ArgumentDataT::ExternalSourceArgument(Box::new(argument));
-    arguments.insert(position, argument_of(data));
-    Ok(encode_metadata(&metadata))
+    argument_of(fb::ArgumentDataT::ExternalSourceArgument(Box::new(argument)))
 }
 
 fn argument_of(data: fb::ArgumentDataT) -> fb::ArgumentT {
@@ -131,7 +135,8 @@ fn argument_of(data: fb::ArgumentDataT) -> fb::ArgumentT {
     argument
 }
 
-fn encode_metadata(metadata: &fb::MetadataT) -> Vec<u8> {
+/// Encode the metadata of a call for the component.
+pub fn encode_metadata(metadata: &fb::MetadataT) -> Vec<u8> {
     let mut builder = FlatBufferBuilder::new();
     let metadata = metadata.pack(&mut builder);
     builder.finish(metadata, None);
@@ -243,7 +248,7 @@ pub fn batch(values: &[i64]) -> Result<Vec<u8>> {
 }
 
 /// An Arrow IPC stream with one batch, or only a schema.
-fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
+pub fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
     let mut stream = Vec::new();
     let mut writer = StreamWriter::try_new(&mut stream, schema).map_err(Error::other)?;
     if let Some(batch) = batch {

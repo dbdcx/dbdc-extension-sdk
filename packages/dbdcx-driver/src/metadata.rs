@@ -3,27 +3,18 @@
 use arrow_array::{
     ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchOptions, StringArray, new_null_array,
 };
-use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
+use arrow_ipc::reader::StreamReader;
 use arrow_schema::{Field, Schema};
 use dbdcx_schemas::functions as fb;
 use dbdcx_schemas::runtime::SettingT;
-use dbdcx_test_core::{functions::with_external_sources, scheduler::Options};
+use dbdcx_test_core::{
+    functions::{encode_metadata, external_source_argument, stream},
+    scheduler::Options,
+};
 use dbdcx_test_native::Runtime;
-use flatbuffers::FlatBufferBuilder;
 use std::sync::Arc;
 
-use super::{Argument, Call, Error, Host, Kind, Result};
-
-fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let mut writer = StreamWriter::try_new(&mut bytes, schema).map_err(Error::other)?;
-    if let Some(batch) = batch {
-        writer.write(batch).map_err(Error::other)?;
-    }
-    writer.finish().map_err(Error::other)?;
-    drop(writer);
-    Ok(bytes)
-}
+use super::{Argument, Call, Error, ExternalSourceFile, Host, Kind, Result};
 
 #[derive(Default)]
 struct Arguments {
@@ -84,17 +75,50 @@ impl Arguments {
     }
 }
 
-pub fn prepare(call: &Call, host: &dyn Host, runtime: &Runtime, options: &mut Options) -> Result<Vec<u8>> {
+pub struct Prepared<'a> {
+    metadata: fb::MetadataT,
+    replacements: Vec<(usize, &'a [ExternalSourceFile])>,
+}
+
+impl Prepared<'_> {
+    pub fn planning(&self) -> Vec<u8> {
+        encode_metadata(&self.metadata)
+    }
+
+    pub fn execution(mut self, runtime: &Runtime) -> Result<Vec<u8>> {
+        // Keep bindings and their descriptors (including sizes) in sync without resolving the host twice.
+        let arguments = self.metadata.arguments.get_or_insert_default();
+        for (position, files) in self.replacements {
+            arguments[position] = bind(runtime, position, files.to_vec())?;
+        }
+        Ok(encode_metadata(&self.metadata))
+    }
+}
+
+fn bind(runtime: &Runtime, position: usize, files: Vec<ExternalSourceFile>) -> Result<fb::ArgumentT> {
+    let binding = position as u32;
+    let argument = external_source_argument(binding, Some(&files));
+    runtime.imports().external_sources()?.bind(binding, Some(files));
+    Ok(argument)
+}
+
+pub fn prepare<'a>(call: &'a Call, host: &dyn Host, runtime: &Runtime, options: &mut Options) -> Result<Prepared<'a>> {
     let mut args = Arguments::default();
-    let mut bindings = Vec::new();
+    let mut replacements = Vec::new();
     for arg in &call.arguments {
+        let position = args.entries.len();
         match arg {
             Argument::Text(s) => args.constant(Arc::new(StringArray::from(vec![s.as_str()]))),
             Argument::Integer(n) => args.constant(Arc::new(Int64Array::from(vec![*n]))),
             Argument::Boolean(b) => args.constant(Arc::new(BooleanArray::from(vec![*b]))),
             Argument::Float(n) => args.constant(Arc::new(Float64Array::from(vec![*n]))),
             Argument::Input(bytes) => args.input(bytes, options)?,
-            Argument::Sources(name) => bindings.push((args.entries.len() + bindings.len(), name)),
+            Argument::Sources(name) => args.entries.push(bind(runtime, position, host.sources(name)?)?),
+            Argument::Files(files) => args.entries.push(bind(runtime, position, files.clone())?),
+            Argument::ChangingFiles { planned, executed } => {
+                args.entries.push(bind(runtime, position, planned.clone())?);
+                replacements.push((position, executed.as_slice()));
+            }
         }
     }
     if call.kind == Kind::Scalar && options.inputs.is_empty() {
@@ -122,15 +146,5 @@ pub fn prepare(call: &Call, host: &dyn Host, runtime: &Runtime, options: &mut Op
     )
     .map_err(Error::other)?;
     metadata.scalar_arguments = Some(stream(&schema, Some(&row))?);
-    let mut builder = FlatBufferBuilder::new();
-    let root = metadata.pack(&mut builder);
-    builder.finish(root, None);
-    let mut bytes = builder.finished_data().to_vec();
-    for (index, (position, name)) in bindings.into_iter().enumerate() {
-        let binding = index as u32;
-        let files = host.sources(name)?;
-        bytes = with_external_sources(&bytes, position, binding, Some(&files))?;
-        runtime.imports().external_sources()?.bind(binding, Some(files));
-    }
-    Ok(bytes)
+    Ok(Prepared { metadata, replacements })
 }

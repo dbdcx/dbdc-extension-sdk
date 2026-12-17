@@ -127,6 +127,28 @@ Implement [Host](src/lib.rs) for synchronous `http`, asynchronous `start_http`, 
 or scheduler events via `event`.
 Returning an error from an output event stops the call before the worker resumes.
 
+For a test with in-memory files, pass them directly to the call. The same compiled extension can run many calls.
+
+```rust
+use dbdcx_driver::{Argument, Call, Extension, ExternalSourceFile, Kind, Result};
+
+fn check_sources(path: &str) -> Result<()> {
+    let extension = Extension::load_file(path)?;
+    let mut call = Call::new(Kind::Table, "read_external_sources");
+    call.arguments.push(Argument::Files(vec![ExternalSourceFile::new("part.csv", "id\n1")]));
+    let output = extension.run(&call, &())?;
+    assert_eq!(output.columns(), ["id"]);
+    assert_eq!(output.one_batch()?.num_rows(), 1);
+    assert_eq!(output.live_external_sources, 0);
+    Ok(())
+}
+```
+
+Use `Argument::ChangingFiles { planned, executed }` to replace the files after planning. Execution gets the original
+plan and the updated paths, sizes and access modes. `source_bytes_read` counts bytes returned across both phases.
+`row_count()` counts rows without retaining all the decoded batches. `batches()` decodes the Arrow batches in
+emission order. `one_batch()` requires a single emission containing a single batch.
+
 For C++17, depend on `//packages/dbdcx-driver:driver`, which links the Rust implementation.
 
 ```cpp
@@ -148,6 +170,6 @@ See the [C++ test](tests/cpp.cc) and [Rust tests](tests/driver.rs) for examples.
 Run `bazel test //packages/dbdcx-driver:all` to exercise both bindings and the CLI.
 
 Each call gets fresh instances and host resources while reusing the compiled component.
-`dbdcx-driver` buffers fixture data and results in memory and resolves source sets before planning.
+`dbdcx-driver` buffers fixture data and results in memory and resolves named source sets before planning.
 It models the extension interface without running a SQL engine or reproducing production scheduling and timeouts.
 A callback cannot interrupt guest code that never yields.

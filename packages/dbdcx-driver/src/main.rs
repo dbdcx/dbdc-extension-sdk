@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use arrow_array::RecordBatch;
 use arrow_cast::display::array_value_to_string;
-use arrow_ipc::reader::StreamReader;
 use dbdcx_driver::{
-    Argument, Call, Error, ExecutionEvent, Extension, ExternalSourceFile, Host, HttpRequest, HttpResponse, Kind, Result,
+    Argument, Call, Error, ExecutionEvent, Extension, ExternalSourceFile, Host, HttpRequest, HttpResponse, Kind,
+    Result, decode_batches,
 };
 use serde::Deserialize;
 
@@ -160,13 +160,6 @@ impl Host for Fixtures<'_> {
     }
 }
 
-fn batches(bytes: &[u8]) -> Result<Vec<RecordBatch>> {
-    StreamReader::try_new(bytes, None)
-        .map_err(Error::other)?
-        .collect::<std::result::Result<_, _>>()
-        .map_err(Error::other)
-}
-
 fn run(extension: &Extension, file: &Path, trace: bool, test: bool, out: Option<&Path>) -> Result<()> {
     if let Some(dir) = out
         && dir.exists()
@@ -203,7 +196,7 @@ fn run(extension: &Extension, file: &Path, trace: bool, test: bool, out: Option<
     };
     let result = extension.run(&call, &fixtures)?;
     if trace {
-        for log in result.logs {
+        for log in &result.logs {
             eprintln!("{:?} {} {}", log.level, log.topic, log.json);
         }
         eprintln!(
@@ -213,17 +206,14 @@ fn run(extension: &Extension, file: &Path, trace: bool, test: bool, out: Option<
     }
     if let Some(dir) = out {
         fs::create_dir_all(dir).map_err(Error::other)?;
-    }
-    let mut output = Vec::new();
-    for (index, stream) in result.run.outputs.iter().enumerate() {
-        if let Some(dir) = out {
+        for (index, stream) in result.run.outputs.iter().enumerate() {
             fs::write(dir.join(format!("{index:06}.arrow")), stream).map_err(Error::other)?;
         }
-        output.extend(batches(stream)?);
     }
+    let output = result.batches()?;
     let rows: usize = output.iter().map(RecordBatch::num_rows).sum();
     if !test && out.is_none() {
-        println!("{}", result.run.description.columns.join("\t"));
+        println!("{}", result.columns().join("\t"));
         for batch in &output {
             for row in 0..batch.num_rows() {
                 let values = batch
@@ -247,7 +237,7 @@ fn run(extension: &Extension, file: &Path, trace: bool, test: bool, out: Option<
             return Err(Error::new(format!("expected {n} batches, got {}", output.len())));
         }
         if let Some(path) = expected.output {
-            let wanted = batches(&read(&root.join(&path))?)?;
+            let wanted = decode_batches(&read(&root.join(&path))?)?;
             if output != wanted {
                 let index = output.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
                 return Err(Error::new(format!("batch {index} differs from {}", path.display())));
