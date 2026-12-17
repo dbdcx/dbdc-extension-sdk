@@ -7,14 +7,17 @@ use std::sync::{Arc, Mutex};
 
 use dbdcx_test_core::functions::Description;
 use dbdcx_test_core::scheduler::{Options, Run, plan_call_site, run_call_site, run_planned};
-use dbdcx_test_core::{Call, Create, Engine, Error, Handle, Host, Status, Transport};
+use dbdcx_test_core::{Call, Create, Engine, Error, Handle, Host, Imports, Status, Transport};
 use wasmtime::Result;
 
 use crate::{Instance, Runtime, YieldFlag};
 
-/// The instances of a runtime.
-pub struct Pool<'w> {
-    runtime: &'w Runtime,
+/// Compatibility for callers that name the lifetime of the borrowed runtime.
+pub type Pool<'w> = InstancePool;
+
+/// A pool owns its instances and their shared imports, so it can outlive the compiler.
+pub struct InstancePool {
+    imports: Arc<Imports>,
     instances: Vec<Arc<Mutex<Instance>>>,
     /// By instance
     yield_flags: Vec<YieldFlag>,
@@ -22,9 +25,9 @@ pub struct Pool<'w> {
     running: Arc<AtomicUsize>,
 }
 
-impl<'w> Pool<'w> {
+impl InstancePool {
     /// A pool of the first instance and `others` more.
-    pub fn new(runtime: &'w Runtime, others: usize) -> Result<Self> {
+    pub fn new(runtime: &Runtime, others: usize) -> Result<Self> {
         let mut instances = Vec::new();
         for index in 0..=others {
             let mut instance = runtime.instance()?;
@@ -37,7 +40,7 @@ impl<'w> Pool<'w> {
             .map(|instance| Arc::new(Mutex::new(instance)))
             .collect();
         Ok(Self {
-            runtime,
+            imports: runtime.imports.clone(),
             instances,
             yield_flags,
             running: Arc::default(),
@@ -67,7 +70,7 @@ impl<'w> Pool<'w> {
     fn host<'a>(&'a self, transport: &'a dyn Transport) -> Host<'a> {
         Host {
             engine: self,
-            imports: self.runtime.imports(),
+            imports: &self.imports,
             transport,
         }
     }
@@ -97,9 +100,7 @@ impl<'w> Pool<'w> {
     ) -> dbdcx_test_core::Result<Run> {
         self.block_on(run_planned(self.host(transport), description, metadata, options))
     }
-}
 
-impl Pool<'_> {
     /// Calls an instance on a blocking thread of tokio.
     fn on<T: Send + 'static>(
         &self,
@@ -128,7 +129,7 @@ impl Pool<'_> {
     }
 }
 
-impl Engine for Pool<'_> {
+impl Engine for InstancePool {
     fn instances(&self) -> usize {
         self.instances.len()
     }

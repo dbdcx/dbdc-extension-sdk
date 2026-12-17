@@ -48,7 +48,7 @@ impl Arguments {
     }
 
     fn constant(&mut self, value: ArrayRef) {
-        let field = Field::new("argument", value.data_type().clone(), false);
+        let field = Field::new("argument", value.data_type().clone(), value.is_nullable());
         self.scalar(Arc::new(field), value, None);
     }
 
@@ -112,6 +112,12 @@ pub fn prepare<'a>(call: &'a Call, host: &dyn Host, runtime: &Runtime, options: 
             Argument::Integer(n) => args.constant(Arc::new(Int64Array::from(vec![*n]))),
             Argument::Boolean(b) => args.constant(Arc::new(BooleanArray::from(vec![*b]))),
             Argument::Float(n) => args.constant(Arc::new(Float64Array::from(vec![*n]))),
+            Argument::Constant(value) => {
+                if value.len() != 1 {
+                    return Err(Error::new("an Arrow constant must contain exactly one value"));
+                }
+                args.constant(value.clone());
+            }
             Argument::Input(bytes) => args.input(bytes, options)?,
             Argument::Sources(name) => args.entries.push(bind(runtime, position, host.sources(name)?)?),
             Argument::Files(files) => args.entries.push(bind(runtime, position, files.clone())?),

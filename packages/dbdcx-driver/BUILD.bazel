@@ -61,6 +61,7 @@ cc_library(
         deps = [
             ":dbdcx_driver",
             "//packages/dbdcx-test-core:dbdcx_test_core",
+            "@crates//:arrow-array",
         ],
     )
     for language, prefix in [

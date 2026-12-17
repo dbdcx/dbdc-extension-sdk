@@ -149,6 +149,23 @@ plan and the updated paths, sizes and access modes. `source_bytes_read` counts b
 `row_count()` counts rows without retaining all the decoded batches. `batches()` decodes the Arrow batches in
 emission order. `one_batch()` requires a single emission containing a single batch.
 
+Use `Argument::Constant` with a one-element Arrow array for a typed SQL constant, such as a decimal with a specific
+precision and scale. `output.progress()` sums the progress reports of the workers. `output.live_http_requests` counts
+requests the guest has yet to drop. To contact a test server explicitly, pass `&HttpClient::default()` as the host.
+The default host `&()` rejects HTTP requests.
+
+By default, `Extension::run` creates fresh Wasm instances on every call. Use a session when calls can share guest
+memory or when more workers than instances should be able to wait for I/O.
+
+```rust
+let mut session = extension.session(3)?;
+call.parallelism = 16;
+let output = session.run(&call, &host)?;
+```
+
+Calls on one session run serially. Each gets fresh source and HTTP tables. A failed or cancelled call, or a call
+that leaves resources open, discards the pool. Use separate sessions for calls that must not share guest state.
+
 For C++17, depend on `//packages/dbdcx-driver:driver`, which links the Rust implementation.
 
 ```cpp
@@ -169,7 +186,7 @@ The wrapper rethrows callback exceptions after the Rust call returns.
 See the [C++ test](tests/cpp.cc) and [Rust tests](tests/driver.rs) for examples.
 Run `bazel test //packages/dbdcx-driver:all` to exercise both bindings and the CLI.
 
-Each call gets fresh instances and host resources while reusing the compiled component.
+Calls reuse the compiled component.
 `dbdcx-driver` buffers fixture data and results in memory and resolves named source sets before planning.
 It models the extension interface without running a SQL engine or reproducing production scheduling and timeouts.
 A callback cannot interrupt guest code that never yields.

@@ -42,6 +42,7 @@ fn planner_executor_and_workers_use_the_supplied_host() -> Result<()> {
     let output = extension.run(&call, &host)?;
     assert_eq!(host.0.get(), 3);
     assert_eq!(output.run.tasks, 2);
+    assert_eq!(output.live_http_requests, 0);
     assert_eq!(
         string_output(&output.run.outputs[0])?,
         [Some("page 0, page 1, page 2".into())]
@@ -73,13 +74,14 @@ fn source_set_is_visible_to_planner_and_workers() -> Result<()> {
 
 #[test]
 fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
-    let extension = load("SOURCES");
+    let mut session = load("SOURCES").session(1)?;
     let mut call = Call::new(Kind::Table, "read_external_sources");
+    call.parallelism = 4;
     call.arguments.push(Argument::ChangingFiles {
         planned: vec![ExternalSourceFile::new("before.csv", "heading")],
         executed: vec![ExternalSourceFile::new("after.csv", "new content")],
     });
-    let output = extension.run(&call, &())?;
+    let output = session.run(&call, &())?;
     assert_eq!(output.columns(), ["heading"]);
     assert_eq!(
         string_output(&output.run.outputs[0])?,
@@ -91,8 +93,9 @@ fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
     assert_eq!(output.live_external_sources, 0);
 
     call.arguments = vec![Argument::Files(vec![ExternalSourceFile::sequential("same.csv", "abc")])];
-    let output = extension.run(&call, &())?;
+    let output = session.run(&call, &())?;
     assert_eq!(output.source_bytes_read, 6);
+    assert_eq!(output.progress(), 1);
     assert_eq!(output.live_external_sources, 0);
     assert_eq!(output.columns(), ["abc"]);
     Ok(())
@@ -130,5 +133,33 @@ fn scalar_input_and_early_stop() -> Result<()> {
         [4, 4, 2]
     );
     assert!(output.one_batch().is_err());
+    Ok(())
+}
+
+#[test]
+fn arrow_constants_must_have_one_value_and_a_failed_session_can_retry() -> Result<()> {
+    use arrow_array::{Int32Array, StringArray};
+    use std::sync::Arc;
+
+    let extension = load("SOURCES");
+    assert!(extension.session(0).is_err());
+    let mut session = extension.session(1)?;
+    let mut call = Call::new(Kind::Table, "read_external_range");
+    call.arguments = vec![
+        Argument::Files(vec![ExternalSourceFile::new("part.txt", "abcde")]),
+        Argument::Constant(Arc::new(StringArray::from(vec!["random"]))),
+        Argument::Text("1".into()),
+        Argument::Text("2".into()),
+    ];
+    let output = session.run(&call, &())?;
+    assert_eq!(string_output(&output.run.outputs[0])?, [Some("bc".into())]);
+    for values in [vec![], vec![1, 2]] {
+        call.arguments[1] = Argument::Constant(Arc::new(Int32Array::from(values)));
+        let error = session.run(&call, &()).unwrap_err();
+        assert!(error.0.contains("exactly one value"), "{error}");
+    }
+    call.arguments[1] = Argument::Text("random".into());
+    let output = session.run(&call, &())?;
+    assert_eq!(output.source_bytes_read, 2);
     Ok(())
 }
