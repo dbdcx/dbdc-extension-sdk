@@ -72,13 +72,6 @@ std::optional<Buffer> Metadata::plan_data() const {
     return data ? std::optional(part(bytes_, *data)) : std::nullopt;
 }
 
-std::optional<std::string> Metadata::setting(const char* name) const {
-    const auto* settings = root()->settings();
-    const auto* setting = settings ? settings->LookupByKey(name) : nullptr;
-    if (!setting || !setting->value()) return std::nullopt;
-    return setting->value()->str();
-}
-
 Result<const functions::Argument*> Metadata::argument(size_t position) const {
     const auto* arguments = root()->arguments();
     if (!arguments || position >= arguments->size()) return invalid(position, "is missing");
@@ -93,6 +86,24 @@ Result<std::string> Metadata::string_argument(size_t position) const {
 }
 
 Result<std::optional<std::string>> Metadata::optional_string_argument(size_t position) const {
+    auto constant = this->constant(position);
+    if (!constant) return std::unexpected(std::move(constant.error()));
+    const auto* column = constant->first.column(constant->second);
+    if (column->storage_type != NANOARROW_TYPE_STRING) return invalid(position, "must be a string");
+    return string_value(column);
+}
+
+Result<int64_t> Metadata::integer_argument(size_t position) const {
+    auto constant = this->constant(position);
+    if (!constant) return std::unexpected(std::move(constant.error()));
+    const auto* column = constant->first.column(constant->second);
+    if (column->storage_type != NANOARROW_TYPE_INT64 || column->length == 0 || ArrowArrayViewIsNull(column, 0)) {
+        return invalid(position, "must be a BigInt that is not NULL");
+    }
+    return ArrowArrayViewGetIntUnsafe(column, 0);
+}
+
+Result<std::pair<Array, int64_t>> Metadata::constant(size_t position) const {
     auto argument = this->argument(position);
     if (!argument) return std::unexpected(std::move(argument.error()));
     const auto* scalar = (*argument)->data_as_ScalarArgument();
@@ -104,9 +115,8 @@ Result<std::optional<std::string>> Metadata::optional_string_argument(size_t pos
     if (!stream) return invalid(position, "has no value");
     auto values = Array::from_stream(part(bytes_, *stream));
     if (!values) return std::unexpected(std::move(values.error()));
-    const auto* column = scalar->field() < values->columns() ? values->column(scalar->field()) : nullptr;
-    if (!column || column->storage_type != NANOARROW_TYPE_STRING) return invalid(position, "must be a string");
-    return string_value(column);
+    if (scalar->field() >= values->columns()) return invalid(position, "has no value");
+    return std::pair(std::move(*values), static_cast<int64_t>(scalar->field()));
 }
 
 Result<std::vector<ExternalSource>> Metadata::external_sources(size_t position) const {

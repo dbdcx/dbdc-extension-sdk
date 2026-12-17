@@ -21,10 +21,10 @@ if "$driver" run "$simple" --case "$examples/integers.json" --output-dir batches
 grep -F 'must be empty' error
 mkdir cases
 cat > cases/double.json <<'JSON'
-{"function":"double","kind":"scalar","settings":{"drop_rows":"0"},"arguments":[{"input":"../batches/000000.arrow"}],"expected":{"rows":4}}
+{"function":"double","kind":"scalar","arguments":[{"input":"../batches/000000.arrow"}],"expected":{"rows":4}}
 JSON
 "$driver" test "$simple" --cases cases | grep -Fx 'PASS cases/double.json'
-echo '{"function":"integers","settings":{"count":"10"},"expected":{"rows":1}}' >cases/wrong.json
+echo '{"function":"integers","arguments":[10],"expected":{"rows":1}}' >cases/wrong.json
 if "$driver" test "$simple" --cases cases 2>error; then exit 1; fi
 grep -F 'expected 1 rows, got 10' error
 echo '{"function":"fetch_around_task"}' >unmatched.json

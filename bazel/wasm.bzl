@@ -109,7 +109,7 @@ _PACK_ATTRS = {
     "manifest": attr.label(
         mandatory = True,
         allow_single_file = [".yaml"],
-        doc = "The manifest of the extension, dbdcx.yaml: name, title, description, version, settings, functions, examples",
+        doc = "The manifest of the extension, dbdcx.yaml: name, title, description, version, functions, examples",
     ),
     "_manifest": attr.label(default = _MANIFEST, executable = True, cfg = "exec"),
     "_wasm_tools": attr.label(default = _WASM_TOOLS, executable = True, cfg = "exec"),

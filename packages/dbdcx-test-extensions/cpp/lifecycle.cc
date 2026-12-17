@@ -15,12 +15,12 @@ Future<Buffer> emit_phase(const Buffer& state, Worker& worker) {
     co_return Buffer();
 }
 
-/// Yields a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting: `phases`.
+/// Yields a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
 struct Phases {
     static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        auto phases = co_await setting(metadata, "phases");
+        auto phases = co_await number(metadata, 0);
         for (uint64_t phase = 1; phase <= phases; phase++) {
             co_yield Task(emit_phase)
                 .produces_output()

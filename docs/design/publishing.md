@@ -27,27 +27,28 @@ title: Snowflake
 description: Runs queries in Snowflake and reads their results.
 version: 0.3.0
 
-settings:
-  - name: account_url
-    description: Required, the URL of the account.
-
 functions:
   - name: query
     kind: table
     description: Runs a query in Snowflake and returns its result.
+    parameters:
+      - name: sql
+        type: varchar
+      - name: account_url
+        type: varchar
 
 examples:
   - title: Run a query
-    description: Reads ten orders, with the setting dbdcx-snowflake.account_url of the host.
+    description: Reads ten orders.
     function: query
     statements:
       - |
         SELECT *
-        FROM query('SELECT * FROM orders LIMIT 10')
+        FROM query('SELECT * FROM orders LIMIT 10', 'https://myorg-myaccount.snowflakecomputing.com')
 ```
 
 The build checks it: the name of the extension, e.g. `dbdcx-snowflake`, is lowercase letters, digits, `_` and `-`,
-starting with a letter, those of functions and settings without `-`; titles are one line of at most 100 characters,
+starting with a letter, those of functions and parameters without `-`; titles are one line of at most 100 characters,
 descriptions at most 1000; 1 to 100 functions, which are exactly those that the extension registers; at most 20
 examples of 1 to 20 statements. Nothing runs the examples: the SDK's test hosts run no SQL, so they are best
 copied from tests that run in a host.

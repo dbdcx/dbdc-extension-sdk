@@ -3,20 +3,10 @@ title: "Test: simple"
 description: Scalar and source functions whose outputs are Arrow streams.
 version: 0.1.0
 
-settings:
-  - name: count
-    description: The test setting count.
-
-  - name: drop_rows
-    description: The test setting drop_rows.
-
-  - name: first
-    description: The test setting first.
-
 functions:
   - name: double
     kind: scalar
-    description: "Twice the argument. Setting: `drop_rows`, how many results to leave out, which the SDK must reject."
+    description: Twice the argument, and no result for a negative one, which the SDK must reject.
     parameters:
       - name: value
         type: bigint
@@ -33,8 +23,8 @@ functions:
   - name: batch_number
     kind: scalar
     description: >
-      The number of the batch among those of its evaluator, for every row: an evaluator counts from the setting `first`.
-      The function is serial, so one evaluator counts every batch.
+      The number of the batch among those of its evaluator, for every row: an evaluator counts from 0. The function is
+      serial, so one evaluator counts every batch.
     parameters:
       - name: value
         type: bigint
@@ -52,8 +42,10 @@ functions:
 
   - name: integers
     kind: table
-    description: "The integers from 0 in batches of 4, each a morsel. Setting: `count`."
-    parameters: []
+    description: The first `count` integers from 0, in batches of 4, each a morsel.
+    parameters:
+      - name: count
+        type: bigint
 
 examples:
   - title: Double numbers

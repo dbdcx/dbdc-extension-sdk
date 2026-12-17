@@ -114,7 +114,7 @@ fn process(part: &[u8]) -> Vec<u8> {
 dbdcx::export! { table "remote_query" => RemoteQuery }
 ```
 
-Next to the code, `dbdcx.yaml` declares the extension: its name, title, description, version, settings, functions and
+Next to the code, `dbdcx.yaml` declares the extension: its name, title, description, version, functions and
 examples of them. The build writes it into the file, the manifest that hosts and the registry read, and fails if its
 functions are not those that the code registers ([packaging](docs/design/packaging.md)):
 

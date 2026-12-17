@@ -1,5 +1,5 @@
 {
     "function": "integers",
-    "settings": {"count": "10"},
+    "arguments": [10],
     "expected": {"rows": 10, "batches": 3}
 }

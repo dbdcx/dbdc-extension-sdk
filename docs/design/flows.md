@@ -36,7 +36,7 @@ returns one task after the other. It is one coroutine: whatever it waits for, it
 sequenceDiagram
     participant H as Host
     participant R as Main instance
-    H->>R: executor: constructor(Metadata: name, arguments, settings, Arrow parts) → handle
+    H->>R: executor: constructor(Metadata: name, arguments, Arrow parts) → handle
     H->>R: executor: run
     opt the function loads something, e.g. a model
         R-->>H: waiting(http request)

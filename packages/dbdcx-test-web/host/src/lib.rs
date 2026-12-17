@@ -306,30 +306,21 @@ fn input_batches(inputs: &Array) -> dbdcx_test_core::Result<Vec<Vec<Vec<u8>>>> {
         .collect()
 }
 
-/// Runs a scalar or table function with integer settings (`{name: value}`) and table inputs (arrays of batches, which
-/// are arrays of numbers) on the scheduler; resolves to a summary.
+/// Runs a scalar or table function with BigInt arguments (an array of numbers) and table inputs (arrays of batches,
+/// which are arrays of numbers) on the scheduler; resolves to a summary.
 #[wasm_bindgen(js_name = runCallSite)]
 pub fn run_call_site(
     js: JsEngine,
     name: String,
     scalar: bool,
-    settings: Object,
+    arguments: Array,
     parallelism: u32,
     inputs: Array,
 ) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
-        let mut values = Vec::new();
-        for entry in Object::entries(&settings).iter() {
-            let entry = Array::from(&entry);
-            let key = entry.get(0).as_string().unwrap_or_default();
-            let value = entry
-                .get(1)
-                .as_f64()
-                .ok_or_else(|| to_js(Error::new(format!("setting {key} is no number"))))?;
-            values.push((key, value as i64));
-        }
-        let values: Vec<(&str, i64)> = values.iter().map(|(key, value)| (key.as_str(), *value)).collect();
+        let values: Option<Vec<i64>> = arguments.iter().map(|value| value.as_f64().map(|v| v as i64)).collect();
+        let values = values.ok_or_else(|| to_js(Error::new("an argument is no number")))?;
         let metadata = functions::metadata(&name, &values);
         let transport = FetchTransport(js);
         let options = Options {
@@ -343,24 +334,6 @@ pub fn run_call_site(
             .map_err(to_js)?;
         Ok(summarize(&engine, &run).into())
     })
-}
-
-/// The entries of an object whose values are strings.
-fn string_entries(object: &Object) -> dbdcx_test_core::Result<Vec<(String, String)>> {
-    let entries = Object::entries(object);
-    let entries = entries.iter().map(|entry| {
-        let entry = Array::from(&entry);
-        let (key, value) = (entry.get(0).as_string(), entry.get(1).as_string());
-        key.zip(value).ok_or_else(|| Error::new("a setting is no string"))
-    });
-    entries.collect()
-}
-
-fn borrowed(entries: &[(String, String)]) -> Vec<(&str, &str)> {
-    entries
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect()
 }
 
 /// The rows of an output as text, e.g. `-1.50`, `2020-01-01T00:00:00.500Z`, `00ff` for bytes; NULL is null.
@@ -420,16 +393,15 @@ fn external_source_files(files: &Array) -> dbdcx_test_core::Result<Vec<ExternalS
 }
 
 /// Runs a table function on the scheduler; resolves to a summary with the `rows` of the result as text. Its
-/// arguments are strings or external sources (arrays of files), its settings strings (`{name: value}`).
+/// arguments are strings or external sources (arrays of files).
 #[wasm_bindgen(js_name = runTableCall)]
-pub fn run_table_call(js: JsEngine, name: String, arguments: Array, settings: Object, parallelism: u32) -> Promise {
+pub fn run_table_call(js: JsEngine, name: String, arguments: Array, parallelism: u32) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
-            let settings = string_entries(&settings)?;
             let strings: Vec<String> = arguments.iter().filter_map(|argument| argument.as_string()).collect();
             let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
-            let mut metadata = functions::table_metadata(&name, &strings, &borrowed(&settings))?;
+            let mut metadata = functions::table_metadata(&name, &strings)?;
             for (position, argument) in arguments.iter().enumerate() {
                 if argument.is_string() {
                     continue;

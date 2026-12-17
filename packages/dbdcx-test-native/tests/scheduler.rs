@@ -19,8 +19,7 @@ fn pages(count: usize) -> Vec<String> {
 }
 
 fn fetch_pages(pages: usize, max_workers: usize) -> Vec<u8> {
-    let settings = [("pages", pages as i64), ("max_workers", max_workers as i64)];
-    metadata("fetch_pages", &settings)
+    metadata("fetch_pages", &[pages as i64, max_workers as i64])
 }
 
 #[test]
@@ -62,7 +61,7 @@ fn the_host_and_the_task_limit_the_workers() {
 #[test]
 fn workers_leave_and_join_while_a_task_runs() {
     const PARTS: usize = 7;
-    let call = metadata("sum_state", &[("numbers", 10_000), ("parts", PARTS as i64)]);
+    let call = metadata("sum_state", &[10_000, PARTS as i64]);
     for attached in [0, 2] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
@@ -87,8 +86,8 @@ fn a_worker_waits_for_several_requests() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 0).unwrap();
     let gate = GatedPages::new(AHEAD);
-    let settings = [("pages", PAGES as i64), ("ahead", AHEAD as i64)];
-    let run = run(&pool, &gate, &metadata("prefetch_pages", &settings), 1);
+    let call = metadata("prefetch_pages", &[PAGES as i64, AHEAD as i64]);
+    let run = run(&pool, &gate, &call, 1);
 
     assert_eq!(sorted(&run), pages(PAGES), "every page is emitted once");
     assert!(gate.opened(), "{AHEAD} requests were in flight: {run:?}");
@@ -106,8 +105,8 @@ fn workers_consume_downloads_while_a_generator_downloads() {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
         let gate = GatedPages::new(AHEAD);
-        let settings = [("pages", PAGES as i64), ("ahead", AHEAD as i64)];
-        let run = run(&pool, &gate, &metadata("download_pages", &settings), 3);
+        let call = metadata("download_pages", &[PAGES as i64, AHEAD as i64]);
+        let run = run(&pool, &gate, &call, 3);
 
         assert_eq!(sorted(&run), pages(PAGES), "every page is emitted once");
         assert!(gate.opened(), "{AHEAD} downloads were in flight: {run:?}");
@@ -123,7 +122,7 @@ fn workers_consume_downloads_while_a_generator_downloads() {
 fn a_morsel_is_consumed_while_the_others_download() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
-    let call = metadata("download_pages", &[("pages", 3), ("ahead", 2)]);
+    let call = metadata("download_pages", &[3, 2]);
     let (call, status) = runtime.begin(&mut owner, &call, vec![]).unwrap();
     let Status::Scheduled(task) = status else {
         panic!("expected a task: {status:?}");
@@ -186,7 +185,7 @@ fn a_morsel_is_consumed_while_the_others_download() {
 fn a_worker_goes_on_with_the_first_response() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
-    let call = metadata("prefetch_pages", &[("pages", 3), ("ahead", 2)]);
+    let call = metadata("prefetch_pages", &[3, 2]);
     let (call, worker, started) = runtime.begin_worker(&mut owner, &call, vec![]).unwrap();
     assert_eq!(started, Status::Waiting(vec![Wait::Http(1), Wait::Http(2)]));
 
@@ -219,7 +218,7 @@ fn workers_run_at_the_same_time() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let setter = YieldSetter::start_when_running(&pool, 3);
-    let call = metadata("wait_for_yield_request", &[("morsels", 3)]);
+    let call = metadata("wait_for_yield_request", &[3]);
     let run = run(&pool, &GatedPages::new(0), &call, 3);
     drop(setter);
     assert_eq!(sorted(&run), ["yielded"; 3]);
@@ -233,7 +232,7 @@ fn the_yield_flag_hands_the_thread_back() {
     // `run` itself, then workers
     for (morsels, yields) in [(0, 1), (2, 2)] {
         let setter = YieldSetter::start(pool.yield_flags());
-        let call = metadata("wait_for_yield_request", &[("morsels", morsels)]);
+        let call = metadata("wait_for_yield_request", &[morsels]);
         let run = run(&pool, &GatedPages::new(0), &call, 2);
         drop(setter);
         assert_eq!(run.outputs.len(), yields);
@@ -250,7 +249,7 @@ fn a_task_works_on_what_the_one_before_found() {
     for attached in [0, 2] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let call = metadata("walk_tree", &[("depth", DEPTH as i64)]);
+        let call = metadata("walk_tree", &[DEPTH as i64]);
         let run = run(&pool, &GatedPages::new(0), &call, 2);
         assert_eq!(run.tasks, DEPTH + 2, "one for every level, and the end");
         let texts = texts(&run);
@@ -268,7 +267,7 @@ fn workers_read_the_state_of_their_task_and_return_results() {
     for attached in [0, 1, 3] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let call = metadata("sum_state", &[("numbers", 10_000), ("parts", 7)]);
+        let call = metadata("sum_state", &[10_000, 7]);
         let run = run(&pool, &GatedPages::new(0), &call, 4);
         assert_eq!(sorted(&run), ["49995000"]);
         assert_eq!(run.tasks, 2);

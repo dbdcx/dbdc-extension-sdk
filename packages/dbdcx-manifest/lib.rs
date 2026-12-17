@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use arrow_schema::{DataType, Field, IntervalUnit, Schema, TimeUnit};
 use dbdcx_schemas::runtime::{
     CapabilityT, ExampleT, FunctionDeclarationT, FunctionKind, Manifest as ManifestTable, ManifestT, ParameterKind,
-    ParameterT, SettingDescriptorT,
+    ParameterT,
 };
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -43,19 +43,9 @@ pub struct Manifest {
     pub description: String,
     /// The version of the extension, e.g. `1.2.0`; its release has the tag `v<version>`
     pub version: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settings: Vec<Setting>,
     pub functions: Vec<Function>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<Example>,
-}
-
-/// A setting that the host can set, as `<name of the extension>.<name>`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Setting {
-    pub name: String,
-    pub description: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
@@ -474,9 +464,6 @@ impl Manifest {
     pub fn parse(yaml: &str) -> Result<Manifest> {
         let mut manifest: Manifest = serde_saphyr::from_str(yaml)?;
         manifest.description = tidy(&manifest.description);
-        for setting in &mut manifest.settings {
-            setting.description = tidy(&setting.description);
-        }
         for function in &mut manifest.functions {
             function.description = tidy(&function.description);
         }
@@ -504,18 +491,6 @@ impl Manifest {
         text(&mut problems, "the description", &self.description);
         if !is_version(&self.version) {
             problems.push(format!("the version {:?} is no version like 1.2.0", self.version));
-        }
-        let mut settings = HashSet::new();
-        for setting in &self.settings {
-            identifier(&mut problems, "a setting", &setting.name);
-            text(
-                &mut problems,
-                &format!("the description of setting {}", setting.name),
-                &setting.description,
-            );
-            if !settings.insert(&setting.name) {
-                problems.push(format!("setting {} is declared twice", setting.name));
-            }
         }
         if !(1..=100).contains(&self.functions.len()) {
             problems.push(format!("it declares {} functions, not 1 to 100", self.functions.len()));
@@ -597,17 +572,6 @@ impl Manifest {
         manifest.description = Some(self.description.clone());
         manifest.version = Some(self.version.clone());
         manifest.capabilities = Some(vec![capability]);
-        manifest.settings = Some(
-            self.settings
-                .iter()
-                .map(|setting| {
-                    let mut descriptor = SettingDescriptorT::default();
-                    descriptor.name = Some(setting.name.clone());
-                    descriptor.description = Some(setting.description.clone());
-                    descriptor
-                })
-                .collect(),
-        );
         let mut examples = Vec::new();
         for example in &self.examples {
             let mut table = ExampleT::default();
@@ -718,15 +682,6 @@ impl Manifest {
             title: manifest.title.unwrap_or_default(),
             description: manifest.description.unwrap_or_default(),
             version: manifest.version.unwrap_or_default(),
-            settings: manifest
-                .settings
-                .unwrap_or_default()
-                .into_iter()
-                .map(|setting| Setting {
-                    name: setting.name.unwrap_or_default(),
-                    description: setting.description.unwrap_or_default(),
-                })
-                .collect(),
             functions: declared,
             examples,
         };
@@ -978,7 +933,7 @@ fn tidy(text: &str) -> String {
 }
 
 /// The name of an extension, e.g. `dbdcx-excel`: lowercase letters, digits, underscores and hyphens, starting with a
-/// letter and not ending with a hyphen, at most 63 characters. Its files are named after it, and hosts its settings.
+/// letter and not ending with a hyphen, at most 63 characters. Its files are named after it.
 fn name(problems: &mut Vec<String>, name: &str) {
     let mut characters = name.chars();
     let valid = matches!(characters.next(), Some('a'..='z'))
@@ -1048,10 +1003,6 @@ name: sheets
 title: Sheets
 description: Reads sheets.
 version: 1.2.0
-
-settings:
-  - name: max_rows
-    description: The most rows that a sheet has.
 
 functions:
   - name: read_sheet
@@ -1166,7 +1117,7 @@ examples:
         assert!(error.contains(r#"the name, "Sheets""#), "{error}");
         assert!(error.contains("the version"), "{error}");
         assert!(error.contains("cell is a scalar and a table function"), "{error}");
-        // Names of extensions may have hyphens, those of functions and settings not
+        // Names of extensions may have hyphens, those of functions not
         assert!(Manifest::parse(&MANIFEST.replace("name: sheets", "name: dbdcx-sheets")).is_ok());
         let error = format!(
             "{:#}",

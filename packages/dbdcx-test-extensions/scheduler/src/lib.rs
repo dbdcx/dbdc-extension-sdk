@@ -8,7 +8,7 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, Scheduler, Task, Unit, Worker};
 use dbdcx_test_extension_common::{
-    emit_state, emit_text, fetch_page, from_bytes, setting, small_setting, spin_until_yield_requested, text_column,
+    emit_state, emit_text, fetch_page, from_bytes, number, small_number, spin_until_yield_requested, text_column,
     to_bytes,
 };
 use futures::stream::{self, TryStreamExt};
@@ -16,7 +16,7 @@ use futures::stream::{self, TryStreamExt};
 /// Metric of wait_for_yield_request: how often it yielded.
 const YIELDS: u32 = 1;
 
-/// Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Settings: `pages`, and
+/// Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Arguments: `pages`, and
 /// `max_workers`, 0 for any number.
 pub struct FetchPages;
 
@@ -29,12 +29,12 @@ impl Function for FetchPages {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let pages = setting(metadata, "pages")?;
+        let pages = number(metadata, 0)?;
         scheduler.estimate(pages);
         let task = Task::new(emit_pages)
             .produces_output()
             .consumes_morsel_list((0..pages).map(|page| to_bytes([page])))
-            .max_workers(small_setting(metadata, "max_workers")?);
+            .max_workers(small_number(metadata, 1)?);
         scheduler.schedule_task(task).await?;
         Ok(())
     }
@@ -50,7 +50,7 @@ async fn emit_pages(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     Ok(Vec::new())
 }
 
-/// The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Settings:
+/// The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Arguments:
 /// `pages`, `ahead`.
 pub struct PrefetchPages;
 
@@ -60,16 +60,16 @@ impl Function for PrefetchPages {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let settings = to_bytes([setting(metadata, "pages")?, setting(metadata, "ahead")?]);
+        let arguments = to_bytes([number(metadata, 0)?, number(metadata, 1)?]);
         scheduler
-            .schedule_task(Task::new(prefetch_pages).produces_output().constant_state(settings))
+            .schedule_task(Task::new(prefetch_pages).produces_output().constant_state(arguments))
             .await?;
         Ok(())
     }
 }
 
-async fn prefetch_pages(settings: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
-    let [pages, ahead] = from_bytes(settings)?;
+async fn prefetch_pages(arguments: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let [pages, ahead] = from_bytes(arguments)?;
     let host = worker.host();
     let requests = stream::iter((0..pages as u32).map(|page| Ok(fetch_page(&host, page))));
     let mut pages = requests.try_buffer_unordered(ahead as usize);
@@ -81,7 +81,7 @@ async fn prefetch_pages(settings: &Buffer, worker: &mut Worker) -> Result<Vec<u8
 }
 
 /// The same with a morsel generator, which downloads `ahead` pages at the same time and hands each over when it is there,
-/// to workers that emit it. Settings: `pages`, `ahead`.
+/// to workers that emit it. Arguments: `pages`, `ahead`.
 pub struct DownloadPages;
 
 impl Function for DownloadPages {
@@ -93,17 +93,17 @@ impl Function for DownloadPages {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let settings = to_bytes([setting(metadata, "pages")?, setting(metadata, "ahead")?]);
+        let arguments = to_bytes([number(metadata, 0)?, number(metadata, 1)?]);
         let task = Task::new(emit_morsels)
-            .consumes_morsels(download_pages, settings)
+            .consumes_morsels(download_pages, arguments)
             .produces_output();
         scheduler.schedule_task(task).await?;
         Ok(())
     }
 }
 
-async fn download_pages(settings: &Buffer, generator: &mut MorselGenerator) -> Result<(), Error> {
-    let [pages, ahead] = from_bytes(settings)?;
+async fn download_pages(arguments: &Buffer, generator: &mut MorselGenerator) -> Result<(), Error> {
+    let [pages, ahead] = from_bytes(arguments)?;
     let host = generator.host();
     let requests = stream::iter((0..pages as u32).map(|page| Ok(fetch_page(&host, page))));
     let mut pages = requests.try_buffer_unordered(ahead as usize);
@@ -121,8 +121,8 @@ async fn emit_morsels(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error>
     Ok(Vec::new())
 }
 
-/// Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Setting: `morsels`; with 0,
-/// `run` spins and yields instead, and then emits once.
+/// Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Argument: `morsels`; with
+/// 0, `run` spins and yields instead, and then emits once.
 pub struct WaitForYieldRequest;
 
 impl Function for WaitForYieldRequest {
@@ -131,7 +131,7 @@ impl Function for WaitForYieldRequest {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let morsels = setting(metadata, "morsels")?;
+        let morsels = number(metadata, 0)?;
         if morsels == 0 {
             spin_until_yield_requested(scheduler);
             scheduler.add_metric(YIELDS, 1);
@@ -164,7 +164,7 @@ async fn wait_for_yield_request(_: &Buffer, worker: &mut Worker) -> Result<Vec<u
 }
 
 /// Work that is found while working: a binary tree whose nodes emit their path, e.g. `0/1`, and return their children.
-/// Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Setting: `depth`.
+/// Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Argument: `depth`.
 pub struct WalkTree;
 
 impl Function for WalkTree {
@@ -173,7 +173,7 @@ impl Function for WalkTree {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let depth = to_bytes([setting(metadata, "depth")?]);
+        let depth = to_bytes([number(metadata, 0)?]);
         let mut level = vec![b"0".to_vec()];
         while !level.is_empty() {
             let visits = Task::new(visit)
@@ -205,7 +205,7 @@ async fn visit(depth: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 }
 
 /// Adds up the numbers from 0, which are the state of the task. A morsel is a part of them. Emits the sum of the results.
-/// Settings: `numbers`, `parts`.
+/// Arguments: `numbers`, `parts`.
 pub struct SumState;
 
 impl Function for SumState {
@@ -214,7 +214,7 @@ impl Function for SumState {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let (numbers, parts) = (setting(metadata, "numbers")?, setting(metadata, "parts")?);
+        let (numbers, parts) = (number(metadata, 0)?, number(metadata, 1)?);
         let sums = Task::new(sum_parts)
             .constant_state((0..numbers).flat_map(u64::to_le_bytes).collect::<Vec<_>>())
             .consumes_morsel_list((0..parts).map(|part| to_bytes([part, parts])));

@@ -51,24 +51,25 @@ pub enum Kind {
     Table,
 }
 
-/// The metadata of a call site: the selector and settings that are integers, as their text.
-pub fn metadata(name: &str, settings: &[(&str, i64)]) -> Vec<u8> {
-    let mut metadata = fb::MetadataT::default();
-    metadata.name = Some(name.to_owned());
-    let settings = settings.iter().map(|(name, value)| (*name, value.to_string()));
-    metadata.settings = Some(settings_of(settings));
-    encode_metadata(&metadata)
+/// The metadata of a call site: the selector and constant BigInt arguments.
+pub fn metadata(name: &str, arguments: &[i64]) -> Vec<u8> {
+    let column = |value: &i64| Arc::new(Int64Array::from(vec![*value])) as ArrayRef;
+    constants(name, arguments.iter().map(column)).expect("BigInts make a row")
 }
 
-/// The metadata of a table function call with constant string arguments and settings.
-pub fn table_metadata(name: &str, arguments: &[&str], settings: &[(&str, &str)]) -> Result<Vec<u8>> {
+/// The metadata of a table function call with constant string arguments.
+pub fn table_metadata(name: &str, arguments: &[&str]) -> Result<Vec<u8>> {
+    let column = |value: &&str| Arc::new(StringArray::from(vec![*value])) as ArrayRef;
+    constants(name, arguments.iter().map(column))
+}
+
+/// The metadata of a call with these constant arguments, each a column of one row.
+fn constants(name: &str, columns: impl ExactSizeIterator<Item = ArrayRef>) -> Result<Vec<u8>> {
     let mut metadata = fb::MetadataT::default();
     metadata.name = Some(name.to_owned());
-    let values: Vec<_> = arguments.iter().map(|value| ("argument", *value)).collect();
-    metadata.scalar_arguments = Some(one_string_row(&values)?);
-    let settings = settings.iter().map(|(name, value)| (*name, (*value).to_owned()));
-    metadata.settings = Some(settings_of(settings));
-    let arguments = (0..arguments.len()).map(|field| {
+    let count = columns.len();
+    metadata.scalar_arguments = Some(row(columns.map(|column| ("argument", column)))?);
+    let arguments = (0..count).map(|field| {
         let mut argument = fb::ScalarArgumentT::default();
         argument.field = field as u32;
         argument.constant = true;
@@ -78,20 +79,6 @@ pub fn table_metadata(name: &str, arguments: &[&str], settings: &[(&str, &str)])
     });
     metadata.arguments = Some(arguments.collect());
     Ok(encode_metadata(&metadata))
-}
-
-/// The settings of the metadata: a table by key, so sorted by name.
-fn settings_of<'a>(settings: impl Iterator<Item = (&'a str, String)>) -> Vec<runtime::SettingT> {
-    let mut settings: Vec<_> = settings
-        .map(|(name, value)| {
-            let mut setting = runtime::SettingT::default();
-            setting.name = name.to_owned();
-            setting.value = Some(value);
-            setting
-        })
-        .collect();
-    settings.sort_by(|a, b| a.name.cmp(&b.name));
-    settings
 }
 
 /// The same metadata with a source set inserted at this position of its arguments; None if its sources are not known
@@ -257,12 +244,6 @@ pub fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
     writer.finish().map_err(Error::other)?;
     drop(writer);
     Ok(stream)
-}
-
-/// An Arrow IPC stream with one non-null Varchar column per value and one row.
-fn one_string_row(values: &[(&str, &str)]) -> Result<Vec<u8>> {
-    let column = |value: &str| Arc::new(StringArray::from(vec![value])) as ArrayRef;
-    row(values.iter().map(|(name, value)| (*name, column(value))))
 }
 
 /// An Arrow IPC stream with one row, given its columns.

@@ -7,7 +7,7 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, InputDescriptor, Metadata, Scheduler, Task, Worker};
 use dbdcx_test_extension_common::{
-    emit_state, emit_text, fetch_page, from_bytes, numbers, setting, text_column, to_bytes,
+    emit_state, emit_text, fetch_page, from_bytes, number, numbers, text_column, to_bytes,
 };
 
 /// The values of an input batch.
@@ -18,14 +18,14 @@ fn values(batch: &RecordBatch) -> Result<&[i64], Error> {
 }
 
 /// Adds up its breaking input, with as many readers as the host wants, and emits
-/// `sum <s>, <n> rows, <n> batches`. Settings: `serial`, 1 for one reader; `emit_early`, 1 to emit before the
+/// `sum <s>, <n> rows, <n> batches`. Arguments: `serial`, 1 for one reader; `emit_early`, 1 to emit before the
 /// end of the input, which is a mistake.
 pub struct SumRows;
 
 impl Function for SumRows {
     async fn describe_call(metadata: &Metadata, _: &HostContext) -> Result<Description, Error> {
         let input = InputDescriptor {
-            serial: setting(metadata, "serial")? == 1,
+            serial: number(metadata, 0)? == 1,
             ..InputDescriptor::breaking()
         };
         Ok(Description {
@@ -35,7 +35,7 @@ impl Function for SumRows {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let emit_early = setting(metadata, "emit_early")?;
+        let emit_early = number(metadata, 1)?;
         let mut parts = Task::new(sum_input)
             .consumes_input(0)
             .constant_state(to_bytes([emit_early]));
@@ -76,7 +76,7 @@ async fn sum_input(emit_early: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, 
 }
 
 /// A build and a probe side: collects the breaking input 1, and emits every value of the pipelined input 0 that is among
-/// its values. Setting: `probe_first`, 1 to read input 0 before the end of
+/// its values. Argument: `probe_first`, 1 to read input 0 before the end of
 /// input 1, which is a mistake.
 pub struct EnrichRows;
 
@@ -89,7 +89,7 @@ impl Function for EnrichRows {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        if setting(metadata, "probe_first")? == 1 {
+        if number(metadata, 0)? == 1 {
             scheduler
                 .schedule_task(Task::new(probe).produces_output().consumes_input(0))
                 .await?;

@@ -4,71 +4,69 @@ description: >
   Functions whose workers wait on HTTP and for a yield request, and tasks that depend on the results of others.
 version: 0.1.0
 
-settings:
-  - name: ahead
-    description: The test setting ahead.
-
-  - name: depth
-    description: The test setting depth.
-
-  - name: max_workers
-    description: The test setting max_workers.
-
-  - name: morsels
-    description: The test setting morsels.
-
-  - name: numbers
-    description: The test setting numbers.
-
-  - name: pages
-    description: The test setting pages.
-
-  - name: parts
-    description: The test setting parts.
-
 functions:
   - name: fetch_pages
     kind: table
     description: >
-      Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Settings: `pages`, and
+      Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Arguments: `pages`, and
       `max_workers`, 0 for any number.
-    parameters: []
+    parameters:
+      - name: pages
+        type: bigint
+      - name: max_workers
+        type: bigint
 
   - name: prefetch_pages
     kind: table
     description: >
-      The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Settings:
+      The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Arguments:
       `pages`, `ahead`.
-    parameters: []
+    parameters:
+      - name: pages
+        type: bigint
+      - name: ahead
+        type: bigint
 
   - name: download_pages
     kind: table
     description: >
       The same with a morsel generator, which downloads `ahead` pages at the same time and hands each over when it is
-      there, to workers that emit it. Settings: `pages`, `ahead`.
-    parameters: []
+      there, to workers that emit it. Arguments: `pages`, `ahead`.
+    parameters:
+      - name: pages
+        type: bigint
+      - name: ahead
+        type: bigint
 
   - name: wait_for_yield_request
     kind: table
     description: >
-      Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Setting: `morsels`; with
+      Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Argument: `morsels`; with
       0, `run` spins and yields instead, and then emits once.
-    parameters: []
+    parameters:
+      - name: morsels
+        type: bigint
 
   - name: walk_tree
     kind: table
     description: >
       Work that is found while working: a binary tree whose nodes emit their path, e.g. `0/1`, and return their
-      children. Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Setting:
+      children. Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Argument:
       `depth`.
-    parameters: []
+    parameters:
+      - name: depth
+        type: bigint
 
   - name: sum_state
     kind: table
     description: >
       Adds up the numbers from 0, which are the state of the task. A morsel is a part of them. Emits the sum of the
-      results. Settings: `numbers`, `parts`.
-    parameters: []
+      results. Arguments: `numbers`, `parts`.
+    parameters:
+      - name: numbers
+        type: bigint
+      - name: parts
+        type: bigint
 
   - name: fail_in_task
     kind: table

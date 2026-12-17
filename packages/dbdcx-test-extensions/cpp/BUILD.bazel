@@ -19,13 +19,13 @@ load("//bazel:lint.bzl", "clang_format_test")
         visibility = ["//visibility:public"],
     )
     for extension in [
+        "arguments",
         "external_sources",
         "inputs",
         "lifecycle",
         "logging",
         "preemption",
         "scheduler",
-        "settings",
         "simple",
     ]
 ]

@@ -3,7 +3,6 @@
 
 #include <exception>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -55,7 +54,6 @@ struct Call {
     Kind kind = Kind::Table;
     size_t parallelism = 1;
     std::vector<Argument> arguments;
-    std::map<std::string, std::string> settings;
 };
 
 struct Result {
@@ -134,10 +132,8 @@ class Extension {
     Result run(const Call& call, const Host& host = {}) const {
         std::vector<DbdcxArgument> arguments;
         for (const auto& arg : call.arguments) arguments.push_back({arg.kind, bytes(arg.value)});
-        std::vector<DbdcxPair> settings;
-        for (const auto& [key, value] : call.settings) settings.push_back({bytes(key), bytes(value)});
         DbdcxCall invocation{bytes(call.function), call.kind == Kind::Scalar, call.parallelism, arguments.data(),
-                             arguments.size(),     settings.data(),           settings.size()};
+                             arguments.size()};
         Result result;
         Context context{host, result, {}};
         DbdcxHost callbacks{&context, host.http ? http : nullptr, host.sources ? sources : nullptr, output};

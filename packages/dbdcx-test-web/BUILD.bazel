@@ -46,12 +46,12 @@ genrule(
 
 # The extensions under test: the same modules that the native test host runs
 EXTENSIONS = [
+    "arguments",
     "external_sources",
     "inputs",
     "lifecycle",
     "logging",
     "scheduler",
-    "settings",
     "simple",
 ]
 

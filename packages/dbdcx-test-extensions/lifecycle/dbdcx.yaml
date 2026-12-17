@@ -5,17 +5,15 @@ description: >
   planning
 version: 0.1.0
 
-settings:
-  - name: phases
-    description: The test setting phases.
-
 functions:
   - name: phases
     kind: table
     description: >
-      Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting:
+      Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument:
       `phases`.
-    parameters: []
+    parameters:
+      - name: phases
+        type: bigint
 
   - name: fetch_around_task
     kind: table

@@ -32,18 +32,18 @@ Future<Buffer> sum_input(const Buffer& emit_early, Worker& worker) {
 }
 
 /// Adds up its breaking input, with as many readers as the host wants, and emits `sum <s>, <n> rows, <n> batches`.
-/// Settings: `serial`, 1 for one reader; `emit_early`, 1 to emit before the end of the input, which is a mistake.
+/// Arguments: `serial`, 1 for one reader; `emit_early`, 1 to emit before the end of the input, which is a mistake.
 struct SumRows {
     static Future<Description> describe_call(const Metadata& metadata, const HostContext&) {
         auto description = co_await text_column();
         auto input = InputDescriptor::breaking();
-        input.is_serial = co_await setting(metadata, "serial") == 1;
+        input.is_serial = co_await number(metadata, 0) == 1;
         description.inputs = {input};
         co_return description;
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        auto emit_early = co_await setting(metadata, "emit_early");
+        auto emit_early = co_await number(metadata, 1);
         Task parts = Task(sum_input).consumes_input(0).constant_state(to_bytes(emit_early));
         if (emit_early == 1) parts.produces_output();
         auto results = co_yield std::move(parts);
@@ -83,7 +83,7 @@ Future<Buffer> probe(const Buffer& state, Worker& worker) {
 }
 
 /// A build and a probe side: collects the breaking input 1, and emits every value of the pipelined input 0 that is
-/// among its values. Setting: `probe_first`, 1 to read input 0 before the end of input 1, which is a mistake.
+/// among its values. Argument: `probe_first`, 1 to read input 0 before the end of input 1, which is a mistake.
 struct EnrichRows {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         auto description = co_await text_column();
@@ -92,7 +92,7 @@ struct EnrichRows {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        if (co_await setting(metadata, "probe_first") == 1) co_yield Task(probe).produces_output().consumes_input(0);
+        if (co_await number(metadata, 0) == 1) co_yield Task(probe).produces_output().consumes_input(0);
         auto build = co_yield Task(collect).consumes_input(1);
         std::set<int64_t> set;
         for (const auto& part : build) set.insert_range(part.values<int64_t>());

@@ -20,28 +20,24 @@ std::optional<int64_t> value(const ArrowArrayView* column, int64_t row) {
     return ArrowArrayViewGetIntUnsafe(column, row);
 }
 
-/// Twice the argument. Setting: `drop_rows`, how many results to leave out, which the SDK must reject.
+/// Twice the argument, and no result for a negative one, which the SDK must reject.
 struct Double : ScalarFunction {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         co_return co_await Description::scalar(NANOARROW_TYPE_INT64);
     }
 
-    static Future<Double> prepare_evaluator(const Metadata& metadata, const Buffer&, const HostContext&) {
-        Double evaluator;
-        evaluator.drop_rows = static_cast<int64_t>(co_await setting(metadata, "drop_rows"));
-        co_return evaluator;
-    }
+    static Future<Double> prepare_evaluator(const Metadata&, const Buffer&, const HostContext&) { co_return Double(); }
 
     Future<Array> evaluate(const Array& batch, Reporter&) {
         const auto* numbers = co_await argument(batch);
         ArrayBuilder results(NANOARROW_TYPE_INT64);
-        for (int64_t row = drop_rows; row < batch.length(); row++) {
-            results.values().append(value(numbers, row).transform([](int64_t number) { return 2 * number; }));
+        for (int64_t row = 0; row < batch.length(); row++) {
+            auto number = value(numbers, row);
+            if (number && *number < 0) continue;
+            results.values().append(number.transform([](int64_t number) { return 2 * number; }));
         }
         co_return co_await results.finish();
     }
-
-    int64_t drop_rows = 0;
 };
 
 /// The length of `http://mock/pages/<argument>`.
@@ -65,8 +61,8 @@ struct PageLength : ScalarFunction {
     }
 };
 
-/// The number of the batch among those of its evaluator, for every row: an evaluator counts from the setting `first`.
-/// The function is serial, so one evaluator counts every batch.
+/// The number of the batch among those of its evaluator, for every row: an evaluator counts from 0. The function is
+/// serial, so one evaluator counts every batch.
 struct BatchNumber : ScalarFunction {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         auto description = co_await Description::scalar(NANOARROW_TYPE_INT64);
@@ -74,10 +70,8 @@ struct BatchNumber : ScalarFunction {
         co_return description;
     }
 
-    static Future<BatchNumber> prepare_evaluator(const Metadata& metadata, const Buffer&, const HostContext&) {
-        BatchNumber evaluator;
-        evaluator.next = static_cast<int64_t>(co_await setting(metadata, "first"));
-        co_return evaluator;
+    static Future<BatchNumber> prepare_evaluator(const Metadata&, const Buffer&, const HostContext&) {
+        co_return BatchNumber();
     }
 
     Future<Array> evaluate(const Array& batch, Reporter&) {
@@ -150,7 +144,7 @@ Future<Buffer> emit_integers(const Buffer&, Worker& worker) {
     co_return Buffer();
 }
 
-/// The integers from 0 in batches of 4, each a morsel. Setting: `count`.
+/// The first `count` integers from 0, in batches of 4, each a morsel.
 struct Integers {
     static constexpr uint64_t BATCH = 4;
 
@@ -161,7 +155,7 @@ struct Integers {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
-        auto count = co_await setting(metadata, "count");
+        auto count = co_await number(metadata, 0);
         scheduler.estimate(count);
         std::vector<Buffer> ranges;
         for (uint64_t first = 0; first < count; first += BATCH) {

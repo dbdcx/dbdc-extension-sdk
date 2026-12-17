@@ -10,7 +10,7 @@ An extension is one file for all hosts: a WebAssembly component of the world `db
 
 ```
 xlsx.wasm                         a component: the extension
-├── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, settings, functions with
+├── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, functions with
 │                                 their kind and description, examples
 ├── imports                       dbdcx:runtime/tasks, http, …, dbdcx:functions/execution, and WASI 0.2
 ├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function
@@ -54,11 +54,6 @@ description: >
   Reads the sheets of Excel files. A long description is a folded block, whose lines YAML joins with spaces.
 version: 0.3.0
 
-settings:
-  # Set by the host as dbdcx-excel.max_rows
-  - name: max_rows
-    description: The most rows that a sheet may have.
-
 functions:
   - name: read_xlsx
     kind: table
@@ -96,7 +91,7 @@ A function declares its signature, which the host registers without running the 
   Metadata). The `kind` of a parameter is that of its argument: `scalar` (the default), `table_input`, `schema`,
   `table_reference` or `external_source`. Table inputs are numbered in their order.
 - A scalar parameter has a `type`. It can be `optional`, after the parameters that are not: a call may leave it out,
-  and the function then gets NULL, a constant in the metadata. Defaults are up to the extension, as for settings.
+  and the function then gets NULL, a constant in the metadata. Defaults are up to the extension.
 - `returns`: the type of the result of a scalar function. A table function has none: its planner describes the output
   of every call.
 

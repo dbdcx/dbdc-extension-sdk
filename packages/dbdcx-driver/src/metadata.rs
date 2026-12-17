@@ -6,7 +6,6 @@ use arrow_array::{
 use arrow_ipc::reader::StreamReader;
 use arrow_schema::{Field, Schema};
 use dbdcx_schemas::functions as fb;
-use dbdcx_schemas::runtime::SettingT;
 use dbdcx_test_core::{
     functions::{encode_metadata, external_source_argument, stream},
     scheduler::Options,
@@ -133,17 +132,6 @@ pub fn prepare<'a>(call: &'a Call, host: &dyn Host, runtime: &Runtime, options: 
     let mut metadata = fb::MetadataT::default();
     metadata.name = Some(call.function.clone());
     metadata.arguments = Some(args.entries);
-    metadata.settings = Some(
-        call.settings
-            .iter()
-            .map(|(name, value)| {
-                let mut setting = SettingT::default();
-                setting.name = name.clone();
-                setting.value = Some(value.clone());
-                setting
-            })
-            .collect(),
-    );
     let schema = Arc::new(Schema::new(args.fields));
     let row = RecordBatch::try_new_with_options(
         schema.clone(),

@@ -1,4 +1,4 @@
-//! A function that reads a setting.
+//! A function that reads a string argument.
 
 use std::sync::Arc;
 
@@ -8,19 +8,16 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
 
-/// Reads the setting named in its first argument, and emits two rows: the value and a NULL.
-pub struct ReadSetting;
+/// Emits two rows: its argument and a NULL.
+pub struct Echo;
 
-impl Function for ReadSetting {
+impl Function for Echo {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Utf8, true)]))
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let name = metadata.string_argument(0)?;
-        let value = metadata
-            .setting(&name)
-            .ok_or_else(|| Error::new(format!("the setting {name} is not set")))?;
+        let value = metadata.string_argument(0)?;
         scheduler
             .schedule_task(Task::new(emit_value).produces_output().constant_state(value))
             .await?;
@@ -37,5 +34,5 @@ async fn emit_value(value: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Erro
 }
 
 dbdcx::export! {
-    table "read_setting" => ReadSetting,
+    table "echo" => Echo,
 }

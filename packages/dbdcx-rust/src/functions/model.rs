@@ -1,6 +1,6 @@
 //! The documents: descriptions and metadata (spec/current/functions/functions.fbs), and Arrow streams.
 
-use arrow_array::{Array, RecordBatch, StringArray};
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_buffer::Buffer;
 use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
@@ -178,7 +178,7 @@ pub struct Metadata {
 }
 
 impl Metadata {
-    /// The metadata with these [bytes](Self::bytes), e.g. for workers that need the settings or the external sources.
+    /// The metadata with these [bytes](Self::bytes), e.g. for workers that need the arguments or the external sources.
     pub fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
         fb::root_as_metadata(&bytes).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
         Ok(Self { bytes })
@@ -204,15 +204,6 @@ impl Metadata {
         self.root().plan_data().map(|data| data.bytes())
     }
 
-    /// The value of a setting of the extension; None if the host did not set it.
-    pub fn setting(&self, name: &str) -> Option<&str> {
-        let setting = self
-            .root()
-            .settings()?
-            .lookup_by_key(name, |setting, key| setting.key_compare_with_value(key))?;
-        setting.value()
-    }
-
     fn argument(&self, position: usize) -> Result<fb::Argument<'_>, Error> {
         let arguments = self.root().arguments().unwrap_or_default();
         if position >= arguments.len() {
@@ -230,6 +221,27 @@ impl Metadata {
 
     /// The same, None if it is NULL, e.g. for an optional parameter that the call left out.
     pub fn optional_string_argument(&self, position: usize) -> Result<Option<String>, Error> {
+        let column = self.constant(position)?;
+        column
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map(|column| column.iter().next().flatten().map(str::to_owned))
+            .ok_or_else(|| invalid_argument(position, "must be a string"))
+    }
+
+    /// The value of the BigInt argument at this position of the call; an error if it is missing, NULL, not a BigInt or
+    /// not known yet.
+    pub fn integer_argument(&self, position: usize) -> Result<i64, Error> {
+        let column = self.constant(position)?;
+        column
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .and_then(|column| column.iter().next().flatten())
+            .ok_or_else(|| invalid_argument(position, "must be a BigInt that is not NULL"))
+    }
+
+    /// The column of the scalar argument at this position in the one row of the constants.
+    fn constant(&self, position: usize) -> Result<ArrayRef, Error> {
         let invalid = |problem| invalid_argument(position, problem);
         let argument = self
             .argument(position)?
@@ -243,9 +255,8 @@ impl Metadata {
         values
             .columns()
             .get(argument.field() as usize)
-            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-            .map(|column| column.iter().next().flatten().map(str::to_owned))
-            .ok_or_else(|| invalid("must be a string"))
+            .cloned()
+            .ok_or_else(|| invalid("has no value"))
     }
 
     /// The external sources of the argument at this position of the call, for [`HostContext::open_external_source`] and

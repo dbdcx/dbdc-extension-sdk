@@ -24,8 +24,8 @@ Set breakpoints in [Integers::run and emit_integers](../dbdcx-test-extensions/cp
 They stay pending until Wasmtime compiles the component and registers the generated code with LLDB.
 
 ```text
-(lldb) breakpoint set -f simple.cc -l 165
-(lldb) breakpoint set -f simple.cc -l 147
+(lldb) breakpoint set -f simple.cc -l 159
+(lldb) breakpoint set -f simple.cc -l 141
 (lldb) run
 (lldb) frame variable count
 (lldb) continue
@@ -83,7 +83,6 @@ All fixture paths are relative to the case file.
 
 - `function` names the export to call.
   `kind` defaults to `table` and can also be `scalar`.
-  `settings` maps strings to strings.
   `parallelism` defaults to one instance for repeatable stepping.
 - `arguments` is an ordered list of strings, signed 64-bit integers, doubles, booleans, inputs and source sets.
   Use `{"input":"rows.arrow"}` for an Arrow IPC **stream**.
@@ -110,12 +109,12 @@ It runs `*.json` and `*/case.json` in sorted order and exits unsuccessfully if a
 Depend on `//packages/dbdcx-driver:dbdcx_driver` for Rust.
 
 ```rust
-use dbdcx_driver::{Call, Extension, Kind, Result};
+use dbdcx_driver::{Argument, Call, Extension, Kind, Result};
 
 fn check(component: &[u8]) -> Result<()> {
     let extension = Extension::debug(component)?;
     let mut call = Call::new(Kind::Table, "integers");
-    call.settings.insert("count".into(), "10".into());
+    call.arguments.push(Argument::Integer(10));
     let output = extension.run(&call, &())?;
     assert_eq!(output.run.outputs.len(), 3);
     Ok(())
@@ -175,7 +174,7 @@ dbdcx::driver::Result run(std::string_view component) {
     using namespace dbdcx::driver;
     Extension extension(component, Mode::Debug);
     Call call{"integers"};
-    call.settings["count"] = "10";
+    call.arguments = {{DBDCX_INTEGER, "10"}};
     return extension.run(call);
 }
 ```

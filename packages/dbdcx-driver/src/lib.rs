@@ -2,7 +2,6 @@
 
 mod metadata;
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::pin::Pin;
 
@@ -46,7 +45,6 @@ pub struct Call {
     pub function: String,
     pub kind: Kind,
     pub arguments: Vec<Argument>,
-    pub settings: BTreeMap<String, String>,
     /// Maximum concurrent workers, including workers waiting for I/O.
     pub parallelism: usize,
 }
@@ -57,7 +55,6 @@ impl Call {
             function: function.into(),
             kind,
             arguments: vec![],
-            settings: BTreeMap::new(),
             parallelism: 1,
         }
     }

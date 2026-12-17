@@ -21,16 +21,12 @@ fn result(values: &[i64]) -> (String, Vec<Option<i64>>) {
     ("result".to_owned(), values.iter().copied().map(Some).collect())
 }
 
-fn double(drop_rows: i64) -> Vec<u8> {
-    metadata("double", &[("drop_rows", drop_rows)])
-}
-
 #[test]
 fn a_scalar_function_returns_one_value_per_row() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let inputs = [vec![vec![1, 2, 3], vec![], vec![4]]];
-    let run = try_run_scalar(&pool, &GatedPages::new(0), &double(0), 4, &inputs).unwrap();
+    let run = try_run_scalar(&pool, &GatedPages::new(0), &metadata("double", &[]), 4, &inputs).unwrap();
     assert_eq!(run.description.columns, ["result"]);
     assert_eq!(
         outputs(&run.outputs),
@@ -43,8 +39,9 @@ fn a_scalar_function_returns_one_value_per_row() {
 fn a_scalar_function_must_not_drop_rows() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 1).unwrap();
-    let inputs = [vec![vec![1, 2, 3]]];
-    let error = try_run_scalar(&pool, &GatedPages::new(0), &double(1), 1, &inputs).unwrap_err();
+    // It leaves out the result of -2
+    let inputs = [vec![vec![1, -2, 3]]];
+    let error = try_run_scalar(&pool, &GatedPages::new(0), &metadata("double", &[]), 1, &inputs).unwrap_err();
     assert!(error.0.contains("2 results for 3 rows"), "{error:?}");
 }
 
@@ -78,7 +75,7 @@ fn a_scalar_function_waits_on_http_in_parallel() {
 fn a_serial_scalar_function_counts_its_batches() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
-    let call = metadata("batch_number", &[("first", 5)]);
+    let call = metadata("batch_number", &[]);
     // The function is serial, so it has one evaluator, whatever the host could have
     let inputs = [vec![vec![1, 2], vec![3, 4], vec![5, 6]]];
     let run = try_run_scalar(&pool, &GatedPages::new(0), &call, 4, &inputs).unwrap();
@@ -89,8 +86,8 @@ fn a_serial_scalar_function_counts_its_batches() {
     assert_eq!(run.description.inputs, [serial]);
     assert_eq!(
         outputs(&run.outputs),
-        [result(&[5, 5]), result(&[6, 6]), result(&[7, 7])],
-        "it starts where the setting says and counts its batches"
+        [result(&[0, 0]), result(&[1, 1]), result(&[2, 2])],
+        "it counts its batches"
     );
     assert_eq!(run.workers, 1);
 }
@@ -117,7 +114,7 @@ fn a_scalar_function_has_plan_data_reports_and_types_with_metadata() {
 fn a_source_emits_every_row_once() {
     let runtime = load("simple", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
-    let call = metadata("integers", &[("count", 10)]);
+    let call = metadata("integers", &[10]);
     let run = run(&pool, &GatedPages::new(0), &call, 3);
     assert_eq!(run.description.columns, ["value"]);
     let batches = outputs(&run.outputs);
@@ -134,7 +131,14 @@ fn a_scalar_function_runs_on_any_number_of_instances() {
     for (attached, parallelism) in [(0, 1), (0, 4), (1, 2), (3, 3)] {
         let runtime = load("simple", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let run = try_run_scalar(&pool, &GatedPages::new(0), &double(0), parallelism, &inputs).unwrap();
+        let run = try_run_scalar(
+            &pool,
+            &GatedPages::new(0),
+            &metadata("double", &[]),
+            parallelism,
+            &inputs,
+        )
+        .unwrap();
         assert_eq!(
             outputs(&run.outputs),
             expected,
@@ -150,10 +154,7 @@ fn a_scalar_function_runs_on_any_number_of_instances() {
 fn a_function_is_only_in_the_interface_of_its_kind() {
     let runtime = load("simple", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
-    let (table, scalar) = (
-        metadata("integers", &[("count", 1)]),
-        metadata("double", &[("drop_rows", 0)]),
-    );
+    let (table, scalar) = (metadata("integers", &[1]), metadata("double", &[]));
     let mut describe = |kind, metadata: &[u8]| {
         let planner = owner.create(Create::Planner(kind, metadata.to_vec())).unwrap();
         owner.start(planner)

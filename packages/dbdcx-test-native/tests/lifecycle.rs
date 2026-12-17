@@ -16,7 +16,7 @@ use common::{GatedPages, load, run, texts};
 fn a_task_begins_when_the_one_before_is_finished() {
     let runtime = load("lifecycle", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
-    let run = run(&pool, &GatedPages::new(0), &metadata("phases", &[("phases", 3)]), 2);
+    let run = run(&pool, &GatedPages::new(0), &metadata("phases", &[3]), 2);
     let expected = [1, 1, 2, 2, 3, 3].map(|phase| format!("phase {phase}"));
     assert_eq!(texts(&run), expected);
 }

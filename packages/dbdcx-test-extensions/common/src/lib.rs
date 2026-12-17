@@ -1,5 +1,5 @@
-//! Shared by the test extensions: settings, output of one text, the bytes that tasks and workers exchange, pages of the
-//! mock server and spinning.
+//! Shared by the test extensions: numbers as arguments, output of one text, the bytes that tasks and workers exchange,
+//! pages of the mock server and spinning.
 
 use std::hint::spin_loop;
 use std::sync::Arc;
@@ -28,19 +28,16 @@ pub async fn emit_text(worker: &mut Worker, text: impl AsRef<str>) -> Result<(),
     worker.emit_rows(&batch).await
 }
 
-/// A setting of the call, a number that is not negative.
-pub fn setting(metadata: &Metadata, name: &str) -> Result<u64, Error> {
-    let value = metadata
-        .setting(name)
-        .ok_or_else(|| Error::new(format!("setting {name} is missing")))?;
-    value
-        .parse()
-        .map_err(|_| Error::new(format!("setting {name} is no number: {value}")))
+/// The BigInt argument at this position of the call, a number that is not negative.
+pub fn number(metadata: &Metadata, position: usize) -> Result<u64, Error> {
+    let value = metadata.integer_argument(position)?;
+    u64::try_from(value).map_err(|_| Error::new(format!("argument {} is negative", position + 1)))
 }
 
 /// The same as a smaller number.
-pub fn small_setting(metadata: &Metadata, name: &str) -> Result<u32, Error> {
-    u32::try_from(setting(metadata, name)?).map_err(|_| Error::new(format!("setting {name} is too large")))
+pub fn small_number(metadata: &Metadata, position: usize) -> Result<u32, Error> {
+    u32::try_from(number(metadata, position)?)
+        .map_err(|_| Error::new(format!("argument {} is too large", position + 1)))
 }
 
 /// For the only worker of a task: emits the state of the task, which is text.

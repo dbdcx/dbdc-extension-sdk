@@ -1,0 +1,12 @@
+name: arguments
+title: "Test: arguments"
+description: A function that reads a string argument.
+version: 0.1.0
+
+functions:
+  - name: echo
+    kind: table
+    description: "Emits two rows: its argument and a NULL."
+    parameters:
+      - name: text
+        type: varchar

@@ -31,14 +31,14 @@ fn an_executor_is_canceled_wherever_it_waits() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
     let setter = YieldSetter::start(vec![owner.yield_flag()]);
-    let spins = metadata("wait_for_yield_request", &[("morsels", 0)]);
+    let spins = metadata("wait_for_yield_request", &[0]);
     let (call, started) = runtime.begin(&mut owner, &spins, vec![]).unwrap();
     assert_eq!(started.wait(), Some(Wait::Turn));
     drop(setter);
     owner.drop(call).unwrap();
 
     // While its task runs
-    let tree = metadata("walk_tree", &[("depth", 1)]);
+    let tree = metadata("walk_tree", &[1]);
     let (call, started) = runtime.begin(&mut owner, &tree, vec![]).unwrap();
     assert!(matches!(started, Status::Scheduled(_)), "{started:?}");
     owner.drop(call).unwrap();
@@ -49,7 +49,7 @@ fn an_executor_is_canceled_wherever_it_waits() {
 fn a_worker_is_canceled_while_it_reads_and_emits() {
     let runtime = load("inputs", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
-    let sum = metadata("sum_rows", &[("serial", 1), ("emit_early", 0)]);
+    let sum = metadata("sum_rows", &[1, 0]);
     let input = Input {
         breaking: true,
         serial: true,
@@ -78,7 +78,7 @@ fn a_worker_is_canceled_while_it_reads_and_emits() {
 fn a_worker_is_canceled_without_the_executor() {
     let runtime = load("scheduler", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
-    let pages = metadata("prefetch_pages", &[("pages", 2), ("ahead", 2)]);
+    let pages = metadata("prefetch_pages", &[2, 2]);
     let (call, worker, _) = runtime.begin_worker(&mut owner, &pages, vec![]).unwrap();
     assert_eq!(live_requests(&runtime), 2);
     owner.drop(worker).unwrap();

@@ -29,8 +29,6 @@ struct Case {
     #[serde(default)]
     arguments: Vec<Value>,
     #[serde(default)]
-    settings: BTreeMap<String, String>,
-    #[serde(default)]
     http: Vec<Reply>,
     #[serde(default)]
     external_sources: BTreeMap<String, Vec<Source>>,
@@ -176,7 +174,6 @@ fn run(extension: &Extension, file: &Path, trace: bool, test: bool, out: Option<
         },
         case.function,
     );
-    call.settings = case.settings;
     call.parallelism = case.parallelism.unwrap_or(1);
     for value in case.arguments {
         call.arguments.push(match value {

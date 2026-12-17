@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "dbdcx/arrow.h"
@@ -75,14 +76,15 @@ class Metadata {
     std::string_view name() const;
     /// In the execution: the plan data of the description; none if it has none.
     std::optional<Buffer> plan_data() const;
-    /// The value of a setting of the extension; none if the host did not set it.
-    std::optional<std::string> setting(const char* name) const;
 
     /// The value of the string argument at this position of the call; an error if it is missing, NULL, not a string or
     /// not known yet.
     Result<std::string> string_argument(size_t position) const;
     /// The same, none if it is NULL, e.g. for an optional parameter that the call left out.
     Result<std::optional<std::string>> optional_string_argument(size_t position) const;
+    /// The value of the BigInt argument at this position of the call; an error if it is missing, NULL, not a BigInt or
+    /// not known yet.
+    Result<int64_t> integer_argument(size_t position) const;
     /// The external sources of the argument at this position of the call, for `HostContext::open_external_source` and
     /// `HostContext::stream_external_source`; an error if the argument is missing, not a source or not known yet. They
     /// are valid for this planning operation or this execution, which gets its own.
@@ -91,6 +93,8 @@ class Metadata {
    private:
     explicit Metadata(Buffer bytes) : bytes_(std::move(bytes)) {}
     Result<const functions::Argument*> argument(size_t position) const;
+    /// The constants of the call, with the field of the scalar argument at this position.
+    Result<std::pair<Array, int64_t>> constant(size_t position) const;
 
     Buffer bytes_;
 };

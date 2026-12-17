@@ -69,8 +69,6 @@ struct Invocation {
     parallelism: usize,
     arguments: *const Arg,
     argument_count: usize,
-    settings: *const Pair,
-    setting_count: usize,
 }
 
 #[repr(C)]
@@ -172,10 +170,6 @@ extern "C" fn dbdcx_driver_run(
             input.function.text()?,
         );
         call.parallelism = input.parallelism;
-        for pair in unsafe { span(input.settings, input.setting_count) } {
-            call.settings
-                .insert(pair.name.text()?.into(), pair.value.text()?.into());
-        }
         for arg in unsafe { span(input.arguments, input.argument_count) } {
             call.arguments.push(match arg.kind {
                 0 => Argument::Text(arg.value.text()?.into()),

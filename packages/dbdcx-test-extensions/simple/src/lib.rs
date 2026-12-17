@@ -10,7 +10,7 @@ use dbdcx::functions::{
     Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter,
     ScalarFunction, Scheduler, Task, Unit, Worker,
 };
-use dbdcx_test_extension_common::{fetch_page, from_bytes, setting, to_bytes};
+use dbdcx_test_extension_common::{fetch_page, from_bytes, number, to_bytes};
 
 fn argument(batch: &RecordBatch) -> Result<&Int64Array, Error> {
     batch
@@ -20,25 +20,21 @@ fn argument(batch: &RecordBatch) -> Result<&Int64Array, Error> {
         .ok_or_else(|| Error::new("the argument is no BigInt"))
 }
 
-/// Twice the argument. Setting: `drop_rows`, how many results to leave out, which the SDK must reject.
-pub struct Double {
-    drop_rows: usize,
-}
+/// Twice the argument, and no result for a negative one, which the SDK must reject.
+pub struct Double;
 
 impl ScalarFunction for Double {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_evaluator(metadata: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            drop_rows: setting(metadata, "drop_rows")? as usize,
-        })
+    async fn prepare_evaluator(_: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self)
     }
 
     async fn evaluate(&mut self, batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef, Error> {
-        let values = argument(batch)?;
-        let results = values.iter().skip(self.drop_rows).map(|value| value.map(|v| 2 * v));
+        let values = argument(batch)?.iter().filter(|value| value.is_none_or(|v| v >= 0));
+        let results = values.map(|value| value.map(|v| 2 * v));
         Ok(Arc::new(results.collect::<Int64Array>()))
     }
 }
@@ -65,8 +61,8 @@ impl ScalarFunction for PageLength {
     }
 }
 
-/// The number of the batch among those of its evaluator, for every row: an evaluator counts from the setting
-/// `first`. The function is serial, so one evaluator counts every batch.
+/// The number of the batch among those of its evaluator, for every row: an evaluator counts from 0. The function is
+/// serial, so one evaluator counts every batch.
 pub struct BatchNumber {
     next: i64,
 }
@@ -79,10 +75,8 @@ impl ScalarFunction for BatchNumber {
         })
     }
 
-    async fn prepare_evaluator(metadata: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self {
-            next: i64::try_from(setting(metadata, "first")?).map_err(|_| Error::new("first is too large"))?,
-        })
+    async fn prepare_evaluator(_: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
+        Ok(Self { next: 0 })
     }
 
     async fn evaluate(&mut self, batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef, Error> {
@@ -142,7 +136,7 @@ impl ScalarFunction for NumberJson {
     }
 }
 
-/// The integers from 0 in batches of 4, each a morsel. Setting: `count`.
+/// The first `count` integers from 0, in batches of 4, each a morsel.
 pub struct Integers;
 
 impl Integers {
@@ -162,7 +156,7 @@ impl Function for Integers {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let count = setting(metadata, "count")?;
+        let count = number(metadata, 0)?;
         scheduler.estimate(count);
         let ranges = (0..count).step_by(Self::BATCH);
         let ranges = ranges.map(|first| to_bytes([first, count.min(first + Self::BATCH as u64)]));

@@ -4,6 +4,7 @@ load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 
 # The extensions (packages/dbdcx-test-extensions) that each test loads, from the paths in DBDCX_<EXTENSION>_WASM
 EXTENSIONS = {
+    "arguments": ["arguments"],
     "cancellation": [
         "inputs",
         "lifecycle",
@@ -15,7 +16,6 @@ EXTENSIONS = {
     "logging": ["logging"],
     "preemption": ["preemption"],
     "scheduler": ["scheduler"],
-    "settings": ["settings"],
     "simple": ["simple"],
 }
 
@@ -82,13 +82,13 @@ rust_test(
     )
     for test in [
         "cancellation",
+        "arguments",
         "external_sources",
         "inputs",
         "lifecycle",
         "logging",
         "preemption",
         "scheduler",
-        "settings",
         "simple",
     ]
 ]
@@ -114,6 +114,7 @@ rust_test(
 rustfmt_test(srcs = glob(["src/**/*.rs", "tests/**/*.rs"]))
 
 clippy_test(deps = [
+    ":arguments_test",
     ":cancellation_test",
     ":client_test",
     ":dbdcx_test_native",
@@ -123,6 +124,5 @@ clippy_test(deps = [
     ":logging_test",
     ":preemption_test",
     ":scheduler_test",
-    ":settings_test",
     ":simple_test",
 ])

@@ -10,9 +10,9 @@ use wasmtime::{Result, bail};
 
 use crate::{Instance, Runtime};
 
-/// The metadata of a call site: the selector and integer settings.
-pub fn metadata(name: &str, settings: &[(&str, i64)]) -> Vec<u8> {
-    dbdcx_test_core::functions::metadata(name, settings)
+/// The metadata of a call site: the selector and constant BigInt arguments.
+pub fn metadata(name: &str, arguments: &[i64]) -> Vec<u8> {
+    dbdcx_test_core::functions::metadata(name, arguments)
 }
 
 impl Instance {

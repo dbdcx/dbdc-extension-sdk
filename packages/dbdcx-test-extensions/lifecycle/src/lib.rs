@@ -7,9 +7,9 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
-use dbdcx_test_extension_common::{emit_state, emit_text, fetch_page, from_bytes, setting, text_column, to_bytes};
+use dbdcx_test_extension_common::{emit_state, emit_text, fetch_page, from_bytes, number, text_column, to_bytes};
 
-/// Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting: `phases`.
+/// Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
 pub struct Phases;
 
 impl Function for Phases {
@@ -18,7 +18,7 @@ impl Function for Phases {
     }
 
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        for phase in 1..=setting(metadata, "phases")? {
+        for phase in 1..=number(metadata, 0)? {
             let task = Task::new(emit_phase)
                 .produces_output()
                 .constant_state(to_bytes([phase]))

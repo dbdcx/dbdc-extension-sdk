@@ -48,8 +48,6 @@ typedef struct {
     size_t parallelism;
     const DbdcxArgument* arguments;
     size_t argument_count;
-    const DbdcxPair* settings;
-    size_t setting_count;
 } DbdcxCall;
 
 typedef struct {

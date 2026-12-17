@@ -194,7 +194,7 @@ dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 | Morsels that are produced while workers consume them, e.g. downloads | `.consumes_morsels(generator, state)`: a `MorselGenerator` with `yield_morsel`, which keeps what it started between morsels |
 | Output | `.produces_output()`; workers of other tasks cannot emit |
 | What every worker reads | `.constant_state(bytes)`, its first argument |
-| The settings or external sources in a worker | `.constant_state(metadata.bytes())`, and `Metadata::parse` in the worker |
+| The arguments or external sources in a worker | `.constant_state(metadata.bytes())`, and `Metadata::parse` in the worker |
 | At most n workers | `.max_workers(n)` |
 | What the workers returned | `scheduler.schedule_task(task).await?`, a result for each worker |
 | Work that was found while working | The results of the workers, as morsels of the next task |

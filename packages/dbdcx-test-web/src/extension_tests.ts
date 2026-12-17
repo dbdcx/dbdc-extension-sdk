@@ -11,7 +11,6 @@ export interface TableCall {
     /// The selector of the function
     name: string;
     arguments?: TableArgument[];
-    settings?: Record<string, string>;
     /// The instances of the extension, each in a Web Worker; 3 by default
     instances?: number;
     /// The most workers at a time; 8 by default
@@ -46,7 +45,6 @@ runMocha(async () => {
             instances: 3,
             parallelism: 8,
             arguments: [],
-            settings: {},
             ...call,
         });
     const context: TestContext = { run, server, assert, assertEqual };

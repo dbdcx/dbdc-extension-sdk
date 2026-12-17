@@ -11,7 +11,7 @@ use dbdcx_test_native::{RuntimeOptions, Status};
 use common::{GatedPages, load, sorted, try_run};
 
 fn sum_rows(serial: i64, emit_early: i64) -> Vec<u8> {
-    metadata("sum_rows", &[("serial", serial), ("emit_early", emit_early)])
+    metadata("sum_rows", &[serial, emit_early])
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn the_host_refuses_mistakes() {
 
     let runtime = load("inputs", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 0).unwrap();
-    let call = metadata("enrich_rows", &[("probe_first", 1)]);
+    let call = metadata("enrich_rows", &[1]);
     let error = try_run(&pool, &pages, &call, 1, &[vec![vec![1]], vec![vec![1]]]).unwrap_err();
     assert!(
         error
@@ -79,7 +79,7 @@ fn the_probe_side_reads_what_the_build_side_collected() {
         let pool = Pool::new(&runtime, attached).unwrap();
         let probe = vec![vec![1, 2, 3], vec![4, 5], vec![6, 7, 8]];
         let build = vec![vec![2, 4], vec![6, 9]];
-        let call = metadata("enrich_rows", &[("probe_first", 0)]);
+        let call = metadata("enrich_rows", &[0]);
         let run = try_run(&pool, &GatedPages::new(0), &call, 4, &[probe, build]).unwrap();
         assert_eq!(sorted(&run), ["2", "4", "6"]);
     }

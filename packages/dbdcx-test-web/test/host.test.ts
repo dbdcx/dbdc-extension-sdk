@@ -38,7 +38,7 @@ describe('the host module', () => {
                 base,
                 instances,
                 name: 'fetch_pages',
-                settings: { pages, max_workers: 0 },
+                arguments: [pages, 0],
                 parallelism,
                 gateRequests: parallelism,
             });
@@ -59,7 +59,7 @@ describe('the host module', () => {
             base,
             instances: 1,
             name: 'prefetch_pages',
-            settings: { pages, ahead },
+            arguments: [pages, ahead],
             parallelism: 1,
             gateRequests: ahead,
         });
@@ -77,7 +77,7 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'wait_for_yield_request',
-            settings: { morsels: 2 },
+            arguments: [2],
             parallelism: 2,
             yieldWhenRunning: 2,
         });
@@ -91,7 +91,7 @@ describe('the host module', () => {
             base,
             instances: 1,
             name: 'wait_for_yield_request',
-            settings: { morsels: 0 },
+            arguments: [0],
             parallelism: 1,
             yieldWhenRunning: 1,
         });
@@ -106,7 +106,7 @@ describe('the host module', () => {
                 base,
                 instances,
                 name: 'walk_tree',
-                settings: { depth: 3 },
+                arguments: [3],
                 parallelism: 4,
             });
             assertEqual([run.tasks, run.outputs.length], [5, 16], 'a task for every level of the tree, and one for the end');
@@ -121,7 +121,7 @@ describe('the host module', () => {
                 base,
                 instances,
                 name: 'sum_state',
-                settings: { numbers: 1000, parts: 5 },
+                arguments: [1000, 5],
                 parallelism: 2,
             });
             assertEqual(run.outputs, ['499500'], 'the sum of the results of the workers');
@@ -129,7 +129,7 @@ describe('the host module', () => {
     });
 
     it('passes the errors of the extension on', async () => {
-        const call = { extension: extension('scheduler'), base, instances: 1, name: 'no_such_function', settings: {}, parallelism: 1 };
+        const call = { extension: extension('scheduler'), base, instances: 1, name: 'no_such_function', parallelism: 1 };
         const error = await host.run('runCallSite', call).then(
             () => null,
             (reason: Error) => reason.message,
@@ -137,21 +137,20 @@ describe('the host module', () => {
         assert(error?.includes('no table function named'), `the error is ${error}`);
     });
 
-    it('runs a call with strings and string settings and returns rows', async () => {
-        const call = (name: string) =>
+    it('runs a call with strings and returns rows', async () => {
+        const call = (values: string[]) =>
             host.run<{ columns: string[]; rows: (string | null)[][] }>('runTableCall', {
-                extension: extension('settings'),
+                extension: extension('arguments'),
                 base,
                 instances: 2,
-                name: 'read_setting',
-                arguments: [name],
-                settings: { region: 'eu', endpoint: 'https://example.com' },
+                name: 'echo',
+                arguments: values,
                 parallelism: 1,
             });
-        const result = await call('endpoint');
+        const result = await call(['https://example.com']);
         assertEqual([result.columns, result.rows], [['value'], [['https://example.com'], [null]]], 'the value and a NULL');
-        const missing = await call('token').catch((error: Error) => error.message);
-        assert(String(missing).includes('the setting token is not set'), `a setting that is not set: ${missing}`);
+        const missing = await call([]).catch((error: Error) => error.message);
+        assert(String(missing).includes('argument 1 is missing'), `an argument that is missing: ${missing}`);
     });
 
     it('keeps what the extension logs', async () => {
@@ -161,7 +160,6 @@ describe('the host module', () => {
             instances: 2,
             name: 'log',
             arguments: ['naïve'],
-            settings: {},
             parallelism: 1,
         });
         const logs = [
@@ -182,7 +180,6 @@ describe('the host module', () => {
                 instances: 2,
                 name,
                 arguments: args,
-                settings: {},
                 parallelism: 2,
             });
         const long = '0123456789'.repeat(10_000);
@@ -212,7 +209,7 @@ describe('the host module', () => {
             base,
             instances: 3,
             name: 'phases',
-            settings: { phases: 2 },
+            arguments: [2],
             parallelism: 2,
         });
         assertEqual(run.outputs, ['phase 1', 'phase 1', 'phase 2', 'phase 2'], 'the phases ran in order');
@@ -224,7 +221,6 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'infer_schema',
-            settings: {},
             parallelism: 1,
         });
         assertEqual(run.columns, ['page 0'], 'the schema comes from the response');
@@ -239,7 +235,6 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'fetch_around_task',
-            settings: {},
             parallelism: 1,
         });
         assertEqual(run.outputs, ['page 0, page 1, page 2'], 'in this order');
@@ -253,7 +248,6 @@ describe('the host module', () => {
             instances: 2,
             name: 'double',
             scalar: true,
-            settings: { drop_rows: 0 },
             parallelism: 2,
             inputs: [[[1, 2, 3], [4]]],
         });
@@ -268,11 +262,10 @@ describe('the host module', () => {
             instances: 2,
             name: 'batch_number',
             scalar: true,
-            settings: { first: 5 },
             parallelism: 4,
             inputs: [[[1, 2], [3, 4], [5, 6]]],
         });
-        assertEqual(run.values.sort(), [[5, 5], [6, 6], [7, 7]], 'one evaluator counts its batches');
+        assertEqual(run.values.sort(), [[0, 0], [1, 1], [2, 2]], 'one evaluator counts its batches');
     });
 
     it('runs a source function with Arrow output', async () => {
@@ -281,7 +274,7 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'integers',
-            settings: { count: 10 },
+            arguments: [10],
             parallelism: 2,
         });
         const values = run.values.flat().sort((a, b) => Number(a) - Number(b));
@@ -294,7 +287,7 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'sum_rows',
-            settings: { serial: 0, emit_early: 0 },
+            arguments: [0, 0],
             parallelism: 2,
             inputs: [[[1, 2], [3], [4, 5, 6], [7]]],
         });
@@ -309,7 +302,7 @@ describe('the host module', () => {
             base,
             instances: 2,
             name: 'enrich_rows',
-            settings: { probe_first: 0 },
+            arguments: [0],
             parallelism: 2,
             inputs: [probe, build],
         });
@@ -323,7 +316,6 @@ describe('the host module', () => {
             base,
             instances: 3,
             name: 'fetch_rows',
-            settings: {},
             parallelism,
             gateRequests: parallelism,
             inputs: [[[0, 1], [2, 3], [4, 5], [6, 7]]],

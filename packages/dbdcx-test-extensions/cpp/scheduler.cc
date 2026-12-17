@@ -31,7 +31,7 @@ Future<Buffer> emit_pages(const Buffer&, Worker& worker) {
     co_return Buffer();
 }
 
-/// Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Settings: `pages`, and
+/// Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Arguments: `pages`, and
 /// `max_workers`, 0 for any number.
 struct FetchPages {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
@@ -41,8 +41,8 @@ struct FetchPages {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
-        auto pages = co_await setting(metadata, "pages");
-        auto max_workers = co_await setting(metadata, "max_workers");
+        auto pages = co_await number(metadata, 0);
+        auto max_workers = co_await number(metadata, 1);
         scheduler.estimate(pages);
         co_yield Task(emit_pages)
             .produces_output()
@@ -51,8 +51,8 @@ struct FetchPages {
     }
 };
 
-Future<Buffer> prefetch_pages(const Buffer& settings, Worker& worker) {
-    auto [count, ahead] = co_await from_bytes<2>(settings);
+Future<Buffer> prefetch_pages(const Buffer& arguments, Worker& worker) {
+    auto [count, ahead] = co_await from_bytes<2>(arguments);
     FutureSet<std::string> pages;
     for (uint64_t next = 0; next < count || !pages.empty();) {
         while (next < count && pages.size() < ahead) pages.push(fetch_page(worker, next++));
@@ -62,19 +62,17 @@ Future<Buffer> prefetch_pages(const Buffer& settings, Worker& worker) {
     co_return Buffer();
 }
 
-/// The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Settings:
+/// The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Arguments:
 /// `pages`, `ahead`.
 struct PrefetchPages : NoColumns {
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        auto pages = co_await setting(metadata, "pages");
-        co_yield Task(prefetch_pages)
-            .produces_output()
-            .constant_state(to_bytes(pages, co_await setting(metadata, "ahead")));
+        auto pages = co_await number(metadata, 0);
+        co_yield Task(prefetch_pages).produces_output().constant_state(to_bytes(pages, co_await number(metadata, 1)));
     }
 };
 
-Future<void> download_pages(const Buffer& settings, MorselGenerator& generator) {
-    auto [count, ahead] = co_await from_bytes<2>(settings);
+Future<void> download_pages(const Buffer& arguments, MorselGenerator& generator) {
+    auto [count, ahead] = co_await from_bytes<2>(arguments);
     FutureSet<std::string> pages;
     for (uint64_t next = 0; next < count || !pages.empty();) {
         while (next < count && pages.size() < ahead) pages.push(fetch_page(generator, next++));
@@ -89,7 +87,7 @@ Future<Buffer> emit_morsels(const Buffer&, Worker& worker) {
 }
 
 /// The same with a morsel generator, which downloads `ahead` pages at the same time and hands each over when it is
-/// there, to workers that emit it. Settings: `pages`, `ahead`.
+/// there, to workers that emit it. Arguments: `pages`, `ahead`.
 struct DownloadPages {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         auto description = co_await text_column();
@@ -98,8 +96,8 @@ struct DownloadPages {
     }
 
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        auto settings = to_bytes(co_await setting(metadata, "pages"), co_await setting(metadata, "ahead"));
-        co_yield Task(emit_morsels).consumes_morsels(download_pages, std::move(settings)).produces_output();
+        auto arguments = to_bytes(co_await number(metadata, 0), co_await number(metadata, 1));
+        co_yield Task(emit_morsels).consumes_morsels(download_pages, std::move(arguments)).produces_output();
     }
 };
 
@@ -113,11 +111,11 @@ Future<Buffer> wait_for_yield_request(const Buffer&, Worker& worker) {
     co_return Buffer();
 }
 
-/// Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Setting: `morsels`; with 0,
-/// `run` spins and yields instead, and then emits once.
+/// Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Argument: `morsels`; with
+/// 0, `run` spins and yields instead, and then emits once.
 struct WaitForYieldRequest : NoColumns {
     static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
-        auto morsels = co_await setting(metadata, "morsels");
+        auto morsels = co_await number(metadata, 0);
         if (morsels == 0) {
             spin_until_yield_requested(scheduler);
             scheduler.add_metric(YIELDS, 1);
@@ -144,10 +142,10 @@ Future<Buffer> visit(const Buffer& state, Worker& worker) {
 }
 
 /// Work that is found while working: a binary tree whose nodes emit their path, e.g. `0/1`, and return their children.
-/// Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Setting: `depth`.
+/// Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Argument: `depth`.
 struct WalkTree : NoColumns {
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        auto depth = co_await setting(metadata, "depth");
+        auto depth = co_await number(metadata, 0);
         for (std::vector<Buffer> level = {"0"}; !level.empty();) {
             auto visits = co_yield Task(visit)
                               .produces_output()
@@ -174,12 +172,12 @@ Future<Buffer> sum_parts(const Buffer& state, Worker& worker) {
 }
 
 /// Adds up the numbers from 0, which are the state of the task. A morsel is a part of them. Emits the sum of the
-/// results. Settings: `numbers`, `parts`.
+/// results. Arguments: `numbers`, `parts`.
 struct SumState : NoColumns {
     static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        std::vector<uint64_t> numbers(co_await setting(metadata, "numbers"));
+        std::vector<uint64_t> numbers(co_await number(metadata, 0));
         std::iota(numbers.begin(), numbers.end(), uint64_t{0});
-        auto parts = co_await setting(metadata, "parts");
+        auto parts = co_await number(metadata, 1);
         std::vector<Buffer> morsels;
         for (uint64_t part = 0; part < parts; part++) morsels.push_back(to_bytes(part, parts));
         auto sums = co_yield Task(sum_parts).constant_state(std::move(numbers)).consumes_morsels(std::move(morsels));

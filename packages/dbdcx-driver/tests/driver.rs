@@ -105,7 +105,6 @@ fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
 fn scalar_input_and_early_stop() -> Result<()> {
     let extension = load("SIMPLE");
     let mut call = Call::new(Kind::Scalar, "double");
-    call.settings.insert("drop_rows".into(), "0".into());
     call.arguments.push(Argument::Input(batch(&[3, 11])?));
     let result = extension.run(&call, &())?;
     assert_eq!(int64_output(&result.run.outputs[0])?.1, [Some(6), Some(22)]);
@@ -119,7 +118,7 @@ fn scalar_input_and_early_stop() -> Result<()> {
         }
     }
     let mut call = Call::new(Kind::Table, "integers");
-    call.settings.insert("count".into(), "10".into());
+    call.arguments.push(Argument::Integer(10));
     assert_eq!(extension.run(&call, &Stop).unwrap_err().0, "stop");
     let output = extension.run(&call, &())?;
     assert_eq!(output.run.outputs.len(), 3);

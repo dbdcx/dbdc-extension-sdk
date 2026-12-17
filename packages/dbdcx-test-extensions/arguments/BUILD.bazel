@@ -1,11 +1,11 @@
 load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
 
-# Reads a setting
+# Reads a string argument
 dbdcx_rust(
-    name = "settings",
+    name = "arguments",
     srcs = ["src/lib.rs"],
-    crate_name = "dbdcx_settings",
+    crate_name = "dbdcx_arguments",
     visibility = ["//visibility:public"],
     deps = [
         "@crates//:arrow-array",

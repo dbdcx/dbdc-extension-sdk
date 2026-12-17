@@ -1,31 +1,26 @@
 #pragma once
 
 #include <array>
-#include <charconv>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "dbdcx/functions.h"
 
-// Shared by the test extensions in C++: settings, output of one text, the bytes that tasks and workers exchange, pages
-// of the mock server and spinning.
+// Shared by the test extensions in C++: numbers as arguments, output of one text, the bytes that tasks and workers
+// exchange, pages of the mock server and spinning.
 
 /// The description of the functions that emit with `emit_text`: one column `text`.
 inline dbdcx::Result<dbdcx::Description> text_column() {
     return dbdcx::Description::from_fields({{"text", NANOARROW_TYPE_STRING, false}});
 }
 
-/// A setting of the call, a number that is not negative.
-inline dbdcx::Result<uint64_t> setting(const dbdcx::Metadata& metadata, const std::string& name) {
-    auto value = metadata.setting(name.c_str());
-    if (!value) return dbdcx::fail("setting " + name + " is missing");
-    uint64_t number = 0;
-    auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), number);
-    if (error != std::errc() || end != value->data() + value->size()) {
-        return dbdcx::fail("setting " + name + " is no number: " + *value);
-    }
-    return number;
+/// The BigInt argument at this position of the call, a number that is not negative.
+inline dbdcx::Result<uint64_t> number(const dbdcx::Metadata& metadata, size_t position) {
+    auto value = metadata.integer_argument(position);
+    if (!value) return std::unexpected(std::move(value.error()));
+    if (*value < 0) return dbdcx::fail("argument " + std::to_string(position + 1) + " is negative");
+    return static_cast<uint64_t>(*value);
 }
 
 /// Numbers as the state, a morsel or the result of a worker.

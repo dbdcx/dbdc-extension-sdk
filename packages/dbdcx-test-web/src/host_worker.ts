@@ -27,7 +27,8 @@ interface CallSiteArgs extends ExtensionArgs {
     name: string;
     /// A scalar function; a table function otherwise
     scalar?: boolean;
-    settings: Record<string, number>;
+    /// BigInts
+    arguments?: number[];
     /// The most workers at a time
     parallelism: number;
     inputs?: number[][][];
@@ -36,7 +37,6 @@ interface CallSiteArgs extends ExtensionArgs {
 interface TableCallArgs extends ExtensionArgs {
     name: string;
     arguments: TableArgument[];
-    settings: Record<string, string>;
     /// The most workers at a time
     parallelism: number;
 }
@@ -62,7 +62,7 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
                 engine,
                 args.name,
                 args.scalar ?? false,
-                args.settings,
+                args.arguments ?? [],
                 args.parallelism,
                 args.inputs ?? [],
             );
@@ -70,11 +70,11 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         });
     },
 
-    /// A table function with strings or external sources as arguments and string settings; returns the rows as text.
+    /// A table function with strings or external sources as arguments; returns the rows as text.
     runTableCall(args: TableCallArgs) {
         return withEngine(args, async engine => {
-            const { name, arguments: values, settings, parallelism } = args;
-            return await host.runTableCall(engine, name, values, settings, parallelism);
+            const { name, arguments: values, parallelism } = args;
+            return await host.runTableCall(engine, name, values, parallelism);
         });
     },
 

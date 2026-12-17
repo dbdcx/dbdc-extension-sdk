@@ -37,25 +37,25 @@ rust_binary(
 TEST_EXTENSIONS = [
     "//packages/dbdcx-test-extensions/" + extension
     for extension in [
+        "arguments",
         "external_sources",
         "inputs",
         "lifecycle",
         "logging",
         "preemption",
         "scheduler",
-        "settings",
         "simple",
     ]
 ] + [
     "//packages/dbdcx-test-extensions/cpp:" + extension
     for extension in [
+        "arguments",
         "external_sources",
         "inputs",
         "lifecycle",
         "logging",
         "preemption",
         "scheduler",
-        "settings",
         "simple",
     ]
 ]
