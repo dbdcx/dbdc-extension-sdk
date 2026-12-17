@@ -23,6 +23,7 @@ rust_test(
     name = "unit_test",
     crate = ":dbdcx_manifest",
     deps = [
+        "@crates//:serde_json",
         "@crates//:wasm-encoder",
         "@crates//:wit-component",
         "@crates//:wit-parser",

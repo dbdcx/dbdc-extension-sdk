@@ -1,12 +1,16 @@
 //! The manifest of an extension:
 //!
-//! - `manifest embed <dbdcx.yaml> <component> <output>` writes the manifest into the component, after checking it and
-//!   that its functions are those that the extension registers. `dbdcx_rust` and `dbdcx_cc` run it.
-//! - `manifest print <extension>` prints the manifest of an extension as JSON, with the version of its contract.
+//! - `manifest embed <dbdcx.yaml> <component> <output>` writes the manifest into the component, with the files of its
+//!   logo next to `dbdcx.yaml`, after checking it and that its functions are those that the extension registers.
+//!   `dbdcx_rust` and `dbdcx_cc` run it.
+//! - `manifest print <extension>` prints the manifest of an extension as JSON, with the version of its contract and
+//!   the images of its logo as data URLs.
 //! - `manifest package <directory> [--tag <tag>] <target>=<file>…` writes the files of a release of an extension into
 //!   the directory, `<name>-<target>.wasm`, after checking that the variants have the
 //!   same manifest and the memory of their target, and that the tag is `v<version>` of the manifest. The workflow of
 //!   extensions runs it (.github/workflows/extension.yml).
+
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use dbdcx_manifest::{Manifest, embed, package, read};
@@ -27,7 +31,17 @@ fn main() -> Result<()> {
     match arguments.as_slice() {
         [command, manifest, component, output] if command == "embed" => {
             let yaml = std::fs::read_to_string(manifest).with_context(|| manifest.clone())?;
-            let parsed = Manifest::parse(&yaml).with_context(|| manifest.clone())?;
+            let directory = Path::new(manifest).parent().unwrap_or(Path::new(""));
+            let parsed = Manifest::parse(&yaml, |file| {
+                let path = directory.join(file);
+                std::fs::read(&path).with_context(|| {
+                    format!(
+                        "{}: with Bazel, the file must be one of the logos of the rule",
+                        path.display()
+                    )
+                })
+            })
+            .with_context(|| manifest.clone())?;
             let embedded =
                 embed(&parsed, &read_file(component)?).with_context(|| format!("{component} with {manifest}"))?;
             std::fs::write(output, embedded).with_context(|| output.clone())

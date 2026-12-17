@@ -2,8 +2,8 @@
 
 `dbdcx_rust` builds a `rust_shared_library` for the platform //bazel/platforms:wasm32_wasip1, `dbdcx_cc` a `cc_binary`
 for //bazel/platforms:wasm32_wasip1_cc. Both link an explicit memory maximum (runtime contract), and pack the module into
-the component `<name>.wasm` with wasm-tools and the manifest of `dbdcx.yaml` (runtime contract, Artifact). BUILD files load
-them from defs.bzl.
+the component `<name>.wasm` with wasm-tools and the manifest of `dbdcx.yaml` and its logo (runtime contract, Artifact).
+BUILD files load them from defs.bzl.
 """
 
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -94,7 +94,7 @@ def _pack(ctx):
     ctx.actions.run(
         executable = ctx.executable._manifest,
         arguments = ["embed", ctx.file.manifest.path, component.path, output.path],
-        inputs = [ctx.file.manifest, component],
+        inputs = [ctx.file.manifest, component] + ctx.files.logos,
         outputs = [output],
         mnemonic = "DbdcxManifest",
         progress_message = "Writing the manifest into %{output}",
@@ -109,7 +109,11 @@ _PACK_ATTRS = {
     "manifest": attr.label(
         mandatory = True,
         allow_single_file = [".yaml"],
-        doc = "The manifest of the extension, dbdcx.yaml: name, title, description, version, functions, examples",
+        doc = "The manifest of the extension, dbdcx.yaml: name, title, description, version, functions, examples, logo",
+    ),
+    "logos": attr.label_list(
+        allow_files = [".svg", ".png"],
+        doc = "The files of the logo that dbdcx.yaml names, next to it or below it",
     ),
     "_manifest": attr.label(default = _MANIFEST, executable = True, cfg = "exec"),
     "_wasm_tools": attr.label(default = _WASM_TOOLS, executable = True, cfg = "exec"),
@@ -148,12 +152,18 @@ cc_extension = rule(
     ),
 )
 
+def _logos(logos):
+    if logos == None:
+        return native.glob(["logo*.svg", "logo*.png"], allow_empty = True)
+    return logos
+
 def dbdcx_rust(
         name,
         srcs,
         deps = [],
         crate_name = None,
         manifest = "dbdcx.yaml",
+        logos = None,
         max_memory_bytes = 64 * 1024 * 1024,
         visibility = None,
         split_debug = False,
@@ -164,6 +174,7 @@ def dbdcx_rust(
         name: The name of the extension; the library is `<name>_library`
         srcs: The Rust sources
         manifest: The manifest of the extension, written into its file; its functions are those of `dbdcx::export!`
+        logos: The files of the logo that the manifest names, by default `logo*.svg` and `logo*.png` of the package
         deps: Rust dependencies besides dbdcx
         crate_name: The crate name, by default the name with `_` for `-`
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
@@ -185,6 +196,7 @@ def dbdcx_rust(
         name = name,
         library = ":" + name + "_library",
         manifest = manifest,
+        logos = _logos(logos),
         strip_tool = Label("//bazel:wasi_strip") if split_debug else None,
         visibility = visibility,
     )
@@ -194,6 +206,7 @@ def dbdcx_cc(
         srcs,
         deps = [],
         manifest = "dbdcx.yaml",
+        logos = None,
         max_memory_bytes = 64 * 1024 * 1024,
         visibility = None,
         split_debug = False,
@@ -205,6 +218,7 @@ def dbdcx_cc(
         srcs: The C++ sources
         manifest: The manifest of the extension, written into its file; its functions are those of `DBDCX_SCALAR` and
             `DBDCX_TABLE`
+        logos: The files of the logo that the manifest names, by default `logo*.svg` and `logo*.png` of the package
         deps: C++ dependencies besides dbdcx. They are built with wasi-sdk
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
         visibility: The visibility of the extension
@@ -224,6 +238,7 @@ def dbdcx_cc(
         name = name,
         library = ":" + name + "_library",
         manifest = manifest,
+        logos = _logos(logos),
         strip_tool = Label("//bazel:wasi_strip") if split_debug else None,
         visibility = visibility,
     )

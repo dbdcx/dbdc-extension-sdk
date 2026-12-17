@@ -26,6 +26,8 @@ name: dbdcx-snowflake
 title: Snowflake
 description: Runs queries in Snowflake and reads their results.
 version: 0.3.0
+logo:
+  light_theme: logo.svg
 
 functions:
   - name: query
@@ -50,8 +52,8 @@ examples:
 The build checks it: the name of the extension, e.g. `dbdcx-snowflake`, is lowercase letters, digits, `_` and `-`,
 starting with a letter, those of functions and parameters without `-`; titles are one line of at most 100 characters,
 descriptions at most 1000; 1 to 100 functions, which are exactly those that the extension registers; at most 20
-examples of 1 to 20 statements. Nothing runs the examples: the SDK's test hosts run no SQL, so they are best
-copied from tests that run in a host.
+examples of 1 to 20 statements; the files of the logo are small, square SVG or PNG images without scripts. Nothing runs
+the examples: the SDK's test hosts run no SQL, so they are best copied from tests that run in a host.
 
 The manifest is in the file, so the attestation of the file covers it, and nothing else is published: the registry reads
 it from the files with `manifest print`, and the artifacts of a build must have the same manifest. The tag of a

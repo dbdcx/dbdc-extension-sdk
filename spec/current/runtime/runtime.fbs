@@ -88,6 +88,22 @@ table Example {
     statements: [string];
 }
 
+/// An image file.
+table Image {
+    /// "image/svg+xml" or "image/png".
+    media_type: string;
+    /// The file: at most 64 KiB, square, an SVG without scripts or a PNG of 64 to 1024 pixels on each side.
+    data: [ubyte];
+}
+
+/// The logo of an extension, which hosts show next to its title.
+table Logo {
+    /// For a light theme, on a light background.
+    light_theme: Image (required);
+    /// For a dark theme, on a dark background. Hosts use `light_theme` if it is absent.
+    dark_theme: Image;
+}
+
 /// What the host knows of an extension before it runs it.
 table Manifest {
     /// A short identifier, e.g. "dbdcx-excel": lowercase letters, digits, underscores and hyphens, starting with a
@@ -107,6 +123,8 @@ table Manifest {
     functions: [FunctionDeclaration];
     /// How users use the functions.
     examples: [Example];
+    /// Absent if the extension has none, and in manifests of contract 0.1.0.
+    logo: Logo;
 }
 
 root_type Manifest;

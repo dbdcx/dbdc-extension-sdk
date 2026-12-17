@@ -5,16 +5,17 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use arrow_schema::{DataType, Field, IntervalUnit, Schema, TimeUnit};
 use dbdcx_schemas::runtime::{
-    CapabilityT, ExampleT, FunctionDeclarationT, FunctionKind, Manifest as ManifestTable, ManifestT, ParameterKind,
-    ParameterT,
+    CapabilityT, ExampleT, FunctionDeclarationT, FunctionKind, ImageT, LogoT, Manifest as ManifestTable, ManifestT,
+    ParameterKind, ParameterT,
 };
 use serde::de::{self, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wasmparser::{Encoding, Parser, Payload};
 
 /// The custom section of the component with the `Manifest` FlatBuffer.
@@ -33,9 +34,8 @@ const WITHOUT_SIGNATURES: &str = "0.1.0";
 /// The name of the field of the result of a scalar function.
 const RESULT: &str = "result";
 
-/// The manifest, as its author writes it in `dbdcx.yaml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// The manifest of an extension, of its `dbdcx.yaml` with the files of its logo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Manifest {
     /// The id of the extension, e.g. `xlsx`
     pub name: String,
@@ -44,8 +44,115 @@ pub struct Manifest {
     /// The version of the extension, e.g. `1.2.0`; its release has the tag `v<version>`
     pub version: String,
     pub functions: Vec<Function>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<Example>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<Logo>,
+}
+
+/// The manifest as its author writes it in `dbdcx.yaml`, which names the files of the logo.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    name: String,
+    title: String,
+    description: String,
+    version: String,
+    functions: Vec<Function>,
+    #[serde(default)]
+    examples: Vec<Example>,
+    #[serde(default)]
+    logo: Option<WrittenLogo>,
+}
+
+/// The files of the logo, relative to `dbdcx.yaml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenLogo {
+    light_theme: String,
+    #[serde(default)]
+    dark_theme: Option<String>,
+}
+
+/// The logo of an extension, which hosts show next to its title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Logo {
+    /// For a light theme, on a light background
+    pub light_theme: Image,
+    /// For a dark theme, on a dark background; hosts use the one for a light theme without it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_theme: Option<Image>,
+}
+
+/// An SVG or PNG file, which `manifest print` prints as a data URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// `image/svg+xml` or `image/png`
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+const SVG: &str = "image/svg+xml";
+const PNG: &str = "image/png";
+
+/// The largest file of an image.
+const MAX_IMAGE_BYTES: usize = 64 * 1024;
+
+/// The sides of a PNG, in pixels.
+const PNG_PIXELS: std::ops::RangeInclusive<u32> = 64..=1024;
+
+impl Image {
+    /// The image as a data URL, e.g. for `<img src>`.
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.media_type, base64(&self.data))
+    }
+
+    /// Lists what is wrong with the image: its size, and an SVG with scripts or a PNG that is not square.
+    fn check(&self, problems: &mut Vec<String>, what: &str) {
+        if self.data.len() > MAX_IMAGE_BYTES {
+            problems.push(format!("{what} has {} bytes, not at most 64 KiB", self.data.len()));
+        }
+        match self.media_type.as_str() {
+            SVG => match std::str::from_utf8(&self.data) {
+                Ok(text) if text.contains("<svg") => {
+                    if has_script(text) {
+                        problems.push(format!(
+                            "{what} is an SVG with a script, a javascript: URL or an event attribute such as onload"
+                        ));
+                    }
+                }
+                _ => problems.push(format!("{what} is no SVG")),
+            },
+            PNG => match png_size(&self.data) {
+                Some((width, height)) if width == height && PNG_PIXELS.contains(&width) => {}
+                Some((width, height)) => problems.push(format!(
+                    "{what} is a PNG of {width}x{height} pixels, not square with 64 to 1024 on each side"
+                )),
+                None => problems.push(format!("{what} is no PNG")),
+            },
+            other => problems.push(format!("{what} is of the media type {other:?}, not {SVG} or {PNG}")),
+        }
+    }
+
+    fn encode(&self) -> ImageT {
+        let mut image = ImageT::default();
+        image.media_type = Some(self.media_type.clone());
+        image.data = Some(self.data.clone());
+        image
+    }
+
+    fn decode(image: ImageT) -> Image {
+        Image {
+            media_type: image.media_type.unwrap_or_default(),
+            data: image.data.unwrap_or_default(),
+        }
+    }
+}
+
+impl Serialize for Image {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.data_url())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
@@ -461,8 +568,43 @@ impl Manifest {
     /// The manifest of `dbdcx.yaml`, valid. Its values are strings as written, also e.g. `0.10` or `yes`, as serde
     /// asks for strings. Descriptions and statements lose trailing whitespace and the blank lines around them, e.g. the
     /// final newline of a block scalar (`|` or `>`), which already has no indentation of its own.
-    pub fn parse(yaml: &str) -> Result<Manifest> {
-        let mut manifest: Manifest = serde_saphyr::from_str(yaml)?;
+    ///
+    /// `file` reads a file of the logo by its path relative to `dbdcx.yaml`, in its directory or below.
+    pub fn parse(yaml: &str, mut file: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Manifest> {
+        let written: Written = serde_saphyr::from_str(yaml)?;
+        let mut image = |path: String| -> Result<Image> {
+            let media_type = match path.rsplit_once('.') {
+                Some((_, "svg")) => SVG,
+                Some((_, "png")) => PNG,
+                _ => bail!("the logo {path:?} is no .svg or .png file"),
+            };
+            let relative = Path::new(&path)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
+            if !relative {
+                bail!("the logo {path:?} is not in the directory of dbdcx.yaml or below it");
+            }
+            Ok(Image {
+                media_type: media_type.to_string(),
+                data: file(&path).with_context(|| format!("the logo {path}"))?,
+            })
+        };
+        let logo = match written.logo {
+            Some(logo) => Some(Logo {
+                light_theme: image(logo.light_theme)?,
+                dark_theme: logo.dark_theme.map(&mut image).transpose()?,
+            }),
+            None => None,
+        };
+        let mut manifest = Manifest {
+            name: written.name,
+            title: written.title,
+            description: written.description,
+            version: written.version,
+            functions: written.functions,
+            examples: written.examples,
+            logo,
+        };
         manifest.description = tidy(&manifest.description);
         for function in &mut manifest.functions {
             function.description = tidy(&function.description);
@@ -508,6 +650,12 @@ impl Manifest {
                 problems.push(format!("{name} is declared twice"));
             }
             function.check_signature(&mut problems, &name, signatures);
+        }
+        if let Some(logo) = &self.logo {
+            logo.light_theme.check(&mut problems, "the logo for a light theme");
+            if let Some(dark_theme) = &logo.dark_theme {
+                dark_theme.check(&mut problems, "the logo for a dark theme");
+            }
         }
         if self.examples.len() > 20 {
             problems.push(format!("it has {} examples, not at most 20", self.examples.len()));
@@ -609,6 +757,12 @@ impl Manifest {
         }
         manifest.functions = Some(functions);
         manifest.examples = Some(examples);
+        manifest.logo = self.logo.as_ref().map(|logo| {
+            let mut table = LogoT::default();
+            table.light_theme = Box::new(logo.light_theme.encode());
+            table.dark_theme = logo.dark_theme.as_ref().map(|image| Box::new(image.encode()));
+            Box::new(table)
+        });
         let mut builder = flatbuffers::FlatBufferBuilder::new();
         let root = manifest.pack(&mut builder);
         builder.finish(root, None);
@@ -684,6 +838,10 @@ impl Manifest {
             version: manifest.version.unwrap_or_default(),
             functions: declared,
             examples,
+            logo: manifest.logo.map(|logo| Logo {
+                light_theme: Image::decode(*logo.light_theme),
+                dark_theme: logo.dark_theme.map(|image| Image::decode(*image)),
+            }),
         };
         manifest.check(contract != WITHOUT_SIGNATURES)?;
         Ok((manifest, contract))
@@ -994,6 +1152,54 @@ fn is_version(version: &str) -> bool {
         })
 }
 
+/// Whether an SVG may run JavaScript where a browser shows it as a document: a script, a `javascript:` URL, or an
+/// event attribute such as `onload`. In `<img>` nothing of it runs, but a link to the file opens it as a document.
+fn has_script(svg: &str) -> bool {
+    let svg = svg.to_ascii_lowercase();
+    if svg.contains("<script") || svg.contains("javascript:") {
+        return true;
+    }
+    let bytes = svg.as_bytes();
+    (1..bytes.len()).any(|start| {
+        if !bytes[start - 1].is_ascii_whitespace() || !svg[start..].starts_with("on") {
+            return false;
+        }
+        let rest = &svg[start + 2..];
+        let name = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        name > 0 && rest[name..].trim_start().starts_with('=')
+    })
+}
+
+/// The width and the height of a PNG, from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if png.len() < 24 || !png.starts_with(SIGNATURE) || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let number = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    Some((number(16), number(20)))
+}
+
+/// Base64 with padding (RFC 4648).
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let bits = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |bits, (index, byte)| bits | u32::from(*byte) << (16 - 8 * index));
+        for index in 0..4 {
+            text.push(if index <= chunk.len() {
+                char::from(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1053,6 +1259,122 @@ examples:
       - SELECT 2
 "#;
 
+    /// The manifest of a `dbdcx.yaml` that names no files.
+    fn parse(yaml: &str) -> Result<Manifest> {
+        Manifest::parse(yaml, |path| bail!("no file {path}"))
+    }
+
+    const SVG_LOGO: &str =
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>"#;
+
+    /// The header of a PNG, which is all that the manifest reads of one.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(width.to_be_bytes());
+        png.extend(height.to_be_bytes());
+        png.extend([8, 6, 0, 0, 0]);
+        png
+    }
+
+    /// The manifest with a logo of files.
+    fn with_logo(logo: &str, files: &[(&str, Vec<u8>)]) -> Result<Manifest> {
+        Manifest::parse(&format!("{MANIFEST}{logo}"), |path| {
+            files
+                .iter()
+                .find(|(name, _)| *name == path)
+                .map(|(_, data)| data.clone())
+                .with_context(|| format!("no file {path}"))
+        })
+    }
+
+    #[test]
+    fn logos_are_files_next_to_the_manifest() -> Result<()> {
+        let logo = "logo:\n  light_theme: logo.svg\n  dark_theme: ./dark/logo.png\n";
+        let manifest = with_logo(
+            logo,
+            &[("logo.svg", SVG_LOGO.into()), ("./dark/logo.png", png(128, 128))],
+        )?;
+        let printed = serde_json::to_value(&manifest)?;
+        assert_eq!(
+            printed["logo"]["light_theme"],
+            format!("data:image/svg+xml;base64,{}", base64(SVG_LOGO.as_bytes()))
+        );
+        assert!(
+            printed["logo"]["dark_theme"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,iVBORw0KGgo")
+        );
+        let encoded = manifest.encode("0.2.0")?;
+        assert_eq!(Manifest::decode(&encoded)?.0, manifest);
+        // Without a logo, and without one for a dark theme
+        assert_eq!(parse(MANIFEST)?.logo, None);
+        let light = with_logo("logo:\n  light_theme: logo.svg\n", &[("logo.svg", SVG_LOGO.into())])?;
+        assert_eq!(light.logo.as_ref().unwrap().dark_theme, None);
+        assert_eq!(Manifest::decode(&light.encode("0.2.0")?)?.0, light);
+        let error = format!("{:#}", with_logo("logo:\n  dark_theme: logo.svg\n", &[]).unwrap_err());
+        assert!(error.contains("light_theme"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn logos_follow_the_rules() {
+        let error = |logo: &str, files: &[(&str, Vec<u8>)]| format!("{:#}", with_logo(logo, files).unwrap_err());
+        let light = |path: &str| format!("logo:\n  light_theme: {path}\n");
+        assert!(error(&light("logo.svg"), &[]).contains("no file logo.svg"));
+        assert!(error(&light("logo.gif"), &[]).contains("no .svg or .png"));
+        for path in ["../logo.svg", "/logo.svg"] {
+            assert!(
+                error(&light(path), &[]).contains("not in the directory of dbdcx.yaml"),
+                "{path}"
+            );
+        }
+        let problems = [
+            ("logo.svg", b"<html></html>".to_vec(), "is no SVG"),
+            ("logo.svg", vec![b' '; 70000], "70000 bytes"),
+            (
+                "logo.svg",
+                r#"<svg><script>alert(1)</script></svg>"#.into(),
+                "with a script",
+            ),
+            ("logo.svg", r#"<svg onload="alert(1)"></svg>"#.into(), "with a script"),
+            (
+                "logo.svg",
+                "<svg>\n<a href='JavaScript:alert(1)'/></svg>".into(),
+                "with a script",
+            ),
+            ("logo.png", SVG_LOGO.into(), "is no PNG"),
+            ("logo.png", png(64, 32), "64x32 pixels"),
+            ("logo.png", png(32, 32), "32x32 pixels"),
+        ];
+        for (path, data, problem) in problems {
+            let error = error(&light(path), &[(path, data)]);
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+        // Words that begin with "on" are no event attributes
+        assert!(
+            with_logo(
+                &light("logo.svg"),
+                &[("logo.svg", "<svg><text>one online</text></svg>".into())]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn base64_of_rfc_4648() {
+        for (data, text) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(data.as_bytes()), text);
+        }
+    }
+
     /// A code module that registers functions.
     fn module(registered: &str) -> Vec<u8> {
         let mut module = wasm_encoder::Module::new();
@@ -1065,7 +1387,7 @@ examples:
 
     #[test]
     fn statements_keep_only_their_own_indentation() -> Result<()> {
-        let manifest = Manifest::parse(MANIFEST)?;
+        let manifest = parse(MANIFEST)?;
         assert_eq!(
             manifest.examples[0].statements,
             ["SELECT *\nFROM read_sheet('a.xlsx')\n  WHERE true"]
@@ -1076,32 +1398,26 @@ examples:
     #[test]
     fn values_are_strings_as_written() -> Result<()> {
         // A YAML reader that guesses types makes 1.10 a number and yes a boolean
-        let manifest = Manifest::parse(
+        let manifest = parse(
             &MANIFEST
                 .replace("version: 1.2.0", "version: 1.10.0")
                 .replace("title: Sheets", "title: yes"),
         )?;
         assert_eq!((manifest.version.as_str(), manifest.title.as_str()), ("1.10.0", "yes"));
-        let error = format!(
-            "{:#}",
-            Manifest::parse(&format!("{MANIFEST}name: other\n")).unwrap_err()
-        );
+        let error = format!("{:#}", parse(&format!("{MANIFEST}name: other\n")).unwrap_err());
         assert!(error.contains("duplicate"), "{error}");
         Ok(())
     }
 
     #[test]
     fn unknown_fields_are_errors() {
-        let error = format!(
-            "{:#}",
-            Manifest::parse(&format!("{MANIFEST}license: MIT\n")).unwrap_err()
-        );
+        let error = format!("{:#}", parse(&format!("{MANIFEST}license: MIT\n")).unwrap_err());
         assert!(error.contains("license"), "{error}");
     }
 
     #[test]
     fn encodes_and_decodes() -> Result<()> {
-        let manifest = Manifest::parse(MANIFEST)?;
+        let manifest = parse(MANIFEST)?;
         let encoded = manifest.encode("0.1.0")?;
         assert_eq!(Manifest::decode(&encoded)?, (manifest, "0.1.0".to_string()));
         Ok(())
@@ -1113,22 +1429,22 @@ examples:
             .replace("name: sheets", "name: Sheets")
             .replace("version: 1.2.0", "version: 1.2")
             .replace("    kind: table\n    statements", "    statements");
-        let error = format!("{:#}", Manifest::parse(&invalid).unwrap_err());
+        let error = format!("{:#}", parse(&invalid).unwrap_err());
         assert!(error.contains(r#"the name, "Sheets""#), "{error}");
         assert!(error.contains("the version"), "{error}");
         assert!(error.contains("cell is a scalar and a table function"), "{error}");
         // Names of extensions may have hyphens, those of functions not
-        assert!(Manifest::parse(&MANIFEST.replace("name: sheets", "name: dbdcx-sheets")).is_ok());
+        assert!(parse(&MANIFEST.replace("name: sheets", "name: dbdcx-sheets")).is_ok());
         let error = format!(
             "{:#}",
-            Manifest::parse(&MANIFEST.replace("name: read_sheet", "name: read-sheet")).unwrap_err()
+            parse(&MANIFEST.replace("name: read_sheet", "name: read-sheet")).unwrap_err()
         );
         assert!(error.contains(r#"a function, "read-sheet""#), "{error}");
     }
 
     #[test]
     fn types_are_arrow_fields() -> Result<()> {
-        let manifest = Manifest::parse(MANIFEST)?;
+        let manifest = parse(MANIFEST)?;
         let returns = manifest.functions[1].returns.as_ref().context("a result type")?;
         let decimal = Field::new("element", DataType::Decimal128(18, 2), true);
         assert_eq!(
@@ -1178,7 +1494,7 @@ examples:
                 "    returns:\n      name: array",
                 "    returns:\n      name: array\n      length: 3",
             );
-        let error = format!("{:#}", Manifest::parse(&invalid).unwrap_err());
+        let error = format!("{:#}", parse(&invalid).unwrap_err());
         for problem in [
             "the type of parameter sheet of table function read_sheet is no type",
             "parameter rows of scalar function cell is optional, but only scalar",
@@ -1189,19 +1505,18 @@ examples:
         }
         let error = format!(
             "{:#}",
-            Manifest::parse(&MANIFEST.replace("    returns:\n      name: array", "    other:\n      name: array"))
-                .unwrap_err()
+            parse(&MANIFEST.replace("    returns:\n      name: array", "    other:\n      name: array")).unwrap_err()
         );
         assert!(error.contains("other"), "{error}");
         let without_result = MANIFEST.replace(
             "    returns:\n      name: array\n      element: {name: numeric, precision: 18, scale: 2}\n",
             "",
         );
-        let error = format!("{:#}", Manifest::parse(&without_result).unwrap_err());
+        let error = format!("{:#}", parse(&without_result).unwrap_err());
         assert!(error.contains("scalar function cell has no result type"), "{error}");
         // Manifests of contract 0.1.0 have no signatures
         let manifest = Manifest {
-            functions: Manifest::parse(MANIFEST)
+            functions: parse(MANIFEST)
                 .unwrap()
                 .functions
                 .into_iter()
@@ -1211,21 +1526,21 @@ examples:
                     ..function
                 })
                 .collect(),
-            ..Manifest::parse(MANIFEST).unwrap()
+            ..parse(MANIFEST).unwrap()
         };
         let encoded = manifest.encode("0.1.0").unwrap();
         assert_eq!(Manifest::decode(&encoded).unwrap().0, manifest);
         assert!(Manifest::decode(&manifest.encode("0.2.0").unwrap()).is_err());
         let error = format!(
             "{:#}",
-            Manifest::parse(&MANIFEST.replace("    parameters: []\n", "")).unwrap_err()
+            parse(&MANIFEST.replace("    parameters: []\n", "")).unwrap_err()
         );
         assert!(error.contains("parameters"), "{error}");
     }
 
     #[test]
     fn functions_are_those_registered() -> Result<()> {
-        let manifest = Manifest::parse(MANIFEST)?;
+        let manifest = parse(MANIFEST)?;
         check_registrations(&manifest, &module("table read_sheet\nscalar cell\n\0table cell\n\0"))?;
         let error = format!(
             "{:#}",
@@ -1275,7 +1590,7 @@ examples:
             false,
         )?;
         let component = wit_component::ComponentEncoder::default().module(&module)?.encode()?;
-        let manifest = Manifest::parse(
+        let manifest = parse(
             r#"
 name: sheets
 title: Sheets

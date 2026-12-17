@@ -53,6 +53,9 @@ title: Excel Files
 description: >
   Reads the sheets of Excel files. A long description is a folded block, whose lines YAML joins with spaces.
 version: 0.3.0
+logo:
+  light_theme: logo.svg
+  dark_theme: logo-dark.svg
 
 functions:
   - name: read_xlsx
@@ -117,6 +120,13 @@ manifest has its Arrow field (functions contract, Types And Values), nullable, n
 
 Types of more kinds, e.g. structs, will be maps with attributes of their own. `manifest print` writes every type as a
 map.
+
+The `logo` is optional: images that hosts show next to the title, `light_theme` on a light background and, optionally,
+`dark_theme` on a dark one, for which hosts otherwise take `light_theme`. They are files next to `dbdcx.yaml` or below
+it, which the manifest carries: an SVG or a PNG of at most 64 KiB, square. A PNG has 64 to 1024 pixels on each side.
+An SVG has no scripts, `javascript:` URLs or event attributes such as `onload`, which would run where a link opens the
+file. The rules pass the files `logo*.svg` and `logo*.png` of the package to the manifest tool, or those of `logos`.
+`manifest print` writes them as data URLs.
 
 An example names the `kind` of its function only if a scalar and a table function have its name. Every value is a
 string as written: the manifest tool asks for strings, so `version: 0.10.0` or `title: yes` need no quotes, as they
