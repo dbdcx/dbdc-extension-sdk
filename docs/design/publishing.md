@@ -9,7 +9,7 @@ tag v0.3.0 or push to main ──► extension.yml: test, build, package, attest
                                the files of every target, an attestation of GitHub (Sigstore)
                                     │
                                     ▼
-registry: a pull request adds the build to extensions/dbdcx-snowflake.yaml, with its channel and commit and the URLs
+registry: a pull request adds the build to extensions/snowflake.yaml, with its channel and commit and the URLs
           and digests of the files; the check verifies them, a maintainer merges
                                     │ publish: digests, attestations, manifests
                                     ▼
@@ -22,7 +22,7 @@ Every file of an extension carries its manifest: the custom section `dbdcx-manif
 `dbdcx.yaml` in the repository of the extension ([packaging](packaging.md)):
 
 ```yaml
-name: dbdcx-snowflake
+name: snowflake
 title: Snowflake
 description: Runs queries in Snowflake and reads their results.
 version: 0.3.0
@@ -49,7 +49,7 @@ examples:
         FROM query('SELECT * FROM orders LIMIT 10', 'https://myorg-myaccount.snowflakecomputing.com')
 ```
 
-The build checks it: the name of the extension, e.g. `dbdcx-snowflake`, is lowercase letters, digits, `_` and `-`,
+The build checks it: the name of the extension, e.g. `snowflake`, is lowercase letters, digits, `_` and `-`,
 starting with a letter, those of functions and parameters without `-`; titles are one line of at most 100 characters,
 descriptions at most 1000; 1 to 100 functions, which are exactly those that the extension registers; at most 20
 examples of 1 to 20 statements; the files of the logo are small, square SVG or PNG images without scripts. Nothing runs
@@ -74,7 +74,7 @@ The registry takes only targets that it knows, because hosts have to know them t
 
 The SDK has the workflow of extensions, `.github/workflows/extension.yml`, which their repositories call with the commit
 of the SDK in their `MODULE.bazel`. It tests the repository, builds the extension with `-c opt`, and makes the files of
-a release with `manifest package`: `<name>-<target>.wasm`, e.g. `dbdcx-snowflake-wasm32-wasip1.wasm`, so a file
+a release with `manifest package`: `<name>-<target>.wasm`, e.g. `snowflake-wasm32-wasip1.wasm`, so a file
 says what it is without its URL. The artifacts must have the same manifest and the memory of their target. The names
 have no version, so `releases/latest/download/<file>` is always the newest, and native hosts can download a release
 from its URL.
@@ -172,7 +172,7 @@ repository and commit built the file, and its maintainers, who decide which repo
 attestation without the registry, naming the workflow of the SDK, which signs the attestations of releases:
 
 ```
-gh attestation verify dbdcx-snowflake-wasm32-wasip1.wasm --repo dbdcx/dbdcx-snowflake \
+gh attestation verify snowflake-wasm32-wasip1.wasm --repo dbdcx/dbdcx-snowflake \
     --signer-workflow dbdcx/dbdc-extension-sdk/.github/workflows/extension.yml
 ```
 

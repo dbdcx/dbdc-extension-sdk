@@ -106,7 +106,7 @@ table Logo {
 
 /// What the host knows of an extension before it runs it.
 table Manifest {
-    /// A short identifier, e.g. "dbdcx-excel": lowercase letters, digits, underscores and hyphens, starting with a
+    /// A short identifier, e.g. "excel": lowercase letters, digits, underscores and hyphens, starting with a
     /// letter and not ending with a hyphen.
     id: string;
     /// What users see, e.g. "Excel Files".

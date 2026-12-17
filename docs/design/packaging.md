@@ -48,7 +48,7 @@ dbdcx.yaml ───────────────────────
 `dbdcx.yaml` of an extension:
 
 ```yaml
-name: dbdcx-excel
+name: excel
 title: Excel Files
 description: >
   Reads the sheets of Excel files. A long description is a folded block, whose lines YAML joins with spaces.
