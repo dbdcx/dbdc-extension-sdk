@@ -166,6 +166,20 @@ async def probe(table, worker):
   do, e.g. starts downloads and hands each over as it begins, while workers decode the ones before.
 - **Scalar functions** have the same shape: one task, whose workers answer each batch of arguments with one column.
 
+### Query Federation
+
+A table function such as `remote_query` can act as a federation driver. It takes SQL as its first argument,
+executes it on a remote system and returns the rows to the host. The function runs the query the same way
+whether the user wrote the SQL or the host generated it.
+
+To generate SQL, the host asks the function's planner to describe remote tables and queries. The planner returns
+the output schema, the SQL dialect and, for a table, its resolved name. The host can then ask the remote system
+to join two tables and transfer only the result.
+
+See the [C++](packages/dbdcx-test-extensions/cpp/federation.cc) and
+[Rust](packages/dbdcx-test-extensions/federation/src/lib.rs) examples and the
+[draft contract](docs/contract/functions/federation.md).
+
 ## Build And Test
 
 The repository builds with [Bazel](https://bazel.build), which downloads the toolchains and the browsers. On Linux it

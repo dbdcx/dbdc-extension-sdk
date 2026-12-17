@@ -154,6 +154,19 @@ describe('the host module', () => {
         assert(String(missing).includes('the setting token is not set'), `a setting that is not set: ${missing}`);
     });
 
+    it('calls a federation-capable table function with ordinary SQL', async () => {
+        const result = await host.run<{ rows: string[][] }>('runTableCall', {
+            extension: extension('federation'),
+            base,
+            instances: 1,
+            name: 'remote_query',
+            arguments: ['SELECT text FROM customers'],
+            settings: { database: 'sales' },
+            parallelism: 1,
+        });
+        assertEqual(result.rows, [['sales | SELECT text FROM customers | 0']], 'the direct call');
+    });
+
     it('keeps what the extension logs', async () => {
         const run = await host.run<RunSummary>('runTableCall', {
             extension: extension('logging'),

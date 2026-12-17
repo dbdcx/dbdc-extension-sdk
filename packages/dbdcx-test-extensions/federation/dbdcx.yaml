@@ -1,0 +1,13 @@
+name: federation
+title: "Test: query federation"
+description: A table function that describes remote tables and runs SQL.
+version: 0.1.0
+
+settings:
+  - name: database
+    description: The database in which to resolve tables and run queries.
+
+functions:
+  - name: remote_query
+    kind: table
+    description: Returns the database, SQL and size of the expected schema in bytes.

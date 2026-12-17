@@ -1,6 +1,6 @@
-// The documents of the functions capability of dbdcx 0.1.0: `Metadata`, which the host writes, and `Description`, which
+// The documents of the functions capability of dbdcx 0.2.0-draft: `Metadata`, which the host writes, and `Description`, which
 // the extension writes. Their functions pass them as buffers (functions.wit). Types and values are Arrow.
-// Normative description: docs/contract/functions/v0.1.0.md
+// Base contract: docs/contract/functions/v0.1.0.md. Draft additions: README.md#query-federation.
 
 include "../runtime/runtime.fbs";
 
@@ -123,6 +123,12 @@ table Argument {
     data: ArgumentData;
 }
 
+/// Ask a table function to describe a remote table in place of its ordinary SQL argument.
+table FederationMetadata {
+    /// Unquoted name components. The table component must be nonempty.
+    table_name: QualifiedName (required);
+}
+
 /// What the host tells the planner and the executor about one call of a function.
 table Metadata {
     /// Selector of the implementation among the functions of its kind; may differ from the SQL name.
@@ -139,6 +145,8 @@ table Metadata {
     settings: [dbdcx.runtime.Setting];
     /// For an `executor` only: `Description.plan_data` of the call, unchanged. Absent if it had none.
     plan_data: [ubyte];
+    /// Only for table discovery. Queries, including the final SQL, use ordinary arguments.
+    federation: FederationMetadata;
 }
 
 root_type Metadata;
@@ -197,6 +205,14 @@ enum ProgressUnit : ubyte {
     Items,
 }
 
+/// A table function that can execute SQL composed by the host. Several sources can share one execution.
+table FederationDescription {
+    /// The SQL dialect in which the host can render the query.
+    dialect: string (required);
+    /// Only for table discovery. The resolved name to use in SQL, before quoting.
+    qualified_name: QualifiedName;
+}
+
 /// The result of `planner.describe`: what the host needs to plan one call of a function.
 table Description {
     /// Schema-only Arrow IPC stream of the output.
@@ -211,4 +227,6 @@ table Description {
     plan_data: [ubyte];
     /// What `report.progress` and `report.estimated-total` count.
     progress: ProgressUnit;
+    /// The schema may carry the source type of each column in its Arrow field metadata (dbdcx:native_type).
+    federation: FederationDescription;
 }

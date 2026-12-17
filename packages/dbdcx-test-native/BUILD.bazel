@@ -10,6 +10,7 @@ EXTENSIONS = {
         "scheduler",
     ],
     "external_sources": ["external_sources"],
+    "federation": ["federation"],
     "inputs": ["inputs"],
     "lifecycle": ["lifecycle"],
     "logging": ["logging"],
@@ -83,6 +84,7 @@ rust_test(
     for test in [
         "cancellation",
         "external_sources",
+        "federation",
         "inputs",
         "lifecycle",
         "logging",
@@ -118,6 +120,7 @@ clippy_test(deps = [
     ":client_test",
     ":dbdcx_test_native",
     ":external_sources_test",
+    ":federation_test",
     ":inputs_test",
     ":lifecycle_test",
     ":logging_test",

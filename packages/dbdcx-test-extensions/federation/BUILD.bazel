@@ -1,0 +1,19 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+# A table function that describes remote tables and runs SQL
+dbdcx_rust(
+    name = "federation",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_federation",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/dbdcx-test-extensions/common",
+        "@crates//:arrow-schema",
+    ],
+)
+
+rustfmt_test()
+
+# The manifest, which the extension in C++ has too
+exports_files(["dbdcx.yaml"])
