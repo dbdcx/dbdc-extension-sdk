@@ -30,6 +30,11 @@ use crate::{Create, Engine, Error, Handle, HttpRequest, HttpResponse, Imports, R
 /// Sends HTTP requests: a mock natively, `fetch` in a browser.
 pub trait Transport {
     fn send(&self, request: HttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse>>>;
+
+    /// A fixture host can reject an unmatched request before the extension resumes.
+    fn dispatch(&self, request: HttpRequest) -> Result<Pin<Box<dyn Future<Output = HttpResponse>>>> {
+        Ok(self.send(request))
+    }
 }
 
 /// What a call site runs on: the instances of the runtime, the functions that they import, and how HTTP requests are
@@ -245,9 +250,50 @@ pub async fn run_call_site(host: Host<'_>, metadata: &[u8], options: &Options) -
 /// Describes a call.
 pub async fn plan_call_site(host: Host<'_>, metadata: &[u8], options: &Options) -> Result<Description> {
     let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
+    describe(host, metadata, options, &()).await
+}
+
+/// Plan and execute with complete argument metadata. The observer can stop execution before a worker resumes.
+pub async fn run_with_metadata(
+    host: Host<'_>,
+    metadata: Vec<u8>,
+    options: &Options,
+    observer: &dyn Observer,
+) -> Result<Run> {
+    let description = describe(host, metadata.clone(), options, observer).await?;
+    run_with_plan(host, description, &metadata, options, observer).await
+}
+
+/// Events delivered on the scheduler thread, outside the host table locks.
+pub trait Observer {
+    fn event(&self, _event: ExecutionEvent<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl Observer for () {}
+
+#[derive(Debug)]
+pub enum ExecutionEvent<'a> {
+    Describe,
+    Run,
+    Resume(usize),
+    Task,
+    Worker(usize),
+    Generator,
+    Waiting(usize, &'a [Wait]),
+    Output(usize, &'a [u8]),
+}
+
+async fn describe(
+    host: Host<'_>,
+    metadata: Vec<u8>,
+    options: &Options,
+    observer: &dyn Observer,
+) -> Result<Description> {
     host.imports.execution()?.begin(Phase::Planning);
     let mut run = Run::default();
-    let description = execute(host, options, Next::Describe(metadata), &mut run).await?;
+    let description = execute(host, options, Next::Describe(metadata), &mut run, observer).await?;
     let description = description.ok_or_else(|| Error::new("the call has no description"))?;
     let mut description = functions::parse_description(&description)?;
     if options.kind == Kind::Scalar && description.inputs.is_empty() {
@@ -262,6 +308,17 @@ pub async fn plan_call_site(host: Host<'_>, metadata: &[u8], options: &Options) 
 
 /// Runs a planned call site to completion, possibly long after it was planned, with its plan data.
 pub async fn run_planned(host: Host<'_>, description: Description, metadata: &[u8], options: &Options) -> Result<Run> {
+    let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
+    run_with_plan(host, description, &metadata, options, &()).await
+}
+
+async fn run_with_plan(
+    host: Host<'_>,
+    description: Description,
+    metadata: &[u8],
+    options: &Options,
+    observer: &dyn Observer,
+) -> Result<Run> {
     if description.inputs.len() != options.inputs.len() {
         return Err(Error::new(format!(
             "the call has {} table inputs, its description {}",
@@ -269,8 +326,7 @@ pub async fn run_planned(host: Host<'_>, description: Description, metadata: &[u
             description.inputs.len()
         )));
     }
-    let metadata = functions::with_inputs(metadata, options.kind, options.inputs.len())?;
-    let metadata = functions::with_plan_data(&metadata, description.plan_data.as_deref())?;
+    let metadata = functions::with_plan_data(metadata, description.plan_data.as_deref())?;
     let scalar = options.kind == Kind::Scalar;
     let inputs = description.inputs.iter().copied().zip(options.inputs.iter().cloned());
     host.imports.execution()?.begin(Phase::Running {
@@ -281,7 +337,7 @@ pub async fn run_planned(host: Host<'_>, description: Description, metadata: &[u
         description,
         ..Run::default()
     };
-    execute(host, options, Next::Run(metadata), &mut run).await?;
+    execute(host, options, Next::Run(metadata), &mut run, observer).await?;
     host.imports.execution()?.end()?;
     if scalar {
         check_rows(&run.outputs, &options.inputs)?;
@@ -308,7 +364,13 @@ fn check_rows(outputs: &[Vec<u8>], inputs: &[Vec<Vec<u8>>]) -> Result<()> {
 }
 
 /// Runs the first call on instance 0, and all tasks that it returns; returns its result.
-async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) -> Result<Option<Vec<u8>>> {
+async fn execute(
+    host: Host<'_>,
+    options: &Options,
+    first: Next,
+    run: &mut Run,
+    observer: &dyn Observer,
+) -> Result<Option<Vec<u8>>> {
     let instances = host.engine.instances();
     let most_workers = options.parallelism.max(1);
     let mut first = Some(first);
@@ -347,6 +409,13 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                 None
             };
             if let Some(next) = next {
+                match &next {
+                    Next::Worker(_) => observer.event(ExecutionEvent::Worker(instance))?,
+                    Next::MorselGenerator(_) => observer.event(ExecutionEvent::Generator)?,
+                    Next::Describe(_) => observer.event(ExecutionEvent::Describe)?,
+                    Next::Run(_) => observer.event(ExecutionEvent::Run)?,
+                    Next::Resume(_) => observer.event(ExecutionEvent::Resume(instance))?,
+                }
                 idle[instance] = false;
                 let host = &host;
                 running.push(Box::pin(async move { host.run_next(options, instance, next).await }));
@@ -377,9 +446,18 @@ async fn execute(host: Host<'_>, options: &Options, first: Next, run: &mut Run) 
                 let returned = returned?;
                 idle[returned.instance] = true;
                 // Send the requests that the call started; they run while other calls do
-                for (id, request) in host.imports.http()?.take_started() {
-                    let response = host.transport.send(request);
+                let started = host.imports.http()?.take_started();
+                for (id, request) in started {
+                    let response = host.transport.dispatch(request)?;
                     responses.push(Box::pin(async move { (id, response.await) }));
+                }
+                match &returned.outcome {
+                    Outcome::Output(_, batch) => observer.event(ExecutionEvent::Output(returned.instance, batch))?,
+                    Outcome::Waiting(routine) => {
+                        observer.event(ExecutionEvent::Waiting(returned.instance, &routine.waits))?
+                    }
+                    Outcome::Scheduled(..) => observer.event(ExecutionEvent::Task)?,
+                    _ => {}
                 }
                 let mut execution = host.imports.execution()?;
                 run.reports.extend(execution.take_reports());

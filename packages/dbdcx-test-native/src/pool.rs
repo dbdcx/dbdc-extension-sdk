@@ -115,6 +115,7 @@ impl Pool<'_> {
                 let result = call(&mut instance);
                 // The cause is what a function of the host refused, or a trap; a failure of the extension is its own cause
                 let result = result.map_err(|error| match error.root_cause().to_string() {
+                    _ if error.downcast_ref::<wasmtime::WasmBacktrace>().is_some() => Error::new(format!("{error:#}")),
                     cause if cause == error.to_string() => Error(cause),
                     cause => Error::new(format!("{error}: {cause}")),
                 });

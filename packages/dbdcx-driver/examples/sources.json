@@ -1,0 +1,8 @@
+{
+    "function": "read_external_range",
+    "arguments": [{"sources": "parts"}, "random", "2", "4"],
+    "external_sources": {
+        "parts": [{"path": "s3://example/part", "file": "part.txt"}]
+    },
+    "expected": {"rows": 1}
+}

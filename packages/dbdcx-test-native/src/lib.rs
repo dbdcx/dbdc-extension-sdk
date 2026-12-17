@@ -109,7 +109,11 @@ impl Runtime {
     }
 
     pub fn load_with(bytes: &[u8], options: RuntimeOptions) -> Result<Self> {
-        let mut config = Config::new();
+        Self::compile(bytes, options, Config::new())
+    }
+
+    /// Compile with the caller's Wasmtime settings, e.g. for source debugging.
+    pub fn compile(bytes: &[u8], options: RuntimeOptions, mut config: Config) -> Result<Self> {
         config.epoch_interruption(options.epoch_interruption);
         let engine = Engine::new(&config)?;
         let component = Component::from_binary(&engine, bytes).context("compiling the extension")?;
@@ -124,6 +128,17 @@ impl Runtime {
             live: Arc::default(),
             options,
         })
+    }
+
+    /// Share compiled code, giving each execution its own host tables and resource counters.
+    pub fn isolated(&self) -> Self {
+        Self {
+            engine: self.engine.clone(),
+            extension: self.extension.clone(),
+            imports: Arc::default(),
+            live: Arc::default(),
+            options: self.options,
+        }
     }
 
     pub fn engine(&self) -> &Engine {
@@ -152,11 +167,15 @@ impl Runtime {
 
     /// Instantiates the component in a store of its own.
     pub fn instance(&self) -> Result<Instance> {
+        let mut wasi = WasiCtx::builder();
+        if self.engine.get_debug_info() {
+            wasi.inherit_stderr();
+        }
         let state = State {
             index: 0,
             yield_flag: YieldFlag::default(),
             imports: self.imports.clone(),
-            wasi: WasiCtx::builder().build(),
+            wasi: wasi.build(),
             table: ResourceTable::new(),
         };
         let mut store = Store::new(&self.engine, state);

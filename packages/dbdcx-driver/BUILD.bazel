@@ -1,0 +1,114 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+load("//bazel:lint.bzl", "clang_format_test", "clippy_test", "rustfmt_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "dbdcx_driver",
+    srcs = ["src/lib.rs", "src/metadata.rs"],
+    crate_root = "src/lib.rs",
+    deps = [
+        "//packages/dbdcx-test-core:dbdcx_test_core",
+        "//packages/dbdcx-test-native:dbdcx_test_native",
+        "//spec:schemas",
+        "@crates//:arrow-array",
+        "@crates//:arrow-ipc",
+        "@crates//:arrow-schema",
+        "@crates//:flatbuffers",
+        "@crates//:tokio",
+        "@crates//:wasmtime",
+    ],
+)
+
+rust_binary(
+    name = "wasm_udf_runner",
+    srcs = ["src/main.rs"],
+    deps = [
+        ":dbdcx_driver",
+        "@crates//:arrow-array",
+        "@crates//:arrow-cast",
+        "@crates//:arrow-ipc",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:tokio",
+    ],
+)
+
+rust_static_library(
+    name = "dbdcx_driver_ffi",
+    srcs = ["src/ffi.rs"],
+    deps = [":dbdcx_driver"],
+)
+
+cc_library(
+    name = "driver",
+    hdrs = glob(["include/dbdcx/*.h"]),
+    includes = ["include"],
+    deps = [":dbdcx_driver_ffi"],
+)
+
+[
+    rust_test(
+        name = "driver_" + language + "_test",
+        srcs = ["tests/driver.rs"],
+        data = [prefix + name for name in ["simple", "lifecycle", "external_sources"]],
+        env = {
+            "LIFECYCLE": "$(rootpath " + prefix + "lifecycle)",
+            "SIMPLE": "$(rootpath " + prefix + "simple)",
+            "SOURCES": "$(rootpath " + prefix + "external_sources)",
+        },
+        deps = [
+            ":dbdcx_driver",
+            "//packages/dbdcx-test-core:dbdcx_test_core",
+        ],
+    )
+    for language, prefix in [
+        ("cpp", "//packages/dbdcx-test-extensions/cpp:"),
+        ("rust", "//packages/dbdcx-test-extensions/"),
+    ]
+]
+
+cc_test(
+    name = "cpp_test",
+    srcs = ["tests/cpp.cc"],
+    args = [
+        "$(rootpath //packages/dbdcx-test-extensions/lifecycle)",
+        "$(rootpath //packages/dbdcx-test-extensions/external_sources)",
+    ],
+    copts = ["-std=c++17"],
+    data = [
+        "//packages/dbdcx-test-extensions/external_sources",
+        "//packages/dbdcx-test-extensions/lifecycle",
+    ],
+    deps = [":driver"],
+)
+
+rustfmt_test()
+clang_format_test()
+clippy_test(deps = [
+    ":dbdcx_driver",
+    ":dbdcx_driver_ffi",
+    ":driver_rust_test",
+    ":wasm_udf_runner",
+])
+
+sh_test(
+    name = "cli_test",
+    srcs = ["tests/cli.sh"],
+    args = [
+        "$(rootpath :wasm_udf_runner)",
+        "$(rootpath //packages/dbdcx-test-extensions/cpp:simple)",
+        "$(rootpath //packages/dbdcx-test-extensions/cpp:lifecycle)",
+        "$(rootpath //packages/dbdcx-test-extensions/cpp:external_sources)",
+        "packages/dbdcx-driver/examples",
+    ],
+    data = glob(["examples/*"]) + [
+        ":wasm_udf_runner",
+        "//packages/dbdcx-test-extensions/cpp:external_sources",
+        "//packages/dbdcx-test-extensions/cpp:lifecycle",
+        "//packages/dbdcx-test-extensions/cpp:simple",
+    ],
+)
