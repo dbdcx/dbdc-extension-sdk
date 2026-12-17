@@ -3,6 +3,7 @@
 _CHROMIUM_VERSION = "158.0.8127.18"
 _FIREFOX_REVISION = "1572"
 _WEBKIT_REVISION = "2388"
+_WEBKIT_LATEST_MACOS_MAJOR = 26
 
 # Mirrors of Firefox and WebKit in the order Playwright's own installer tries them. The first one
 # redirects to playwright.download.prss.microsoft.com, which does not always
@@ -12,16 +13,6 @@ _MIRRORS = [
     "https://playwright.download.prss.microsoft.com/dbazure/download/playwright",
     "https://cdn.playwright.dev",
 ]
-
-# The executable of Firefox in its archive per OS, the browser tests find it in //bazel:playwright_firefox
-FIREFOX_EXECUTABLES = {
-    "darwin": "firefox/Nightly.app/Contents/MacOS/firefox",
-    "linux": "firefox/firefox",
-}
-
-# The launcher of WebKit, the same on every OS: it finds the MiniBrowser of Linux or the Playwright.app of macOS next to
-# it. The archives have no folder of their own, the repository extracts them into webkit/.
-WEBKIT_EXECUTABLE = "webkit/pw_run.sh"
 
 # (archive, sha256, executable) per platform
 _CHROMIUM_PLATFORMS = {
@@ -47,23 +38,26 @@ _CHROMIUM_PLATFORMS = {
     ),
 }
 
-# (archive, sha256) per platform
 _FIREFOX_PLATFORMS = {
     ("darwin", "aarch64"): (
         "firefox-mac-arm64.zip",
         "9691b4a07405d8faf8a44f6378d66db480d36159d9e9c4ed1d6066687697e1f2",
+        "firefox/Nightly.app/Contents/MacOS/firefox",
     ),
     ("darwin", "x86_64"): (
         "firefox-mac.zip",
         "f31ac41e6450c5c9040fc7290f3da8a6a5f5672b0075f18b37cbd28fbf95ad36",
+        "firefox/Nightly.app/Contents/MacOS/firefox",
     ),
     ("linux", "aarch64"): (
         "firefox-ubuntu-24.04-arm64.zip",
         "0c60e94f3095eb5503dda490ab0ae5d338783a94511ed6fb410c2d7fdcbe29f9",
+        "firefox/firefox",
     ),
     ("linux", "x86_64"): (
         "firefox-ubuntu-24.04.zip",
         "189ce3e09c61776010ab8a7cbffaa016b8b1914d3c9b50cb5ab6d0c5db4c368f",
+        "firefox/firefox",
     ),
 }
 
@@ -73,46 +67,48 @@ _WEBKIT_PLATFORMS = {
     ("darwin15", "aarch64"): (
         "webkit-mac-15-arm64.zip",
         "50b4238e145b8018e48aacefc15e9b3a43fafd18eee42ed4cb29a2e5c5a2e385",
+        "pw_run.sh",
     ),
     ("darwin15", "x86_64"): (
         "webkit-mac-15.zip",
         "c1220c739a2dbb6450059bfd678d5f5057e807d1d004464ef890ee1e6a9db727",
+        "pw_run.sh",
     ),
     ("darwin26", "aarch64"): (
         "webkit-mac-26-arm64.zip",
         "d3cc730027105a014d0cbf53925bd7eababbdf8dbccbb4a3a1713c5f631dbcaf",
+        "pw_run.sh",
     ),
     ("darwin26", "x86_64"): (
         "webkit-mac-26.zip",
         "43603b6130fc1341e02b87dde0d635f02b6d2defb90bc4f4e4b4a2d101900872",
+        "pw_run.sh",
     ),
     ("linux", "aarch64"): (
         "webkit-ubuntu-26.04-arm64.zip",
         "bbc73143b364fd40773c633cab3a233afe694f88b377ff2d925c6ae6abcedac8",
+        "pw_run.sh",
     ),
     ("linux", "x86_64"): (
         "webkit-ubuntu-26.04.zip",
         "cb319df755931b7206411206e297105bf234939c3d7b9772c1156d993b8d0b1f",
+        "pw_run.sh",
     ),
 }
 
-# The URLs of the archives of a browser (`{}` is the archive), its platforms, and the folder of the repository that its
-# archive is extracted into: the archives of Chromium and Firefox hold a folder of their own, those of WebKit don't
+# The URL templates and platform-specific archives for each browser.
 _BROWSERS = {
     "chromium": struct(
         urls = ["https://cdn.playwright.dev/builds/cft/" + _CHROMIUM_VERSION + "/{}"],
         platforms = _CHROMIUM_PLATFORMS,
-        output = "",
     ),
     "firefox": struct(
         urls = [mirror + "/builds/firefox/" + _FIREFOX_REVISION + "/{}" for mirror in _MIRRORS],
         platforms = _FIREFOX_PLATFORMS,
-        output = "",
     ),
     "webkit": struct(
         urls = [mirror + "/builds/webkit/" + _WEBKIT_REVISION + "/{}" for mirror in _MIRRORS],
         platforms = _WEBKIT_PLATFORMS,
-        output = "webkit",
     ),
 }
 
@@ -131,24 +127,19 @@ def _playwright_repository_impl(repository_ctx):
         # The build of WebKit follows the major version of macOS, an update of macOS fetches it again
         repository_ctx.watch("/System/Library/CoreServices/SystemVersion.plist")
         version = repository_ctx.execute(["sw_vers", "-productVersion"]).stdout.strip()
-        os_key += version.split(".")[0]
+        # Playwright uses its latest macOS build on newer releases.
+        os_key += str(min(int(version.split(".")[0]), _WEBKIT_LATEST_MACOS_MAJOR))
     platform = spec.platforms.get((os_key, arch))
     if not platform:
         fail("Playwright {} is not available for {}-{}".format(browser, os_key, arch))
-    repository_ctx.download_and_extract(
-        url = [url.format(platform[0]) for url in spec.urls],
-        sha256 = platform[1],
-        output = spec.output,
+    archive, sha256, executable = platform
+    repository_ctx.download(
+        url = [url.format(archive) for url in spec.urls],
+        sha256 = sha256,
+        output = "browser.zip",
     )
-    # The browser tests run Chromium from here, Firefox and WebKit from one folder of their runtime
-    # (//bazel:playwright_firefox, //bazel:playwright_webkit). The runtime is the folder of the browser, the files of the
-    # repository itself are at its top.
-    alias = 'alias(name = "chromium", actual = "{}")'.format(platform[2]) if browser == "chromium" else ""
-    repository_ctx.file("BUILD.bazel", content = """
-package(default_visibility = ["//visibility:public"])
-{alias}
-filegroup(name = "runtime", srcs = glob(["*/**"]))
-""".format(alias = alias))
+    repository_ctx.file("executable_path", executable + "\n", executable = False)
+    repository_ctx.file("BUILD.bazel", 'exports_files(["browser.zip", "executable_path"])\n')
 
 playwright_repository = repository_rule(
     implementation = _playwright_repository_impl,

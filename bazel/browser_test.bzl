@@ -1,39 +1,37 @@
 """The browser tests: a driver of Playwright that runs a site in Chromium, Firefox or WebKit."""
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load(":playwright.bzl", "FIREFOX_EXECUTABLES", "WEBKIT_EXECUTABLE")
 
 # Labels of this repository, also when another one calls the macros
 _TEST = Label("//bazel:browser_test.sh")
 _DRIVER = Label("//packages/dbdcx-test-web:driver")
 _EXTENSION_TESTS = Label("//packages/dbdcx-test-web:extension_tests")
-_CHROMIUM = Label("@playwright_chromium//:chromium")
-_CHROMIUM_RUNTIME = Label("@playwright_chromium//:runtime")
-_FIREFOX = Label("//bazel:playwright_firefox")
-_WEBKIT = Label("//bazel:playwright_webkit")
-_MACOS = Label("@platforms//os:macos")
 
-# The files of a browser, the path of its executable per OS and the variables that it needs
-_BROWSERS = {
-    "chromium": struct(
-        files = [_CHROMIUM, _CHROMIUM_RUNTIME],
-        executable = {"//conditions:default": "$(rootpath {})".format(_CHROMIUM)},
-        env = {},
-    ),
-    "firefox": struct(
-        files = [_FIREFOX],
-        executable = {
-            _MACOS: "$(rootpath {})/{}".format(_FIREFOX, FIREFOX_EXECUTABLES["darwin"]),
-            "//conditions:default": "$(rootpath {})/{}".format(_FIREFOX, FIREFOX_EXECUTABLES["linux"]),
-        },
-        env = {"MOZ_DISABLE_CONTENT_SANDBOX": "1"},
-    ),
-    "webkit": struct(
-        files = [_WEBKIT],
-        executable = {"//conditions:default": "$(rootpath {})/{}".format(_WEBKIT, WEBKIT_EXECUTABLE)},
-        env = {},
-    ),
-}
+def _browser_runtime_impl(ctx):
+    runtime = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.file._bsdtar,
+        inputs = [ctx.file.archive],
+        outputs = [runtime],
+        arguments = ["-xf", ctx.file.archive.path, "-C", runtime.path],
+        execution_requirements = ctx.attr.execution_requirements,
+        mnemonic = "ExtractBrowser",
+    )
+    return DefaultInfo(files = depset([runtime]))
+
+browser_runtime = rule(
+    implementation = _browser_runtime_impl,
+    attrs = {
+        "archive": attr.label(allow_single_file = [".zip"], mandatory = True),
+        "execution_requirements": attr.string_dict(),
+        "_bsdtar": attr.label(
+            allow_single_file = True,
+            cfg = "exec",
+            default = Label("@bsd_tar_toolchains//:resolved_toolchain"),
+        ),
+    },
+    doc = "Extracts a Playwright browser ZIP directly into a cacheable directory, preserving relative symlinks.",
+)
 
 def browser_test(name, browser, site, paths = {}, env = {}, data = [], tags = []):
     """A test that opens a site in a browser; its page runs Mocha (packages/dbdcx-test-web/src/mocha.ts).
@@ -47,27 +45,27 @@ def browser_test(name, browser, site, paths = {}, env = {}, data = [], tags = []
         data: More files of the driver
         tags: The tags of the test, the browser is one too (`--test_tag_filters=-webkit`)
     """
-    spec = _BROWSERS[browser]
+    runtime = Label("//bazel:playwright_{}".format(browser))
+    executable_path = Label("@playwright_{}//:executable_path".format(browser))
     all_paths = dict(
         paths,
+        DBDCX_BROWSER_EXECUTABLE_PATH = "$(rootpath {})".format(executable_path),
+        DBDCX_BROWSER_RUNTIME = "$(rootpath {})".format(runtime),
         DBDCX_DRIVER = "$(rootpath {})".format(_DRIVER),
         DBDCX_SITE = "$(rootpath {})".format(site),
     )
-    test_env = dict(
-        DBDCX_BROWSER = browser,
-        DBDCX_PATHS = " ".join(sorted(all_paths) + ["DBDCX_BROWSER_EXECUTABLE"]),
-    )
-    for variables in [spec.env, env, all_paths]:
-        test_env.update(variables)
+    test_env = dict(DBDCX_BROWSER = browser)
+    if browser == "firefox":
+        test_env["MOZ_DISABLE_CONTENT_SANDBOX"] = "1"
+    test_env.update(env)
+    test_env.update(all_paths)
+    test_env["DBDCX_PATHS"] = " ".join(sorted(all_paths))
     sh_test(
         name = name,
         size = "large",
         srcs = [_TEST],
-        data = [_DRIVER, site] + data + spec.files,
-        env = select({
-            condition: dict(test_env, DBDCX_BROWSER_EXECUTABLE = executable)
-            for condition, executable in spec.executable.items()
-        }),
+        data = [_DRIVER, site, runtime, executable_path] + data,
+        env = test_env,
         tags = tags + [browser],
     )
 

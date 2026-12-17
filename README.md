@@ -133,6 +133,14 @@ functions:
 Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tpch),
 [Excel files](https://github.com/dbdcx/dbdcx-excel) and [Snowflake](https://github.com/dbdcx/dbdcx-snowflake).
 
+## Getting Started
+
+With Node.js and Bazel installed, run these steps from the repository root.
+
+1. Install pnpm with `npm install --global pnpm` or `brew install pnpm`.
+2. Install the JavaScript dependencies with `pnpm install`.
+3. Build the SDK packages with `bazel build //packages/...`.
+
 ## How A Table Function Runs
 
 The host calls two functions of the extension: `describe` while it plans the query, and then `run`, which returns one
