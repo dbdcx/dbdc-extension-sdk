@@ -39,6 +39,30 @@ struct MetricDescriptor {
     functions::MetricKind kind;
 };
 
+/// Optional Arrow field metadata for the type of a remote column in its SQL dialect.
+inline constexpr char NATIVE_TYPE[] = "dbdcx:native_type";
+
+/// Unquoted identifier components of a remote table.
+struct QualifiedName {
+    std::optional<std::string> database = {};
+    std::optional<std::string> schema = {};
+    std::string table;
+};
+
+/// A request to describe a table instead of a query.
+struct FederationMetadata {
+    QualifiedName table_name;
+};
+
+/// How the host can include this source in a query.
+struct FederationDescription {
+    std::string dialect;
+    /// Only for a table, the name resolved by the extension.
+    std::optional<QualifiedName> qualified_name = {};
+    /// Absent selects every driver argument. An empty vector selects none.
+    std::optional<std::vector<std::string>> target_properties = {};
+};
+
 /// The result of planning a call: the output schema, how each input is consumed, the metrics and plan data.
 struct Description {
     /// Schema-only Arrow IPC stream of the output.
@@ -51,6 +75,8 @@ struct Description {
     /// What the execution needs of planning, for `Metadata::plan_data`, e.g. the columns that were inferred. It may be
     /// cached with the plan and used in other runtimes of the same extension version: no handles or bindings.
     std::optional<Buffer> plan_data = {};
+    /// A federated query may combine sources, so its execution cannot depend on their plan data.
+    std::optional<FederationDescription> federation = {};
 
     /// A description with these output columns, without table inputs, metrics and plan data.
     static Result<Description> from_fields(const std::vector<Field>& columns);
@@ -72,6 +98,10 @@ class Metadata {
     /// E.g. for the state of a task, see `parse`.
     const Buffer& bytes() const { return bytes_; }
 
+    /// Only for the planner describing a remote table. SQL comes from the ordinary arguments.
+    std::optional<FederationMetadata> federation() const;
+    /// The expected result as a schema-only Arrow IPC stream, if known.
+    std::optional<Buffer> result_schema() const;
     /// The selector of the implementation.
     std::string_view name() const;
     /// In the execution: the plan data of the description; none if it has none.

@@ -21,7 +21,8 @@ use arrow_array::{Array as _, ArrayRef};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
 use dbdcx_test_core::execution::Phase;
-use dbdcx_test_core::functions::{self, Kind};
+use dbdcx_test_core::federation::{PUBLIC_PARAMETERS, REMOTE_PARAMETERS, Source, join};
+use dbdcx_test_core::functions::{self, Description, Kind, QualifiedName, Value};
 use dbdcx_test_core::scheduler::{self, Options, Run};
 use dbdcx_test_core::types::LogLevel;
 use dbdcx_test_core::{
@@ -334,6 +335,102 @@ pub fn run_call_site(
             .map_err(to_js)?;
         Ok(summarize(&engine, &run).into())
     })
+}
+
+/// Inspect a plan, run a direct call, or combine a pair of table requests on this extension.
+#[wasm_bindgen(js_name = federation)]
+pub async fn federation(js: JsEngine, name: String, requests: Array, direct: bool) -> Result<JsValue, JsValue> {
+    let engine = begin(&js);
+    let transport = FetchTransport(js);
+    let host = engine.host(&transport);
+    let options = Options::default();
+    let result = Object::new();
+    let plans = Array::new();
+    let parameters = match name.as_str() {
+        "remote_query" => REMOTE_PARAMETERS,
+        "public_query" => PUBLIC_PARAMETERS,
+        _ => return Err(JsError::new("unknown federation function").into()),
+    };
+    let mut calls = Vec::new();
+    for request in requests.iter() {
+        let table = Reflect::get(&request, &"table".into())?.as_string();
+        let arguments = Array::from(&Reflect::get(&request, &"arguments".into())?);
+        let mut values = Vec::new();
+        for value in arguments.iter() {
+            values.push(if value.is_null() {
+                None
+            } else {
+                Some(
+                    value
+                        .as_string()
+                        .ok_or_else(|| JsError::new("expected a string or NULL"))?,
+                )
+            });
+        }
+        calls.push((table, values));
+    }
+    let mut sources = Vec::new();
+    for (table, values) in &calls {
+        let source = Source {
+            extension: "federation",
+            access: "user",
+            function: &name,
+            table: table.as_ref().map(|name| QualifiedName {
+                table: name.clone(),
+                ..Default::default()
+            }),
+            parameters,
+            arguments: values.iter().map(|value| Value::Text(value.as_deref())).collect(),
+        };
+        let request = source.request().map_err(to_js)?;
+        let description = scheduler::plan_call_site(host, &request, &options)
+            .await
+            .map_err(to_js)?;
+        source.target(&description).map_err(to_js)?;
+        let plan = Object::new();
+        set(&plan, "dialect", description.dialect.as_deref());
+        if let Some(resolved) = &description.qualified_name {
+            set(&plan, "schema", resolved.schema.as_deref());
+            set(&plan, "table", resolved.table.as_str());
+        }
+        if let Some(names) = &description.target_properties {
+            set(&plan, "target", names.iter().map(JsValue::from).collect::<Array>());
+        }
+        set(
+            &plan,
+            "nativeTypes",
+            description
+                .native_types
+                .iter()
+                .map(|s| s.as_deref().map_or(JsValue::NULL, JsValue::from))
+                .collect::<Array>(),
+        );
+        plans.push(&plan);
+        sources.push((source, description));
+    }
+    set(&result, "plans", plans);
+    let execution = match sources.as_slice() {
+        [(source, description)] if direct && source.table.is_none() => {
+            Some((description.clone(), source.request().map_err(to_js)?))
+        }
+        [(left, a), (right, b)] => join((left, a), (right, b))
+            .map_err(to_js)?
+            .map(|bytes| (Description::default(), bytes)),
+        _ => None,
+    };
+    if let Some((description, bytes)) = execution {
+        let run = scheduler::run_planned(host, description, &bytes, &options)
+            .await
+            .map_err(to_js)?;
+        let rows = Array::new();
+        for output in run.outputs {
+            for row in text_rows(&output).map_err(to_js)? {
+                rows.push(&row);
+            }
+        }
+        set(&result, "rows", rows);
+    }
+    Ok(result.into())
 }
 
 /// The rows of an output as text, e.g. `-1.50`, `2020-01-01T00:00:00.500Z`, `00ff` for bytes; NULL is null.

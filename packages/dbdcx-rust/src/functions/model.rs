@@ -80,6 +80,64 @@ impl InputDescriptor {
     }
 }
 
+/// Optional Arrow field metadata for the type of a remote column in its SQL dialect.
+pub const NATIVE_TYPE: &str = "dbdcx:native_type";
+
+/// Unquoted identifier components of a remote table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QualifiedName {
+    pub database: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+}
+
+/// A request to describe a table instead of a query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FederationMetadata {
+    pub table_name: QualifiedName,
+}
+
+/// How the host can include this source in a query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FederationDescription {
+    pub dialect: String,
+    /// Only for a table, the name resolved by the extension.
+    pub qualified_name: Option<QualifiedName>,
+    /// None selects every driver argument. An empty list selects none.
+    pub target_properties: Option<Vec<String>>,
+}
+
+impl FederationDescription {
+    fn encode<'a>(&self, builder: &mut FlatBufferBuilder<'a>) -> flatbuffers::WIPOffset<fb::FederationDescription<'a>> {
+        let dialect = Some(builder.create_string(&self.dialect));
+        let qualified_name = self.qualified_name.as_ref().map(|name| {
+            let database = name.database.as_ref().map(|s| builder.create_string(s));
+            let schema = name.schema.as_ref().map(|s| builder.create_string(s));
+            let table = Some(builder.create_string(&name.table));
+            fb::QualifiedName::create(
+                builder,
+                &fb::QualifiedNameArgs {
+                    database,
+                    schema,
+                    table,
+                },
+            )
+        });
+        let target_properties = self.target_properties.as_ref().map(|names| {
+            let names: Vec<_> = names.iter().map(|name| builder.create_string(name)).collect();
+            builder.create_vector(&names)
+        });
+        fb::FederationDescription::create(
+            builder,
+            &fb::FederationDescriptionArgs {
+                dialect,
+                qualified_name,
+                target_properties,
+            },
+        )
+    }
+}
+
 /// The result of planning a call: the output schema, how each input is consumed, the metrics and plan data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
@@ -94,6 +152,8 @@ pub struct Description {
     /// is up to the extension. It may be cached with the plan and used in other runtimes of the same extension version: no
     /// handles or bindings.
     pub plan_data: Option<Vec<u8>>,
+    /// A federated query may combine sources, so its execution cannot depend on their plan data.
+    pub federation: Option<FederationDescription>,
 }
 
 impl Description {
@@ -157,6 +217,7 @@ impl Description {
             Unit::Bytes => fb::ProgressUnit::Bytes,
             Unit::Items => fb::ProgressUnit::Items,
         };
+        let federation = self.federation.as_ref().map(|source| source.encode(&mut builder));
         let description = fb::Description::create(
             &mut builder,
             &fb::DescriptionArgs {
@@ -165,6 +226,7 @@ impl Description {
                 metrics: Some(metrics),
                 plan_data,
                 progress,
+                federation,
             },
         );
         builder.finish(description, None);
@@ -180,7 +242,12 @@ pub struct Metadata {
 impl Metadata {
     /// The metadata with these [bytes](Self::bytes), e.g. for workers that need the arguments or the external sources.
     pub fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
-        fb::root_as_metadata(&bytes).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
+        let metadata = fb::root_as_metadata(&bytes).map_err(|e| Error::new(format!("invalid metadata: {e}")))?;
+        if let Some(request) = metadata.federation()
+            && request.table_name().table().is_none_or(str::is_empty)
+        {
+            return Err(Error::new("missing federation table name"));
+        }
         Ok(Self { bytes })
     }
 
@@ -192,6 +259,23 @@ impl Metadata {
     /// E.g. for the state of a task, see [`parse`](Self::parse).
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Only for the planner describing a remote table. SQL comes from the ordinary arguments.
+    pub fn federation(&self) -> Option<FederationMetadata> {
+        let name = self.root().federation()?.table_name();
+        Some(FederationMetadata {
+            table_name: QualifiedName {
+                database: name.database().map(str::to_owned),
+                schema: name.schema().map(str::to_owned),
+                table: name.table()?.to_owned(),
+            },
+        })
+    }
+
+    /// The expected result as a schema-only Arrow IPC stream, if known.
+    pub fn result_schema(&self) -> Option<&[u8]> {
+        self.root().result_schema().map(|schema| schema.bytes())
     }
 
     /// The selector of the implementation.

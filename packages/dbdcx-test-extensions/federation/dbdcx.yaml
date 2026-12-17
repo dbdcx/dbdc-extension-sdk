@@ -1,0 +1,31 @@
+name: federation
+title: "Test: query federation"
+description: Describe remote tables and run SQL against synthetic data.
+version: 0.1.0
+
+functions:
+  - name: remote_query
+    kind: table
+    description: Resolve a table prefix and default schema before combining queries.
+    parameters:
+      - name: sql
+        type: varchar
+      - name: connection_url
+        type: varchar
+      - name: prefix
+        type: varchar
+      - name: token
+        type: varchar
+      - name: schema
+        type: varchar
+        optional: true
+
+  - name: public_query
+    kind: table
+    description: Query a fixed public data set without credentials.
+    parameters:
+      - name: sql
+        type: varchar
+      - name: schema
+        type: varchar
+        optional: true

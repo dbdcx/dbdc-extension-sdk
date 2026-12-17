@@ -27,6 +27,51 @@ describe('the browser', () => {
     });
 });
 
+describe('query federation', () => {
+    type Source = { table?: string; arguments: (string | null)[] };
+    type Plan = { dialect: string; schema?: string; table?: string; target?: string[]; nativeTypes: (string | null)[] };
+    const run = (sources: Source[], direct = false, name = 'remote_query') =>
+        host.run<{ plans: Plan[]; rows?: string[][] }>('federation', {
+            extension: extension('federation'), base, instances: 1, name, sources, direct,
+        });
+    const table = (schema: string, table: string, token = 'test-token'): Source => ({
+        table,
+        arguments: [null, 'mock://warehouse', 'v_', token, schema],
+    });
+    const customers = table('sales', 'customers');
+
+    it('passes direct SQL unchanged and retains defaults for unqualified SQL', async () => {
+        const sql = 'SELECT text FROM customers';
+        const result = await run([{ arguments: [sql, ...customers.arguments.slice(1)] }], true);
+        assertEqual(result.rows, [['sales | v_ | ' + sql]], 'original arguments');
+        assertEqual(result.plans, [{ dialect: 'postgresql_15', nativeTypes: [null] }], 'all parameters identify the target');
+    });
+
+    it('preserves an explicitly empty target selection without credentials', async () => {
+        const result = await run([{ table: 'places', arguments: [null, null] }], false, 'public_query');
+        assertEqual(result.plans[0].target, [], 'empty selection');
+        assertEqual(result.plans[0].schema, 'public', 'known NULL uses the default');
+    });
+
+    it('combines two resolved sources and checks the final projection', async () => {
+        const result = await run([customers, table('inventory', 'orders')]);
+        assertEqual(result.plans[0], {
+            dialect: 'postgresql_15', schema: 'sales', table: 'v_customers',
+            target: ['connection_url', 'token'], nativeTypes: ['VARCHAR(40)'],
+        }, 'table discovery');
+        assertEqual(result.plans[1].schema, 'inventory', 'second schema');
+        const sql = 'SELECT o.text AS order_text, c.text AS customer_text FROM "sales"."v_customers" c ' +
+            'JOIN "inventory"."v_orders" o ON c.text = o.text';
+        assertEqual(result.rows, [[sql, 'customer']], 'one execution in projection order');
+    });
+
+    it('declines a join across different credentials', async () => {
+        const result = await run([customers, table('inventory', 'orders', 'different')]);
+        assertEqual(result.plans.length, 2, 'both tables were described');
+        assert(result.rows === undefined, 'no executor ran');
+    });
+});
+
 describe('the host module', () => {
     it('runs the same call on one instance worker or on several', async () => {
         const pages = 24;

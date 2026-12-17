@@ -18,6 +18,7 @@ mod engine;
 mod error;
 pub mod execution;
 mod external_sources;
+pub mod federation;
 pub mod functions;
 mod http;
 mod imports;
