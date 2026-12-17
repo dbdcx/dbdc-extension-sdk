@@ -16,7 +16,7 @@ version, and how JavaScript hosts run every version with `@dbdcx/loader`.
   from its copy. Doc comments are left out of the comparison, and so are the comments and the spacing of the schemas,
   so fixing docs needs no new version. The failure lists the lines that changed.
 - **The next version is a draft.** The first change after a release makes `spec/current/` `<next>-draft`, e.g.
-  `0.2.0-draft`, in both packages, and a release removes the suffix. A draft can still change without a new name, so
+  `0.3.0-draft`, in both packages, and a release removes the suffix. A draft can still change without a new name, so
   nothing that stays depends on one: the registry rejects extensions of drafts (Checking Extensions), and releases of
   `@dbdcx/loader` run none.
 - **Exact versions.** A version matches only itself: before 1.0 every change to the interfaces is a minor version, and

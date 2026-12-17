@@ -1,7 +1,7 @@
 # Flows
 
-Representative data flows during execution, from the contracts ([runtime](../contract/runtime/v0.1.0.md),
-[functions](../contract/functions/v0.1.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
+Representative data flows during execution, from the contracts ([runtime](../contract/runtime/v0.2.0.md),
+[functions](../contract/functions/v0.2.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
 
 ## A Call Is Planned
 

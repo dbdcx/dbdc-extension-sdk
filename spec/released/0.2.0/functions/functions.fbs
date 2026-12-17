@@ -1,0 +1,235 @@
+// The documents of the functions capability of dbdcx 0.2.0: `Metadata`, which the host writes, and `Description`, which
+// the extension writes. Their functions pass them as buffers (functions.wit). Types and values are Arrow.
+// Normative description: docs/contract/functions/v0.2.0.md
+
+include "../runtime/runtime.fbs";
+
+namespace dbdcx.functions;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Metadata
+//
+// Types and values are Arrow (functions contract, Arrow): a type is an Arrow field, a list of types an Arrow
+// schema-only IPC stream, values a one-row Arrow IPC stream.
+
+/// Where the value of a scalar argument is.
+enum ArgumentSource : ubyte {
+    /// A column of input 0.
+    Input,
+    /// A value in the metadata.
+    Metadata,
+}
+
+/// A scalar argument. Its type is field `field` of `Metadata.scalar_arguments`, its value (source Metadata) that
+/// field's value in the one row of that stream.
+table ScalarArgument {
+    /// The name of the parameter in SQL.
+    name: string;
+    /// The field of this argument in `Metadata.scalar_arguments`.
+    field: uint;
+    /// Whether the argument is the same for every row, e.g. a literal or a parameter of the query.
+    constant: bool;
+    /// Where its value is: in a column of input 0, or in the metadata.
+    source: ArgumentSource;
+    /// Source Input: the field of input 0.
+    field_index: uint;
+    /// Source Metadata: false means unknown at this stage, not NULL; the row then holds NULL.
+    value_available: bool;
+}
+
+/// A table that the function reads row by row: an input of the call.
+table TableInput {
+    /// The name of the parameter in SQL.
+    name: string;
+    /// Index of this input in the function's inputs.
+    input: uint;
+    /// Schema-only Arrow IPC stream of the input's columns, in the order of its batches.
+    schema: [ubyte];
+}
+
+/// A list of columns, e.g. the expected schema of a file.
+table SchemaArgument {
+    /// The name of the parameter in SQL.
+    name: string;
+    /// Schema-only Arrow IPC stream.
+    schema: [ubyte];
+}
+
+/// The full name of a table in the database.
+table QualifiedName {
+    /// The database of the table.
+    database: string;
+    /// The schema of the table in its database.
+    schema: string;
+    /// The name of the table in its schema.
+    table: string;
+}
+
+/// A property of a table, e.g. `total-records`.
+table Property {
+    /// The name of the property.
+    key: string (key);
+    /// Its value as text.
+    value: string;
+}
+
+/// A table that a referenced table consists of, e.g. a base table of a view.
+table LeafTable {
+    /// Its full name.
+    qualified_name: QualifiedName;
+    /// The requested properties of this table.
+    properties: [Property];
+}
+
+/// A table of the database that the call names, which the function does not read as an input.
+table TableReference {
+    /// The name of the parameter in SQL.
+    name: string;
+    /// The full name of the table.
+    qualified_name: QualifiedName;
+    /// Schema-only Arrow IPC stream of the table's columns.
+    schema: [ubyte];
+    /// Requested properties, e.g. `total-records`.
+    properties: [Property];
+    /// The tables that it consists of, e.g. the base tables of a view, each with the requested properties.
+    leaf_tables: [LeafTable];
+}
+
+/// External sources, which the extension reads through the host.
+table ExternalSourceArgument {
+    /// The name of the parameter in SQL.
+    name: string;
+    /// The binding and the sources that the argument stands for.
+    source_set: dbdcx.runtime.ExternalSourceSet;
+}
+
+/// The kinds of arguments.
+union ArgumentData {
+    /// A value, the same for the call or one per row of input 0.
+    ScalarArgument,
+    /// A table that the function reads.
+    TableInput,
+    /// A list of columns.
+    SchemaArgument,
+    /// A table of the database that the function does not read as an input.
+    TableReference,
+    /// Files or objects that the host reads for the function.
+    ExternalSourceArgument,
+}
+
+/// An argument of the call.
+table Argument {
+    /// What kind of argument it is, with what the function knows of it.
+    data: ArgumentData;
+}
+
+/// Ask a table function to describe a remote table with a known, typed NULL in SQL slot zero.
+table FederationMetadata {
+    /// Unquoted name components. The table component must be nonempty.
+    table_name: QualifiedName (required);
+}
+
+/// What the host tells the planner and the executor about one call of a function.
+table Metadata {
+    /// Selector of the implementation among the functions of its kind; may differ from the SQL name.
+    name: string;
+    /// In SQL order, including expanded variadic arguments.
+    arguments: [Argument];
+    /// Arrow IPC stream: one field per scalar argument (its type) and one row (the values of metadata arguments).
+    scalar_arguments: [ubyte];
+    /// Schema-only Arrow IPC stream of the result. Absent: unknown. A schema without fields: known and empty.
+    result_schema: [ubyte];
+    /// Absent: no projection requested. Present: the requested output column indexes.
+    projection: [uint];
+    /// The settings in effect for the call site that the host set, by their name.
+    settings: [dbdcx.runtime.Setting];
+    /// For an `executor` only: `Description.plan_data` of the call, unchanged. Absent if it had none.
+    plan_data: [ubyte];
+    /// Only for table discovery. Queries, including the final SQL, use ordinary arguments.
+    federation: FederationMetadata;
+}
+
+root_type Metadata;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Description
+
+/// How the host combines the reports of a metric.
+enum MetricKind : ubyte {
+    /// Reports are deltas; the host sums them.
+    Counter,
+    /// Reports are the current value; the host keeps the latest.
+    Gauge,
+    /// Reports are values; the host keeps the maximum.
+    Maximum,
+}
+
+/// A metric that the function reports during the execution.
+table MetricDescriptor {
+    /// Unique among the metrics of the description; reports refer to the metric by it.
+    id: uint;
+    /// What users see, e.g. "requests".
+    name: string;
+    /// The unit of its values, e.g. "bytes"; empty for a count.
+    unit: string;
+    /// How the host combines the reports.
+    kind: MetricKind;
+}
+
+/// Whether the function is a pipeline breaker for a table input; the database plans the input's pipeline from it.
+enum InputMode : ubyte {
+    /// The input's pipeline ends at the function: it emits nothing before it got the whole input. It keeps what it needs
+    /// (all rows, groups, a count).
+    Breaking,
+    /// The function runs inside the input's pipeline: it may emit while the input arrives.
+    Pipelined,
+}
+
+/// How the function consumes a table input.
+table InputDescriptor {
+    /// Whether the function breaks the input's pipeline.
+    mode: InputMode;
+    /// Whether only `run` or one task reads the input. Otherwise several may, at the same time.
+    serial: bool;
+}
+
+/// What the progress of a call counts.
+enum ProgressUnit : ubyte {
+    /// The function reports no progress.
+    None,
+    /// Rows, e.g. of the output.
+    Rows,
+    /// Bytes, e.g. read from a file.
+    Bytes,
+    /// Other things that the function counts, e.g. pages of an API.
+    Items,
+}
+
+/// A table function that can execute SQL composed by the host. Several sources can share one execution.
+table FederationDescription {
+    /// The SQL dialect in which the host can render the query.
+    dialect: string (required);
+    /// Only for table discovery. The resolved name to use in SQL, before quoting.
+    qualified_name: QualifiedName;
+    /// Driver parameters identifying the target, excluding slot zero. Absent selects all, [] selects none.
+    /// A populated vector selects exactly those distinct declared names, independent of order.
+    target_properties: [string];
+}
+
+/// The result of `planner.describe`: what the host needs to plan one call of a function.
+table Description {
+    /// Schema-only Arrow IPC stream of the output.
+    schema: [ubyte];
+    /// One per table input, in input order. A scalar function may describe its input 0; without it, the input is
+    /// Pipelined and parallel.
+    inputs: [InputDescriptor];
+    /// The metrics that the execution reports.
+    metrics: [MetricDescriptor];
+    /// Bytes that only the extension interprets; the host passes them to `executor`. They may be cached with the plan
+    /// and used in other runtimes: no handles, addresses or bindings.
+    plan_data: [ubyte];
+    /// What `report.progress` and `report.estimated-total` count.
+    progress: ProgressUnit;
+    /// The schema may carry the source type of each column in its Arrow field metadata (dbdcx:native_type).
+    federation: FederationDescription;
+}

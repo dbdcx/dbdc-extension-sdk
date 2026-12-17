@@ -231,7 +231,7 @@ llvm-addr2line -C -f -e guest-core.wasm "$(printf '0x%x' "$((429815 - 14141 + 10
 | | |
 | --- | --- |
 | Interfaces (WIT) | [runtime](spec/current/runtime/runtime.wit), [functions](spec/current/functions/functions.wit) |
-| Contracts between host and extension | [runtime](docs/contract/runtime/v0.1.0.md), [functions](docs/contract/functions/v0.1.0.md) |
+| Contracts between host and extension | [runtime](docs/contract/runtime/v0.2.0.md), [functions](docs/contract/functions/v0.2.0.md) |
 | Design | [architecture](docs/design/architecture.md), [concurrency](docs/design/concurrency.md), [flows](docs/design/flows.md), [packaging](docs/design/packaging.md), [publishing](docs/design/publishing.md), [versioning](docs/design/versioning.md) |
 
 ## Status

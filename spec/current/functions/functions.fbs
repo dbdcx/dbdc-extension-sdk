@@ -1,6 +1,6 @@
-// The documents of the functions capability of dbdcx 0.2.0-draft: `Metadata`, which the host writes, and `Description`, which
+// The documents of the functions capability of dbdcx 0.2.0: `Metadata`, which the host writes, and `Description`, which
 // the extension writes. Their functions pass them as buffers (functions.wit). Types and values are Arrow.
-// Base contract: docs/contract/functions/v0.1.0.md.
+// Normative description: docs/contract/functions/v0.2.0.md
 
 include "../runtime/runtime.fbs";
 

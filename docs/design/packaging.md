@@ -1,7 +1,7 @@
 # Packaging
 
 What is in the `.wasm` file of an extension, how it is built, and how browsers and Wasmtime load it. The normative rules
-are in the [runtime contract](../contract/runtime/v0.1.0.md) (Artifact, Imports And Exports); this document explains
+are in the [runtime contract](../contract/runtime/v0.2.0.md) (Artifact, Imports And Exports); this document explains
 them. Why every instance has a memory of its own is in [Concurrency](concurrency.md).
 
 ## The File

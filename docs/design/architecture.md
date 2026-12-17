@@ -1,8 +1,8 @@
 # dbdcx SDK Architecture
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine. The contracts are normative:
-[runtime](../contract/runtime/v0.1.0.md) (the component and its instances, calls that wait, tasks, HTTP, external
-sources) and [functions](../contract/functions/v0.1.0.md) (scalar and table functions as generators of tasks). This
+[runtime](../contract/runtime/v0.2.0.md) (the component and its instances, calls that wait, tasks, HTTP, external
+sources) and [functions](../contract/functions/v0.2.0.md) (scalar and table functions as generators of tasks). This
 document is the map of the SDK that implements them for Rust, C++ and later Go.
 
 ## Layers

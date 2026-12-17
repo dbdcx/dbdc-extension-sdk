@@ -1,0 +1,321 @@
+/// What every extension shares, whatever it provides.
+///
+/// No call waits, in either direction: a function that has to wait returns, and its `...-resume` continues it.
+///
+/// - A function of the extension returns `waiting` with its reasons. The host resumes it when one of them is gone, on
+///   the same instance.
+/// - A function of the host returns `pending`. The extension waits with the reason that belongs to the function, and
+///   resumes it then. It may be `pending` again. What the arguments refer to must not change until it is done.
+///
+/// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
+///
+/// What only asks for a state, e.g. `http.get-response`, has no `...-resume`: it is called again.
+package dbdcx:runtime@0.2.0;
+
+/// The types that the other interfaces share.
+interface types {
+    /// Why a call returned before it was done. A call returns a list of them, which is not empty.
+    variant wait {
+        /// Nothing: the host asked for its thread.
+        turn,
+        /// The HTTP request with this id.
+        http(u32),
+        /// Something of the external sources that the call uses, e.g. a read. Handles of resources are those of the
+        /// extension, which the host does not know.
+        external-source,
+        /// The next morsel of a worker's task: `tasks.produce-morsel`.
+        morsel,
+    }
+}
+
+/// Exported by the extension: works on its tasks. Every resource has a function `run` and its `run-resume`, and the output
+/// of a worker comes back as what it returns.
+interface task-execution {
+    use types.{wait};
+
+    /// What the functions of a worker return.
+    variant worker-result {
+        /// A batch of the output, an Arrow stream with one record batch; only in a task that produces output. The
+        /// worker waits for nothing: once the host has taken the batch, it calls `run-resume`.
+        output(list<u8>),
+        /// There is nothing left to do for the worker. Its result is for the one who scheduled the task.
+        done(option<list<u8>>),
+        /// The worker waits for one of these. The host calls `run-resume` when one of them is gone.
+        waiting(list<wait>),
+        /// The worker failed with this message, which is for users. The call of the function fails.
+        failed(string),
+        /// As for output, but the worker is already waiting only for its next morsel. After taking the
+        /// batch, the host resumes it when produce-morsel can return ready or end.
+        output-needs-morsel(list<u8>),
+    }
+
+    /// One of those who work on a task. The host creates as many as it wants, when it wants, on any instance: at least
+    /// one, and at most as many as the task allows. A worker stays on its instance. Dropping it cancels a call that waits.
+    resource worker {
+        /// Gets the body and the state of the task.
+        constructor(body: u32, state: list<u8>);
+
+        /// Works until there is nothing left for this worker: until `tasks.produce-morsel` returned `end`, unless its task
+        /// has no work to share. Called once. If it fails, the call of the function fails.
+        run: func() -> worker-result;
+        /// Continues `run` after it waited or gave output.
+        run-resume: func() -> worker-result;
+    }
+
+    /// What the functions of a morsel generator return.
+    variant morsel-generator-result {
+        /// The next morsel of the task. The host calls the generator again when it wants the next one.
+        morsel(list<u8>),
+        /// There are no more morsels.
+        done,
+        /// The generator waits for one of these. The host calls `run-resume` when one of them is gone.
+        waiting(list<wait>),
+        /// The generator failed with this message, which is for users. The call of the function fails.
+        failed(string),
+    }
+
+    /// Produces the morsels of a task, one after the other, while its workers consume them. The host creates one for a
+    /// task whose work is `morsels`, on the instance of the call that returned the task, and calls it whenever it wants
+    /// another morsel: when a worker waits for one, or ahead of time. It stays there and keeps its state between calls,
+    /// e.g. downloads in flight.
+    /// Dropping it cancels a call that waits.
+    resource morsel-generator {
+        /// Gets the body and the state of the generator.
+        constructor(body: u32, state: list<u8>);
+
+        /// Runs until the next morsel or the end. Called once. If it fails, the call of the function fails.
+        run: func() -> morsel-generator-result;
+        /// Continues `run` after it waited, or for the next morsel.
+        run-resume: func() -> morsel-generator-result;
+    }
+}
+
+/// Implemented by the host: the morsels of a task for its workers, and their results for the one who scheduled it.
+interface tasks {
+    /// What `produce-morsel` returns.
+    variant morsel-state {
+        /// The host has no morsel for the worker yet: it waits for `morsel`.
+        pending,
+        /// The next morsel of the task. What it is depends on the work of the task, e.g. a batch of an input.
+        ready(list<u8>),
+        /// There are no more morsels for this worker, because all are taken or the host wants fewer workers.
+        end,
+    }
+
+    /// For workers: produces the next morsel of the task for this worker. Every morsel goes to one worker. A worker that
+    /// waits for `morsel` is demand: the host may produce a morsel only then, e.g. with the pipeline of an input, and
+    /// resumes the worker when it has it. So a worker that does not ask holds the pipeline up.
+    produce-morsel: func() -> morsel-state;
+
+    /// For the one who scheduled the last task: returns the result of one of its workers. Every result is returned once,
+    /// in any order, then none.
+    take-result: func() -> option<list<u8>>;
+}
+
+/// Implemented by the host: whether a call should give its thread back.
+interface scheduler {
+    /// Returns whether the host wants its thread back. Then the call should return `waiting(turn)` soon. For long
+    /// computations, which ask now and then, but not for every row: it is a call of the host.
+    should-yield: func() -> bool;
+}
+
+/// Implemented by the host: events for those who run the host. They are not for users, who get the message of `failed`
+/// and the status of reports. The host adds what it knows, e.g. the time, the extension and the call.
+interface logging {
+    /// How severe an event is.
+    enum level {
+        /// Details for debugging, which the host keeps only if a setting asks for them.
+        trace,
+        /// Purely informational, e.g. what a call is going to read.
+        info,
+        /// Something unexpected that the extension got over, e.g. a request that it retried.
+        warning,
+        /// Why something failed, with what is not for users, e.g. the body of an error response.
+        error,
+    }
+
+    /// Adds an event to the log of the host. `topic` says what happened, e.g. `request-retried`, and `json` what there is
+    /// to know about it, a JSON object, e.g. `{"url": "https://example.com/", "status": 503}`. It never waits and never
+    /// fails: the host logs JSON that is invalid or beyond its limits as a string, and drops events beyond its budget.
+    log: func(level: level, topic: string, json: string);
+}
+
+/// Implemented by the host. Nothing waits: while something is `pending`, the extension waits for `http(id)`.
+///
+/// An id belongs to the runtime: once the response began, any instance can read the response and close the request, e.g.
+/// a worker that a morsel generator handed it to.
+interface http {
+    /// A request that the extension sends.
+    record request {
+        /// The HTTP method, e.g. `GET`.
+        method: string,
+        /// The absolute URL. Its origin must be granted.
+        url: string,
+        /// Names may repeat.
+        headers: list<tuple<string, string>>,
+        body: option<list<u8>>,
+    }
+    /// Why `start` did not start a request.
+    enum start-error {
+        /// The request is invalid, e.g. beyond a limit.
+        failed,
+        /// The origin is not granted.
+        denied,
+    }
+    /// The beginning of a response.
+    record response {
+        /// The HTTP status code.
+        status: u16,
+        /// Names may repeat.
+        headers: list<tuple<string, string>>,
+    }
+    /// What `get-response` returns.
+    variant response-state {
+        /// The response is not there yet.
+        pending,
+        /// The status and the headers.
+        ready(response),
+        /// The request failed, e.g. because the server was not reached.
+        failed,
+    }
+    /// What `read-body` returns.
+    variant body-state {
+        /// The next bytes are not there yet.
+        pending,
+        /// The next bytes, 1 to 65,536 of them.
+        read(list<u8>),
+        /// The body has ended.
+        end,
+        /// The response broke off, or is beyond a limit of the host.
+        failed,
+    }
+
+    /// Starts a request, which the host sends right away. Returns its id, which is not 0.
+    start: func(request: request) -> result<u32, start-error>;
+
+    /// Returns the status and the headers of the response.
+    get-response: func(id: u32) -> response-state;
+
+    /// Returns the next bytes of the body, until `end`.
+    read-body: func(id: u32) -> body-state;
+
+    /// Releases the request and cancels what is left of it. Called once for every request that was started.
+    close: func(id: u32);
+}
+
+/// Implemented by the host: reads the external sources that a call got as an argument, e.g. files in S3. The host keeps
+/// their credentials, connections and caches.
+///
+/// Everything is asynchronous, and no function waits. Those that open or start something return its resource at once
+/// and never fail. The others return the outcome, also the errors of opening and starting. While it is `pending`, the
+/// extension waits for `external-source`, and calls the function again when it is resumed.
+///
+/// The resources belong to the host. Their handles are those of the instance that got them: another instance opens a
+/// reader of its own. Dropping one releases it and cancels what is left of it.
+interface external-sources {
+    /// Why something of a source failed.
+    enum source-error {
+        /// The source does not exist.
+        not-found,
+        /// The read begins behind the end of the source.
+        out-of-range,
+        /// The sources of the set cannot be read now, e.g. while the query is planned.
+        unavailable,
+        /// The source has no random access.
+        unsupported,
+        /// The extension made a mistake: an unknown binding or index, or an invalid length.
+        invalid,
+        /// Anything else. The host knows the reason and adds it to the error of the query.
+        failed,
+    }
+    /// What `opened` returns.
+    variant open-state {
+        /// The host opens the source.
+        pending,
+        /// The source is open.
+        open,
+        /// The source cannot be opened.
+        failed(source-error),
+    }
+    /// What `size` returns.
+    variant size-state {
+        /// The host finds out the size.
+        pending,
+        /// The size in bytes.
+        known(u64),
+        /// The size cannot be found out.
+        failed(source-error),
+    }
+    /// What `get` of a `pending-read` returns.
+    variant read-state {
+        /// The host reads the range.
+        pending,
+        /// The bytes of the read. Fewer than requested only at the end of the source.
+        read(list<u8>),
+        /// The range cannot be read.
+        failed(source-error),
+    }
+    /// What `next` of a `stream-reader` returns.
+    variant next-state {
+        /// The host reads the next bytes.
+        pending,
+        /// The next bytes, 1 to 65,536 of them.
+        read(list<u8>),
+        /// The source has ended.
+        end,
+        /// The source cannot be read further.
+        failed(source-error),
+    }
+    /// What `get` of a `pending-skip` returns.
+    variant skip-state {
+        /// The host leaves the bytes out.
+        pending,
+        /// The number of bytes that were left out. Fewer than requested only at the end of the source.
+        skipped(u64),
+        /// The bytes cannot be left out.
+        failed(source-error),
+    }
+
+    /// Reads any range of a source. Its functions can be called before it is open.
+    resource random-reader {
+        /// Returns whether the source is open. It fails if the source does not exist.
+        opened: func() -> open-state;
+
+        /// Returns the size of the source in bytes.
+        size: func() -> size-state;
+
+        /// Starts to read a range of 1 to 8,388,608 bytes. A reader can have many reads at the same time.
+        start-read: func(offset: u64, length: u32) -> pending-read;
+    }
+
+    /// A range that the host reads. It goes on when its reader is dropped.
+    resource pending-read {
+        /// Returns the bytes, all at once.
+        get: func() -> read-state;
+    }
+
+    /// Reads a source from its beginning to its end. Its functions can be called before it is open.
+    resource stream-reader {
+        /// Returns whether the source is open. It fails if the source does not exist.
+        opened: func() -> open-state;
+
+        /// Returns the next bytes, until `end`.
+        next: func() -> next-state;
+
+        /// Starts to leave out the next bytes. From now on, `next` returns those behind them.
+        start-skip: func(length: u64) -> pending-skip;
+    }
+
+    /// Bytes that the host leaves out of a stream. Dropping it does not bring them back.
+    resource pending-skip {
+        /// Returns how many bytes were left out.
+        get: func() -> skip-state;
+    }
+
+    /// Opens a source to read ranges of it. The binding is from the metadata, the index is that of the source in its
+    /// set.
+    open-random-reader: func(binding: u32, index: u32) -> random-reader;
+
+    /// Opens a source to read it once, also if it has no random access.
+    open-stream-reader: func(binding: u32, index: u32) -> stream-reader;
+}

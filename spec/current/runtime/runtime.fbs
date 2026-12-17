@@ -1,6 +1,6 @@
-// The documents that every capability of dbdcx 0.1.0 shares: the extension manifest, and settings and external sources
+// The documents that every capability of dbdcx 0.2.0 shares: the extension manifest, and settings and external sources
 // at a call site. Types and values are Arrow (functions contract, Arrow). Normative description:
-// docs/contract/runtime/v0.1.0.md
+// docs/contract/runtime/v0.2.0.md
 
 namespace dbdcx.runtime;
 

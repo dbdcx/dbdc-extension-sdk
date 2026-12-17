@@ -644,7 +644,7 @@ mod tests {
         );
         assert_eq!(compatible("wasi:io/streams@1.4.0"), compatible("wasi:io/streams@1.0.0"));
         assert_ne!(
-            compatible("dbdcx:runtime/tasks@0.2.0-draft"),
+            compatible("dbdcx:runtime/tasks@0.2.0"),
             compatible("dbdcx:runtime/tasks@0.1.0")
         );
     }
