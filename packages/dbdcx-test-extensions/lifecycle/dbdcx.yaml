@@ -15,17 +15,21 @@ functions:
     description: >
       Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Setting:
       `phases`.
+    parameters: []
 
   - name: fetch_around_task
     kind: table
     description: Waits on HTTP before a task, in the task and after it, and emits the pages in this order.
+    parameters: []
 
   - name: infer_schema
     kind: table
     description: >
       Infers its schema: `describe_call` fetches page 0, yields, names the output column after the page and leaves the
       page to the execution as plan data. The execution fetches nothing; it emits `planned <page>`.
+    parameters: []
 
   - name: live_calls
     kind: table
     description: Emits how many executors and workers of this function live in the instance.
+    parameters: []

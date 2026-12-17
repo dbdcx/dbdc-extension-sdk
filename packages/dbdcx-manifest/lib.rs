@@ -3,14 +3,18 @@
 //! section `dbdcx-manifest`, right after the header, so that a host reads it from the first bytes of the file. Hosts,
 //! the registry and `contract check` read it back.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use arrow_schema::{DataType, Field, IntervalUnit, Schema, TimeUnit};
 use dbdcx_schemas::runtime::{
-    CapabilityT, ExampleT, FunctionDeclarationT, FunctionKind, Manifest as ManifestTable, ManifestT, SettingDescriptorT,
+    CapabilityT, ExampleT, FunctionDeclarationT, FunctionKind, Manifest as ManifestTable, ManifestT, ParameterKind,
+    ParameterT, SettingDescriptorT,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use wasmparser::{Encoding, Parser, Payload};
 
 /// The custom section of the component with the `Manifest` FlatBuffer.
@@ -22,6 +26,12 @@ pub const REGISTERED_SECTION: &str = "dbdcx-registered";
 
 /// The capability of the functions, which every extension has.
 const FUNCTIONS: &str = "functions";
+
+/// The version of the contract whose manifests declare no parameters and no result types.
+const WITHOUT_SIGNATURES: &str = "0.1.0";
+
+/// The name of the field of the result of a scalar function.
+const RESULT: &str = "result";
 
 /// The manifest, as its author writes it in `dbdcx.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -96,6 +106,352 @@ pub struct Function {
     pub name: String,
     pub kind: Kind,
     pub description: String,
+    /// In SQL order, `[]` if it has none; empty in manifests of contract 0.1.0, which declare none
+    pub parameters: Vec<Parameter>,
+    /// The type of the result of a scalar function. A table function has none: its planner describes its output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns: Option<Type>,
+}
+
+impl Function {
+    /// Lists what is wrong with the parameters and the result type of the function. Without signatures, as in
+    /// manifests of contract 0.1.0, a scalar function has no result type.
+    fn check_signature(&self, problems: &mut Vec<String>, name: &str, signatures: bool) {
+        if self.parameters.len() > 100 {
+            problems.push(format!(
+                "{name} has {} parameters, not at most 100",
+                self.parameters.len()
+            ));
+        }
+        let mut names = HashSet::new();
+        let mut optional = None;
+        for parameter in &self.parameters {
+            let what = format!("parameter {} of {name}", parameter.name);
+            identifier(problems, &format!("a parameter of {name}"), &parameter.name);
+            if !names.insert(&parameter.name) {
+                problems.push(format!("{what} is declared twice"));
+            }
+            match (&parameter.kind, &parameter.data_type) {
+                (Argument::Scalar, Some(data_type)) => data_type.check(problems, &format!("the type of {what}")),
+                (Argument::Scalar, None) => problems.push(format!("{what} is scalar, but has no type")),
+                (_, Some(_)) => problems.push(format!("{what} has a type, but only scalar parameters have one")),
+                (_, None) => {}
+            }
+            if parameter.optional && parameter.kind != Argument::Scalar {
+                problems.push(format!("{what} is optional, but only scalar parameters can be"));
+            }
+            if let Some(optional) = optional.filter(|_| !parameter.optional) {
+                problems.push(format!(
+                    "{what} is not optional, but follows the optional parameter {optional}"
+                ));
+            }
+            if parameter.optional {
+                optional = optional.or(Some(&parameter.name));
+            }
+        }
+        match (self.kind, &self.returns) {
+            (Kind::Scalar, Some(returns)) => returns.check(problems, &format!("the result type of {name}")),
+            (Kind::Scalar, None) if signatures => problems.push(format!("{name} has no result type (returns)")),
+            (Kind::Table, Some(_)) => problems.push(format!(
+                "{name} has a result type, but only scalar functions have one: a table function describes its output"
+            )),
+            _ => {}
+        }
+    }
+}
+
+/// A parameter of a function in SQL.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parameter {
+    pub name: String,
+    #[serde(default)]
+    pub kind: Argument,
+    /// The type of a scalar parameter
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub data_type: Option<Type>,
+    /// Whether a call may leave it out, and gets NULL: only scalar parameters, after the others
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+/// What a parameter takes: the kind of its argument in the metadata of a call (functions contract, Metadata).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Argument {
+    /// A value of the type of the parameter
+    #[default]
+    Scalar,
+    /// A table that the function reads
+    TableInput,
+    /// A list of columns
+    Schema,
+    /// A table of the database that the function does not read as an input
+    TableReference,
+    /// Files or objects that the host reads for the function
+    ExternalSource,
+}
+
+impl Argument {
+    fn schema(self) -> ParameterKind {
+        match self {
+            Argument::Scalar => ParameterKind::Scalar,
+            Argument::TableInput => ParameterKind::TableInput,
+            Argument::Schema => ParameterKind::Schema,
+            Argument::TableReference => ParameterKind::TableReference,
+            Argument::ExternalSource => ParameterKind::ExternalSource,
+        }
+    }
+
+    fn of(kind: ParameterKind) -> Result<Argument> {
+        Ok(match kind {
+            ParameterKind::Scalar => Argument::Scalar,
+            ParameterKind::TableInput => Argument::TableInput,
+            ParameterKind::Schema => Argument::Schema,
+            ParameterKind::TableReference => Argument::TableReference,
+            ParameterKind::ExternalSource => Argument::ExternalSource,
+            other => bail!("unknown kind of parameter {}", other.0),
+        })
+    }
+}
+
+/// A SQL type of the contract, which the manifest has as an Arrow field (functions contract, Types And Values). Authors
+/// write `{name: numeric, precision: 18, scale: 2}`, or only the name of a type without attributes, e.g. `bigint`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Type {
+    /// E.g. `bigint`, `varchar`, `numeric` or `array`
+    pub name: String,
+    /// `varchar` (optional), `char`: the most characters
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<u32>,
+    /// `numeric`, `bignumeric`: the most digits, 1 to 38
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precision: Option<u8>,
+    /// `numeric`, `bignumeric`: the digits after the point, at most the precision
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u8>,
+    /// `array`: the type of its elements
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<Box<Type>>,
+}
+
+/// The attributes of a type, as its author writes them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypeFields {
+    name: String,
+    length: Option<u32>,
+    precision: Option<u8>,
+    scale: Option<u8>,
+    element: Option<Box<Type>>,
+}
+
+impl<'de> Deserialize<'de> for Type {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Type, D::Error> {
+        struct TypeVisitor;
+        impl<'de> Visitor<'de> for TypeVisitor {
+            type Value = Type;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a type, e.g. bigint or {name: numeric, precision: 18, scale: 2}")
+            }
+
+            fn visit_str<E: de::Error>(self, name: &str) -> std::result::Result<Type, E> {
+                Ok(Type::named(name))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<Type, A::Error> {
+                let fields = TypeFields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(Type {
+                    name: fields.name,
+                    length: fields.length,
+                    precision: fields.precision,
+                    scale: fields.scale,
+                    element: fields.element,
+                })
+            }
+        }
+        deserializer.deserialize_any(TypeVisitor)
+    }
+}
+
+/// The types without attributes and with an optional length, and their `dbdcx:type` where the Arrow type is ambiguous
+/// (functions contract, Arrow IPC). `numeric`, `bignumeric` and `array` have attributes that they need.
+const TYPES: [(&str, Option<&str>); 18] = [
+    ("bool", None),
+    ("smallint", None),
+    ("integer", None),
+    ("bigint", None),
+    ("oid", Some("Oid")),
+    ("float", None),
+    ("double", None),
+    ("varchar", None),
+    ("char", Some("Char")),
+    ("char1", Some("Char1")),
+    ("json", Some("JSON")),
+    ("bytea", None),
+    ("geography", Some("Geography")),
+    ("date", None),
+    ("time", None),
+    ("timestamp", None),
+    ("timestamptz", None),
+    ("interval", None),
+];
+
+const TYPE_KEY: &str = "dbdcx:type";
+const LENGTH_KEY: &str = "dbdcx:max_string_length";
+
+impl Type {
+    /// A type without attributes, e.g. `bigint`.
+    pub fn named(name: &str) -> Type {
+        Type {
+            name: name.to_string(),
+            length: None,
+            precision: None,
+            scale: None,
+            element: None,
+        }
+    }
+
+    /// Lists what is wrong with the type.
+    fn check(&self, problems: &mut Vec<String>, what: &str) {
+        let attributes = |length: bool, decimal: bool, element: bool| {
+            (self.length.is_some() <= length)
+                && (self.precision.is_some() <= decimal)
+                && (self.scale.is_some() <= decimal)
+                && (self.element.is_some() <= element)
+        };
+        let valid = match self.name.as_str() {
+            "varchar" => attributes(true, false, false),
+            "char" => attributes(true, false, false) && self.length.is_some(),
+            "numeric" | "bignumeric" => {
+                attributes(false, true, false)
+                    && matches!((self.precision, self.scale), (Some(precision), Some(scale))
+                        if (1..=38).contains(&precision) && scale <= precision)
+            }
+            "array" => attributes(false, false, true) && self.element.is_some(),
+            name => TYPES.iter().any(|(type_name, _)| *type_name == name) && attributes(false, false, false),
+        };
+        if !valid || self.length == Some(0) {
+            problems.push(format!(
+                "{what} is no type: {}, varchar with an optional length, char with a length, numeric or bignumeric \
+                 with a precision of 1 to 38 and a scale of at most that, or array with an element",
+                TYPES
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .filter(|name| !matches!(*name, "varchar" | "char"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if let Some(element) = &self.element {
+            element.check(problems, &format!("the element of {what}"));
+        }
+    }
+
+    /// The Arrow field of a valid type.
+    fn field(&self, name: &str) -> Field {
+        let data_type = match self.name.as_str() {
+            "bool" => DataType::Boolean,
+            "smallint" => DataType::Int16,
+            "integer" => DataType::Int32,
+            "bigint" => DataType::Int64,
+            "oid" => DataType::UInt32,
+            "float" => DataType::Float32,
+            "double" => DataType::Float64,
+            "varchar" | "char" | "char1" | "json" => DataType::Utf8,
+            "bytea" | "geography" => DataType::Binary,
+            "numeric" | "bignumeric" => {
+                DataType::Decimal128(self.precision.unwrap_or_default(), self.scale.unwrap_or_default() as i8)
+            }
+            "date" => DataType::Date64,
+            "time" => DataType::Time64(TimeUnit::Microsecond),
+            "timestamp" => DataType::Timestamp(TimeUnit::Microsecond, None),
+            "timestamptz" => DataType::Timestamp(TimeUnit::Microsecond, Some("Utc".into())),
+            "interval" => DataType::Interval(IntervalUnit::MonthDayNano),
+            "array" => match &self.element {
+                Some(element) => DataType::List(Arc::new(element.field("element"))),
+                None => DataType::Null,
+            },
+            _ => DataType::Null,
+        };
+        let mut metadata = HashMap::new();
+        let tag = match self.name.as_str() {
+            "bignumeric" => Some("BigNumeric"),
+            name => tag_of(name),
+        };
+        if let Some(tag) = tag {
+            metadata.insert(TYPE_KEY.to_string(), tag.to_string());
+        }
+        if let Some(length) = self.length {
+            metadata.insert(LENGTH_KEY.to_string(), length.to_string());
+        }
+        Field::new(name, data_type, true).with_metadata(metadata)
+    }
+
+    /// The type of an Arrow field, which must be the field of a type of the contract.
+    fn of(field: &Field) -> Result<Type> {
+        let tag = field.metadata().get(TYPE_KEY).map(String::as_str);
+        let mut found = match field.data_type() {
+            DataType::Decimal128(precision, scale) => Type {
+                precision: Some(*precision),
+                scale: u8::try_from(*scale).ok(),
+                ..Type::named(if tag == Some("BigNumeric") {
+                    "bignumeric"
+                } else {
+                    "numeric"
+                })
+            },
+            DataType::List(element) => Type {
+                element: Some(Box::new(Type::of(element)?)),
+                ..Type::named("array")
+            },
+            data_type => {
+                let name = TYPES
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .find(|name| Type::named(name).field("").data_type() == data_type && tag_of(name) == tag)
+                    .unwrap_or("unknown");
+                Type::named(name)
+            }
+        };
+        found.length = match field.metadata().get(LENGTH_KEY) {
+            Some(length) => Some(length.parse().context("a length is no number")?),
+            None => None,
+        };
+        let mut problems = Vec::new();
+        found.check(&mut problems, "it");
+        if !problems.is_empty() || found.field(field.name()) != *field {
+            bail!("the field {field:?} is no type of the contract");
+        }
+        Ok(found)
+    }
+
+    /// A schema-only Arrow IPC stream with the field of a valid type.
+    fn encode(&self, name: &str) -> Result<Vec<u8>> {
+        let schema = Schema::new(vec![self.field(name)]);
+        let mut writer = arrow_ipc::writer::StreamWriter::try_new(Vec::new(), &schema)?;
+        writer.finish()?;
+        Ok(writer.into_inner()?)
+    }
+
+    /// The type of a schema-only Arrow IPC stream with one field, of this name.
+    fn decode(stream: &[u8], name: &str) -> Result<Type> {
+        let reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(stream), None)?;
+        let schema = reader.schema();
+        match schema.fields().as_ref() {
+            [field] if field.name() == name => Type::of(field),
+            _ => bail!("the type of {name} is not one field {name}"),
+        }
+    }
+}
+
+/// The `dbdcx:type` of a type without attributes.
+fn tag_of(name: &str) -> Option<&'static str> {
+    TYPES
+        .iter()
+        .find(|(type_name, _)| *type_name == name)
+        .and_then(|(_, tag)| *tag)
 }
 
 /// How users use a function: statements that they run, in their order.
@@ -136,6 +492,12 @@ impl Manifest {
 
     /// Checks the rules of the contracts and of the registry, and lists every problem.
     pub fn validate(&self) -> Result<()> {
+        self.check(true)
+    }
+
+    /// The same for a manifest that declares the parameters and the result types of its functions, or not, as those
+    /// of contract 0.1.0.
+    fn check(&self, signatures: bool) -> Result<()> {
         let mut problems = Vec::new();
         name(&mut problems, &self.name);
         line(&mut problems, "the title", &self.title);
@@ -170,6 +532,7 @@ impl Manifest {
             if !functions.insert((function.kind, &function.name)) {
                 problems.push(format!("{name} is declared twice"));
             }
+            function.check_signature(&mut problems, &name, signatures);
         }
         if self.examples.len() > 20 {
             problems.push(format!("it has {} examples, not at most 20", self.examples.len()));
@@ -255,18 +618,32 @@ impl Manifest {
             table.statements = Some(example.statements.clone());
             examples.push(table);
         }
-        manifest.functions = Some(
-            self.functions
-                .iter()
-                .map(|function| {
-                    let mut declaration = FunctionDeclarationT::default();
-                    declaration.name = Some(function.name.clone());
-                    declaration.kind = function.kind.schema();
-                    declaration.description = Some(function.description.clone());
-                    declaration
-                })
-                .collect(),
-        );
+        let mut functions = Vec::new();
+        for function in &self.functions {
+            let mut declaration = FunctionDeclarationT::default();
+            declaration.name = Some(function.name.clone());
+            declaration.kind = function.kind.schema();
+            declaration.description = Some(function.description.clone());
+            let mut parameters = Vec::new();
+            for parameter in &function.parameters {
+                let mut table = ParameterT::default();
+                table.name = Some(parameter.name.clone());
+                table.kind = parameter.kind.schema();
+                table.type_ = match &parameter.data_type {
+                    Some(data_type) => Some(data_type.encode(&parameter.name)?),
+                    None => None,
+                };
+                table.optional = parameter.optional;
+                parameters.push(table);
+            }
+            declaration.parameters = Some(parameters);
+            declaration.result = match &function.returns {
+                Some(returns) => Some(returns.encode(RESULT)?),
+                None => None,
+            };
+            functions.push(declaration);
+        }
+        manifest.functions = Some(functions);
         manifest.examples = Some(examples);
         let mut builder = flatbuffers::FlatBufferBuilder::new();
         let root = manifest.pack(&mut builder);
@@ -290,10 +667,34 @@ impl Manifest {
         };
         let mut declared = Vec::new();
         for function in manifest.functions.unwrap_or_default() {
+            let name = function.name.unwrap_or_default();
+            let mut parameters = Vec::new();
+            for parameter in function.parameters.unwrap_or_default() {
+                let parameter_name = parameter.name.unwrap_or_default();
+                parameters.push(Parameter {
+                    kind: Argument::of(parameter.kind)?,
+                    data_type: match parameter.type_ {
+                        Some(stream) => Some(
+                            Type::decode(&stream, &parameter_name)
+                                .with_context(|| format!("parameter {parameter_name} of {name}"))?,
+                        ),
+                        None => None,
+                    },
+                    optional: parameter.optional,
+                    name: parameter_name,
+                });
+            }
             declared.push(Function {
-                name: function.name.unwrap_or_default(),
                 kind: Kind::of(function.kind)?,
                 description: function.description.unwrap_or_default(),
+                parameters,
+                returns: match function.result {
+                    Some(stream) => {
+                        Some(Type::decode(&stream, RESULT).with_context(|| format!("the result of {name}"))?)
+                    }
+                    None => None,
+                },
+                name,
             });
         }
         let mut examples = Vec::new();
@@ -329,7 +730,7 @@ impl Manifest {
             functions: declared,
             examples,
         };
-        manifest.validate()?;
+        manifest.check(contract != WITHOUT_SIGNATURES)?;
         Ok((manifest, contract))
     }
 }
@@ -656,14 +1057,32 @@ functions:
   - name: read_sheet
     kind: table
     description: Reads a sheet.
+    parameters:
+      - name: source
+        kind: external_source
+      - name: sheet
+        type: varchar
+        optional: true
+      - name: range
+        type: {name: varchar, length: 20}
+        optional: true
 
   - name: cell
     kind: scalar
     description: A cell.
+    parameters:
+      - name: rows
+        kind: table_input
+      - name: column
+        type: integer
+    returns:
+      name: array
+      element: {name: numeric, precision: 18, scale: 2}
 
   - name: cell
     kind: table
     description: The cells.
+    parameters: []
 
 examples:
   - title: Read
@@ -757,6 +1176,103 @@ examples:
     }
 
     #[test]
+    fn types_are_arrow_fields() -> Result<()> {
+        let manifest = Manifest::parse(MANIFEST)?;
+        let returns = manifest.functions[1].returns.as_ref().context("a result type")?;
+        let decimal = Field::new("element", DataType::Decimal128(18, 2), true);
+        assert_eq!(
+            returns.field("result"),
+            Field::new("result", DataType::List(Arc::new(decimal)), true)
+        );
+        let range = manifest.functions[0].parameters[2]
+            .data_type
+            .as_ref()
+            .context("a type")?;
+        assert_eq!(range.field("range").metadata()[LENGTH_KEY], "20");
+        // Every type of the contract becomes a field and back
+        let mut types: Vec<Type> = TYPES.iter().map(|(name, _)| Type::named(name)).collect();
+        types.retain(|data_type| data_type.name != "char");
+        types.push(Type {
+            length: Some(3),
+            ..Type::named("char")
+        });
+        types.push(Type {
+            precision: Some(38),
+            scale: Some(0),
+            ..Type::named("bignumeric")
+        });
+        types.push(Type {
+            element: Some(Box::new(Type {
+                element: Some(Box::new(Type::named("json"))),
+                ..Type::named("array")
+            })),
+            ..Type::named("array")
+        });
+        for data_type in types {
+            let mut problems = Vec::new();
+            data_type.check(&mut problems, "it");
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(Type::decode(&data_type.encode("x")?, "x")?, data_type);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signatures_follow_the_rules() {
+        let invalid = MANIFEST
+            .replace("type: varchar\n", "type: text\n")
+            .replace("kind: table_input", "kind: table_input\n        optional: true")
+            .replace("precision: 18", "precision: 40")
+            .replace(
+                "    returns:\n      name: array",
+                "    returns:\n      name: array\n      length: 3",
+            );
+        let error = format!("{:#}", Manifest::parse(&invalid).unwrap_err());
+        for problem in [
+            "the type of parameter sheet of table function read_sheet is no type",
+            "parameter rows of scalar function cell is optional, but only scalar",
+            "parameter column of scalar function cell is not optional, but follows the optional parameter rows",
+            "the result type of scalar function cell is no type",
+        ] {
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+        let error = format!(
+            "{:#}",
+            Manifest::parse(&MANIFEST.replace("    returns:\n      name: array", "    other:\n      name: array"))
+                .unwrap_err()
+        );
+        assert!(error.contains("other"), "{error}");
+        let without_result = MANIFEST.replace(
+            "    returns:\n      name: array\n      element: {name: numeric, precision: 18, scale: 2}\n",
+            "",
+        );
+        let error = format!("{:#}", Manifest::parse(&without_result).unwrap_err());
+        assert!(error.contains("scalar function cell has no result type"), "{error}");
+        // Manifests of contract 0.1.0 have no signatures
+        let manifest = Manifest {
+            functions: Manifest::parse(MANIFEST)
+                .unwrap()
+                .functions
+                .into_iter()
+                .map(|function| Function {
+                    parameters: vec![],
+                    returns: None,
+                    ..function
+                })
+                .collect(),
+            ..Manifest::parse(MANIFEST).unwrap()
+        };
+        let encoded = manifest.encode("0.1.0").unwrap();
+        assert_eq!(Manifest::decode(&encoded).unwrap().0, manifest);
+        assert!(Manifest::decode(&manifest.encode("0.2.0").unwrap()).is_err());
+        let error = format!(
+            "{:#}",
+            Manifest::parse(&MANIFEST.replace("    parameters: []\n", "")).unwrap_err()
+        );
+        assert!(error.contains("parameters"), "{error}");
+    }
+
+    #[test]
     fn functions_are_those_registered() -> Result<()> {
         let manifest = Manifest::parse(MANIFEST)?;
         check_registrations(&manifest, &module("table read_sheet\nscalar cell\n\0table cell\n\0"))?;
@@ -818,6 +1334,7 @@ functions:
   - name: read_sheet
     kind: table
     description: Reads a sheet.
+    parameters: []
 "#,
         )?;
         embed(&manifest, &component)

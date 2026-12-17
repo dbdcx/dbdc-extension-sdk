@@ -17,26 +17,43 @@ functions:
   - name: double
     kind: scalar
     description: "Twice the argument. Setting: `drop_rows`, how many results to leave out, which the SDK must reject."
+    parameters:
+      - name: value
+        type: bigint
+    returns: bigint
 
   - name: page_length
     kind: scalar
     description: The length of `http://mock/pages/<argument>`.
+    parameters:
+      - name: page
+        type: bigint
+    returns: bigint
 
   - name: batch_number
     kind: scalar
     description: >
       The number of the batch among those of its evaluator, for every row: an evaluator counts from the setting `first`.
       The function is serial, so one evaluator counts every batch.
+    parameters:
+      - name: value
+        type: bigint
+    returns: bigint
 
   - name: number_json
     kind: scalar
     description: >
       The argument as JSON, `{"<key>": <argument>}`. The type of the result needs field metadata. Planning chooses the
       key and leaves it to the execution as plan data, from which the evaluators get it.
+    parameters:
+      - name: value
+        type: bigint
+    returns: json
 
   - name: integers
     kind: table
     description: "The integers from 0 in batches of 4, each a morsel. Setting: `count`."
+    parameters: []
 
 examples:
   - title: Double numbers

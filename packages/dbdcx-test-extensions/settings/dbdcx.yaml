@@ -20,3 +20,6 @@ functions:
   - name: read_setting
     kind: table
     description: "Reads the setting named in its first argument, and emits two rows: the value and a NULL."
+    parameters:
+      - name: setting
+        type: varchar

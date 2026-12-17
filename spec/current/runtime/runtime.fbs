@@ -31,6 +31,35 @@ enum FunctionKind : ubyte {
     Table,
 }
 
+/// What a parameter of a function takes: the kind of its argument in `Metadata.arguments` (functions contract,
+/// Metadata).
+enum ParameterKind : ubyte {
+    /// A value of the type of the parameter: a `ScalarArgument`.
+    Scalar,
+    /// A table that the function reads: a `TableInput`.
+    TableInput,
+    /// A list of columns: a `SchemaArgument`.
+    Schema,
+    /// A table of the database that the function does not read as an input: a `TableReference`.
+    TableReference,
+    /// Files or objects that the host reads for the function: an `ExternalSourceArgument`.
+    ExternalSource,
+}
+
+/// A parameter of a function in SQL.
+table Parameter {
+    /// Unique among the parameters of the function, e.g. "sheet": lowercase letters, digits and underscores, starting
+    /// with a letter.
+    name: string;
+    kind: ParameterKind;
+    /// Kind Scalar: schema-only Arrow IPC stream with one field, named after the parameter, whose type is that of the
+    /// parameter. Absent for the other kinds.
+    type: [ubyte];
+    /// Whether a call may leave it out; the host then passes NULL, a constant argument with its value in the metadata.
+    /// Only scalar parameters, after every parameter that is not optional.
+    optional: bool;
+}
+
 /// A function that the extension implements, which the host registers (functions contract, Declarations).
 table FunctionDeclaration {
     /// The name that selects the implementation (`Metadata.name`), e.g. "read_xlsx": lowercase letters, digits and
@@ -39,6 +68,12 @@ table FunctionDeclaration {
     kind: FunctionKind;
     /// What the function does, for users.
     description: string;
+    /// In SQL order. A call has one argument for each, in this order. Absent in manifests of contract 0.1.0, which
+    /// declare no parameters.
+    parameters: [Parameter];
+    /// Scalar functions: schema-only Arrow IPC stream with one field `result`, whose type is that of the result. Absent
+    /// for table functions, whose planner describes the output of every call.
+    result: [ubyte];
 }
 
 /// How users use a function: statements that they run, in their order.

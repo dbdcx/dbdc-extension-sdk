@@ -9,3 +9,6 @@ functions:
     description: >
       Logs the text in its first argument, which must need no escaping in JSON: `info` while it is planned, `warning` in
       `run`, and `trace` and `error` in its one worker. Emits nothing.
+    parameters:
+      - name: text
+        type: varchar

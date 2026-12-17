@@ -19,18 +19,36 @@ functions:
     description: >
       Adds up its breaking input, with as many readers as the host wants, and emits `sum <s>, <n> rows, <n> batches`.
       Settings: `serial`, 1 for one reader; `emit_early`, 1 to emit before the end of the input, which is a mistake.
+    parameters:
+      - name: numbers
+        kind: table_input
 
   - name: enrich_rows
     kind: table
     description: >
       A build and a probe side: collects the breaking input 1, and emits every value of the pipelined input 0 that is
       among its values. Setting: `probe_first`, 1 to read input 0 before the end of input 1, which is a mistake.
+    parameters:
+      - name: probe
+        kind: table_input
+      - name: build
+        kind: table_input
 
   - name: fetch_rows
     kind: table
     description: "Pipelined: fetches `http://mock/pages/<value>` for every value and emits `<value>: <body>`."
+    parameters:
+      - name: pages
+        kind: table_input
 
   - name: describe_inputs
     kind: table
     description: >
       Only for planning: describes a serial breaking input, a serial pipelined input and a parallel pipelined input.
+    parameters:
+      - name: first
+        kind: table_input
+      - name: second
+        kind: table_input
+      - name: third
+        kind: table_input

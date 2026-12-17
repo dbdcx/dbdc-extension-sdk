@@ -32,24 +32,28 @@ functions:
     description: >
       Fetches each page from `http://mock/pages/<n>`, which is a morsel, and emits the body. Settings: `pages`, and
       `max_workers`, 0 for any number.
+    parameters: []
 
   - name: prefetch_pages
     kind: table
     description: >
       The same with one worker, which fetches `ahead` pages at the same time and emits each when it is there. Settings:
       `pages`, `ahead`.
+    parameters: []
 
   - name: download_pages
     kind: table
     description: >
       The same with a morsel generator, which downloads `ahead` pages at the same time and hands each over when it is
       there, to workers that emit it. Settings: `pages`, `ahead`.
+    parameters: []
 
   - name: wait_for_yield_request
     kind: table
     description: >
       Emits `yielded` for each of its morsels, after it spun until the host asked it to yield. Setting: `morsels`; with
       0, `run` spins and yields instead, and then emits once.
+    parameters: []
 
   - name: walk_tree
     kind: table
@@ -57,17 +61,21 @@ functions:
       Work that is found while working: a binary tree whose nodes emit their path, e.g. `0/1`, and return their
       children. Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Setting:
       `depth`.
+    parameters: []
 
   - name: sum_state
     kind: table
     description: >
       Adds up the numbers from 0, which are the state of the task. A morsel is a part of them. Emits the sum of the
       results. Settings: `numbers`, `parts`.
+    parameters: []
 
   - name: fail_in_task
     kind: table
     description: Fails at the last of three morsels, after it waited for a page.
+    parameters: []
 
   - name: leave_early
     kind: table
     description: "A mistake: takes one of two morsels and leaves."
+    parameters: []

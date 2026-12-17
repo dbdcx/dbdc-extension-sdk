@@ -9,6 +9,9 @@ functions:
     description: >
       One row `<path>: <content>` per source, which is a morsel. Reads sources with random access in both ways. The name
       of the column is the first line of the first source, which planning reads.
+    parameters:
+      - name: source
+        kind: external_source
 
   - name: read_external_range
     kind: table
@@ -16,3 +19,12 @@ functions:
       One row with a range of the first source in its first argument. The others are strings: `random` or `stream`, the
       offset, and the length, which only `random` uses. A stream skips to the offset, and returns how many bytes it
       skipped and its next piece: `<skipped>:<piece>`.
+    parameters:
+      - name: source
+        kind: external_source
+      - name: mode
+        type: varchar
+      - name: offset
+        type: varchar
+      - name: length
+        type: varchar

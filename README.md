@@ -128,6 +128,9 @@ functions:
   - name: remote_query
     kind: table
     description: Runs a query and returns its result.
+    parameters:
+      - name: sql
+        type: varchar
 ```
 
 Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tpch),

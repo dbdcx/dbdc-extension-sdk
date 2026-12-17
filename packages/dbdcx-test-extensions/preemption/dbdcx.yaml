@@ -9,3 +9,4 @@ functions:
     description: >
       Ignores cooperation: it spins until the host wants its thread back, without ever suspending, then emits
       `released`. Only preemption lets anything else run on its thread meanwhile.
+    parameters: []

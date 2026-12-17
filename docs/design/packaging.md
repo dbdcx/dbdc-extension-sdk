@@ -63,6 +63,22 @@ functions:
   - name: read_xlsx
     kind: table
     description: Reads a sheet of an Excel file.
+    parameters:
+      - name: source
+        kind: external_source
+      - name: sheet
+        type: varchar
+        optional: true
+
+  - name: cell_values
+    kind: scalar
+    description: The values of a range of cells, e.g. B3:F3, as numbers.
+    parameters:
+      - name: cells
+        type: {name: varchar, length: 20}
+    returns:
+      name: array
+      element: {name: numeric, precision: 18, scale: 2}
 
 examples:
   - title: Read a sheet
@@ -73,6 +89,39 @@ examples:
         SELECT *
         FROM read_xlsx('s3://bucket/report.xlsx')
 ```
+
+A function declares its signature, which the host registers without running the extension:
+
+- `parameters`, in SQL order, `[]` for none. A call has an argument for each, in this order (functions contract,
+  Metadata). The `kind` of a parameter is that of its argument: `scalar` (the default), `table_input`, `schema`,
+  `table_reference` or `external_source`. Table inputs are numbered in their order.
+- A scalar parameter has a `type`. It can be `optional`, after the parameters that are not: a call may leave it out,
+  and the function then gets NULL, a constant in the metadata. Defaults are up to the extension, as for settings.
+- `returns`: the type of the result of a scalar function. A table function has none: its planner describes the output
+  of every call.
+
+A type is a map with its `name` and its attributes, or only the name of a type without attributes, e.g. `bigint`. The
+manifest has its Arrow field (functions contract, Types And Values), nullable, named after the parameter, or `result`:
+
+| Type | Arrow field |
+| --- | --- |
+| `bool` | Boolean |
+| `smallint`, `integer`, `bigint` | Int16, Int32, Int64 |
+| `oid` | UInt32, `dbdcx:type` `Oid` |
+| `float`, `double` | Float32, Float64 |
+| `varchar`, `{name: varchar, length: n}` | Utf8; with a length, `dbdcx:max_string_length` `n` |
+| `{name: char, length: n}`, `char1` | Utf8, `dbdcx:type` `Char` and `dbdcx:max_string_length` `n`, or `Char1` |
+| `json` | Utf8, `dbdcx:type` `JSON` |
+| `bytea`, `geography` | Binary; `geography` with `dbdcx:type` `Geography` |
+| `{name: numeric, precision: p, scale: s}` | Decimal128(p, s), p 1 to 38, s at most p |
+| `{name: bignumeric, precision: p, scale: s}` | The same, with `dbdcx:type` `BigNumeric` |
+| `date`, `time` | Date64, Time64 microseconds |
+| `timestamp`, `timestamptz` | Timestamp microseconds, without a time zone, or `Utc` |
+| `interval` | Interval MonthDayNano |
+| `{name: array, element: <type>}` | List with the field `element` of the type |
+
+Types of more kinds, e.g. structs, will be maps with attributes of their own. `manifest print` writes every type as a
+map.
 
 An example names the `kind` of its function only if a scalar and a table function have its name. Every value is a
 string as written: the manifest tool asks for strings, so `version: 0.10.0` or `title: yes` need no quotes, as they
