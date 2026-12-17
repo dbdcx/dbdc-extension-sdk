@@ -1,10 +1,10 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="misc/logo/wordmark-dark-theme.svg">
-    <img src="misc/logo/wordmark-light-theme.svg" alt="Database.com" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset="misc/logo/banner-dark-theme.svg">
+    <img src="misc/logo/banner-light-theme.svg" alt="Database.com Extensions" width="360">
   </picture>
 </p>
-<p align="center"><strong>Extension SDK</strong></p>
+<p align="center"><strong>SDK</strong></p>
 
 ---
 
