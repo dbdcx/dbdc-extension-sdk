@@ -42,7 +42,7 @@ against the reference of its version (Reference Components):
 - it has a valid manifest (`dbdcx-manifest`, see [packaging](packaging.md)) whose capability `functions` is of the
   same version.
 
-The test extensions in Rust and C++ pass it in `contract_test`. The registry is to run it on every variant before it
+The test extensions in Rust and C++ pass it in `contract_test`. The registry is to run it on every artifact before it
 publishes one, and to record the version in its index, so hosts can tell which extensions they run. An extension that
 passes runs with the glue of its version: it imports nothing that the glue lacks and exports everything that the glue
 calls.

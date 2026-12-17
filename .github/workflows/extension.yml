@@ -10,7 +10,8 @@ name: Extension
 #
 # It tests the repository, builds the extension //:<extension> with -c opt and makes the files of a release with the
 # manifest tool: <name>-wasm32-wasip1.wasm, with the name of the manifest. A push to main keeps them as artifacts of
-# its run, and a pull request only tests.
+# its run and attests their provenance with GitHub, so the registry can take them into its channel main; that needs the
+# permissions `id-token: write` and `attestations: write`. A pull request only tests.
 #
 # With `release: true`, on a tag v<version> of the manifest, it publishes the release of a commit of main that its
 # build passed: it waits for the run of the workflow `build-workflow` of that commit on main, which tested it, and then
@@ -127,8 +128,9 @@ jobs:
                   archive: false
                   if-no-files-found: error
 
+            # Of main and of releases: the attestation names the ref, which the registry checks against the channel
             - name: Attest
-              if: inputs.release
+              if: github.event_name == 'push'
               uses: actions/attest-build-provenance@v4
               with:
                   subject-path: dist/*
