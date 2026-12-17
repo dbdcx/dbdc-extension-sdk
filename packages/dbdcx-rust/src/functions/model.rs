@@ -224,6 +224,12 @@ impl Metadata {
     /// The value of the string argument at this position of the call; an error if it is missing, NULL, not a string or
     /// not known yet.
     pub fn string_argument(&self, position: usize) -> Result<String, Error> {
+        self.optional_string_argument(position)?
+            .ok_or_else(|| invalid_argument(position, "must be a string that is not NULL"))
+    }
+
+    /// The same, None if it is NULL, e.g. for an optional parameter that the call left out.
+    pub fn optional_string_argument(&self, position: usize) -> Result<Option<String>, Error> {
         let invalid = |problem| invalid_argument(position, problem);
         let argument = self
             .argument(position)?
@@ -237,8 +243,9 @@ impl Metadata {
         values
             .columns()
             .get(argument.field() as usize)
-            .and_then(|column| string_value(column.as_ref()))
-            .ok_or_else(|| invalid("must be a string that is not NULL"))
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .map(|column| column.iter().next().flatten().map(str::to_owned))
+            .ok_or_else(|| invalid("must be a string"))
     }
 
     /// The external sources of the argument at this position of the call, for [`HostContext::open_external_source`] and
@@ -296,10 +303,4 @@ pub(crate) fn write_stream(schema: &Schema, batch: Option<&RecordBatch>) -> Resu
     writer.finish().map_err(invalid)?;
     drop(writer);
     Ok(stream)
-}
-
-/// The first value of a string column.
-fn string_value(column: &dyn Array) -> Option<String> {
-    let values = column.as_any().downcast_ref::<StringArray>()?;
-    values.iter().next()?.map(str::to_owned)
 }

@@ -86,6 +86,13 @@ Result<const functions::Argument*> Metadata::argument(size_t position) const {
 }
 
 Result<std::string> Metadata::string_argument(size_t position) const {
+    auto value = optional_string_argument(position);
+    if (!value) return std::unexpected(std::move(value.error()));
+    if (!*value) return invalid(position, "must be a string that is not NULL");
+    return std::move(**value);
+}
+
+Result<std::optional<std::string>> Metadata::optional_string_argument(size_t position) const {
     auto argument = this->argument(position);
     if (!argument) return std::unexpected(std::move(argument.error()));
     const auto* scalar = (*argument)->data_as_ScalarArgument();
@@ -97,9 +104,9 @@ Result<std::string> Metadata::string_argument(size_t position) const {
     if (!stream) return invalid(position, "has no value");
     auto values = Array::from_stream(part(bytes_, *stream));
     if (!values) return std::unexpected(std::move(values.error()));
-    auto value = scalar->field() < values->columns() ? string_value(values->column(scalar->field())) : std::nullopt;
-    if (!value) return invalid(position, "must be a string that is not NULL");
-    return std::move(*value);
+    const auto* column = scalar->field() < values->columns() ? values->column(scalar->field()) : nullptr;
+    if (!column || column->storage_type != NANOARROW_TYPE_STRING) return invalid(position, "must be a string");
+    return string_value(column);
 }
 
 Result<std::vector<ExternalSource>> Metadata::external_sources(size_t position) const {
