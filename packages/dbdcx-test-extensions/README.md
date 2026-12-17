@@ -6,6 +6,8 @@ as jco transpiled them. Each extension covers one topic, so a test loads only wh
 
 - `arguments`: reads a string argument
 - `external_sources`: reads external sources in ranges and as streams, also while the call is planned
+- `federation` ([Rust](federation/src/lib.rs), [C++](cpp/federation.cc)): resolves remote tables and checks the
+  credentials and projection of a combined query. `public_query` demonstrates an empty target selection.
 - `inputs`: table functions that read breaking and pipelined table inputs
 - `lifecycle`: one task after the other, HTTP waits around a task and while the call is planned, plan data, live states
 - `logging`: logs at every level while the call is planned, in `run` and in a worker

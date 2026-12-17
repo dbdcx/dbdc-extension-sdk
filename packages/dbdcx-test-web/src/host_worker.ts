@@ -34,6 +34,12 @@ interface CallSiteArgs extends ExtensionArgs {
     inputs?: number[][][];
 }
 
+interface FederationArgs extends ExtensionArgs {
+    name: string;
+    sources: { table?: string; arguments: (string | null)[] }[];
+    direct?: boolean;
+}
+
 interface TableCallArgs extends ExtensionArgs {
     name: string;
     arguments: TableArgument[];
@@ -76,6 +82,10 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
             const { name, arguments: values, parallelism } = args;
             return await host.runTableCall(engine, name, values, parallelism);
         });
+    },
+
+    federation(args: FederationArgs) {
+        return withEngine(args, engine => host.federation(engine, args.name, args.sources, args.direct ?? false));
     },
 
     cancelHttpWait(args: ExtensionArgs) {

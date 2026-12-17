@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema};
@@ -53,31 +53,74 @@ pub enum Kind {
 
 /// The metadata of a call site: the selector and constant BigInt arguments.
 pub fn metadata(name: &str, arguments: &[i64]) -> Vec<u8> {
-    let column = |value: &i64| Arc::new(Int64Array::from(vec![*value])) as ArrayRef;
-    constants(name, arguments.iter().map(column)).expect("BigInts make a row")
+    let values = arguments.iter().map(|&value| Value::Integer(Some(value)));
+    encode_metadata(&constants(name, values).expect("BigInts make a row"))
 }
 
 /// The metadata of a table function call with constant string arguments.
 pub fn table_metadata(name: &str, arguments: &[&str]) -> Result<Vec<u8>> {
-    let column = |value: &&str| Arc::new(StringArray::from(vec![*value])) as ArrayRef;
-    constants(name, arguments.iter().map(column))
+    let values = arguments.iter().map(|&value| Value::Text(Some(value)));
+    Ok(encode_metadata(&constants(name, values)?))
+}
+
+/// Positional scalar arguments in the test hosts. NULL retains its declared type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Value<'a> {
+    Text(Option<&'a str>),
+    Integer(Option<i64>),
+    UnavailableText,
+}
+
+impl Value<'_> {
+    pub fn null(self) -> Self {
+        match self {
+            Self::Text(_) | Self::UnavailableText => Self::Text(None),
+            Self::Integer(_) => Self::Integer(None),
+        }
+    }
+
+    fn column(self) -> ArrayRef {
+        match self {
+            Self::Text(value) => Arc::new(StringArray::from(vec![value])),
+            Self::Integer(value) => Arc::new(Int64Array::from(vec![value])),
+            Self::UnavailableText => Self::Text(None).column(),
+        }
+    }
 }
 
 /// The metadata of a call with these constant arguments, each a column of one row.
-fn constants(name: &str, columns: impl ExactSizeIterator<Item = ArrayRef>) -> Result<Vec<u8>> {
+fn constants<'a>(name: &str, arguments: impl Iterator<Item = Value<'a>> + Clone) -> Result<fb::MetadataT> {
     let mut metadata = fb::MetadataT::default();
     metadata.name = Some(name.to_owned());
-    let count = columns.len();
-    metadata.scalar_arguments = Some(row(columns.map(|column| ("argument", column)))?);
-    let arguments = (0..count).map(|field| {
+    metadata.scalar_arguments = Some(row(arguments.clone().map(|value| ("argument", value.column())))?);
+    let arguments = arguments.enumerate().map(|(field, value)| {
         let mut argument = fb::ScalarArgumentT::default();
         argument.field = field as u32;
         argument.constant = true;
         argument.source = fb::ArgumentSource::Metadata;
-        argument.value_available = true;
+        argument.value_available = value != Value::UnavailableText;
         argument_of(fb::ArgumentDataT::ScalarArgument(Box::new(argument)))
     });
     metadata.arguments = Some(arguments.collect());
+    Ok(metadata)
+}
+
+/// A positional table call for discovery, query planning or execution.
+pub(crate) fn federation_metadata(
+    name: &str,
+    arguments: &[Value<'_>],
+    table: Option<&QualifiedName>,
+    result: Option<&Schema>,
+) -> Result<Vec<u8>> {
+    let mut metadata = constants(name, arguments.iter().copied())?;
+    if let Some(name) = table {
+        let mut request = fb::FederationMetadataT::default();
+        request.table_name.database = name.database.clone();
+        request.table_name.schema = name.schema.clone();
+        request.table_name.table = Some(name.table.clone());
+        metadata.federation = Some(Box::new(request));
+    }
+    metadata.result_schema = result.map(|schema| stream(schema, None)).transpose()?;
     Ok(encode_metadata(&metadata))
 }
 
@@ -249,7 +292,12 @@ pub fn stream(schema: &Schema, batch: Option<&RecordBatch>) -> Result<Vec<u8>> {
 /// An Arrow IPC stream with one row, given its columns.
 fn row<'a>(columns: impl Iterator<Item = (&'a str, ArrayRef)>) -> Result<Vec<u8>> {
     let (fields, columns): (Vec<_>, Vec<_>) = columns
-        .map(|(name, column)| (Field::new(name, column.data_type().clone(), false), column))
+        .map(|(name, column)| {
+            (
+                Field::new(name, column.data_type().clone(), column.null_count() != 0),
+                column,
+            )
+        })
         .unzip();
     let schema = Arc::new(Schema::new(fields));
     // One row also without columns: a zero-column batch needs its row count
@@ -265,6 +313,14 @@ pub struct Input {
     pub serial: bool,
 }
 
+/// Unquoted name components, as requested or resolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QualifiedName {
+    pub database: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+}
+
 /// What the test hosts use of the `Description` that `describe` returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
@@ -272,6 +328,10 @@ pub struct Description {
     pub columns: Vec<String>,
     /// Their `dbdcx:type`, where the Arrow type is ambiguous
     pub types: Vec<Option<String>>,
+    pub native_types: Vec<Option<String>>,
+    pub dialect: Option<String>,
+    pub qualified_name: Option<QualifiedName>,
+    pub target_properties: Option<Vec<String>>,
     pub inputs: Vec<Input>,
     pub plan_data: Option<Vec<u8>>,
 }
@@ -297,8 +357,34 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
             })
         })
         .collect::<Result<_>>()?;
+    let federation = description.federation();
+    let dialect = federation.map(|source| source.dialect().to_owned());
+    if dialect.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(Error::new("missing federation dialect"));
+    }
+    let qualified_name = federation
+        .and_then(|source| source.qualified_name())
+        .map(|name| QualifiedName {
+            database: name.database().map(str::to_owned),
+            schema: name.schema().map(str::to_owned),
+            table: name.table().unwrap_or_default().to_owned(),
+        });
+    if qualified_name.as_ref().is_some_and(|name| name.table.is_empty()) {
+        return Err(Error::new("missing resolved table name"));
+    }
     Ok(Description {
         inputs,
+        dialect,
+        qualified_name,
+        target_properties: federation
+            .and_then(|source| source.target_properties())
+            .map(|names| names.iter().map(str::to_owned).collect()),
+        native_types: reader
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| field.metadata().get("dbdcx:native_type").cloned())
+            .collect(),
         columns: reader.schema().fields().iter().map(|f| f.name().clone()).collect(),
         types: reader
             .schema()

@@ -39,6 +39,7 @@ TEST_EXTENSIONS = [
     for extension in [
         "arguments",
         "external_sources",
+        "federation",
         "inputs",
         "lifecycle",
         "logging",
@@ -51,6 +52,7 @@ TEST_EXTENSIONS = [
     for extension in [
         "arguments",
         "external_sources",
+        "federation",
         "inputs",
         "lifecycle",
         "logging",

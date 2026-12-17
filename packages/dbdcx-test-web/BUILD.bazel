@@ -48,6 +48,7 @@ genrule(
 EXTENSIONS = [
     "arguments",
     "external_sources",
+    "federation",
     "inputs",
     "lifecycle",
     "logging",

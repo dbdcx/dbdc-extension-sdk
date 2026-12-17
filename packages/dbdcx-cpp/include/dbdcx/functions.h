@@ -300,7 +300,8 @@ concept TableFunction = requires(const Metadata& metadata, const HostContext& cx
     /// source or over HTTP.
     { F::describe_call(metadata, cx) } -> std::same_as<Future<Description>>;
     /// Executes one call: yields its tasks, one after the other. `Metadata::plan_data` is what `describe_call` left for
-    /// the execution.
+    /// the execution. For federation, the host may instead combine several sources into one SQL argument
+    /// and supply a fresh result schema without source plan data.
     ///
     /// Breaking inputs come first: each is read to its end before a task reads a pipelined one or emits.
     { F::run(metadata, scheduler) } -> std::same_as<TaskGenerator>;
