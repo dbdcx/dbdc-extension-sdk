@@ -141,7 +141,7 @@ fn checked(operation: impl FnOnce() -> Result<()>) -> *mut c_char {
     let error = match catch_unwind(AssertUnwindSafe(operation)) {
         Ok(Ok(())) => return ptr::null_mut(),
         Ok(Err(error)) => error.0,
-        Err(_) => "panic in extension driver".to_owned(),
+        Err(_) => "panic in dbdcx-driver".to_owned(),
     };
     CString::new(error.replace('\0', "\\0")).unwrap().into_raw()
 }

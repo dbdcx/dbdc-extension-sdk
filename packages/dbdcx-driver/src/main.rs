@@ -1,4 +1,4 @@
-//! File-backed cases for the native SDK driver.
+//! File-backed cases for `dbdcx-driver`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,9 +14,9 @@ use dbdcx_driver::{
 };
 use serde::Deserialize;
 
-const HELP: &str = "wasm_udf_runner run <component.wasm> --case <case.json> [--output-dir DIR] [--debug] [--trace]
-wasm_udf_runner lldb <component.wasm> --case <case.json> [--trace]
-wasm_udf_runner test <component.wasm> --cases <directory> [--debug] [--trace]";
+const HELP: &str = "dbdcx-driver run <component.wasm> --case <case.json> [--output-dir DIR] [--debug] [--trace]
+dbdcx-driver lldb <component.wasm> --case <case.json> [--trace]
+dbdcx-driver test <component.wasm> --cases <directory> [--debug] [--trace]";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

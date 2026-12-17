@@ -24,7 +24,7 @@ rust_library(
 )
 
 rust_binary(
-    name = "wasm_udf_runner",
+    name = "dbdcx-driver",
     srcs = ["src/main.rs"],
     deps = [
         ":dbdcx_driver",
@@ -92,21 +92,21 @@ clippy_test(deps = [
     ":dbdcx_driver",
     ":dbdcx_driver_ffi",
     ":driver_rust_test",
-    ":wasm_udf_runner",
+    ":dbdcx-driver",
 ])
 
 sh_test(
     name = "cli_test",
     srcs = ["tests/cli.sh"],
     args = [
-        "$(rootpath :wasm_udf_runner)",
+        "$(rootpath :dbdcx-driver)",
         "$(rootpath //packages/dbdcx-test-extensions/cpp:simple)",
         "$(rootpath //packages/dbdcx-test-extensions/cpp:lifecycle)",
         "$(rootpath //packages/dbdcx-test-extensions/cpp:external_sources)",
         "packages/dbdcx-driver/examples",
     ],
     data = glob(["examples/*"]) + [
-        ":wasm_udf_runner",
+        ":dbdcx-driver",
         "//packages/dbdcx-test-extensions/cpp:external_sources",
         "//packages/dbdcx-test-extensions/cpp:lifecycle",
         "//packages/dbdcx-test-extensions/cpp:simple",

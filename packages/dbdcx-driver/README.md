@@ -1,6 +1,6 @@
-# Debug An Extension With LLDB
+# Debug an extension with `dbdcx-driver` and LLDB
 
-`wasm_udf_runner` embeds Wasmtime and uses the SDK's native host and task scheduler.
+`dbdcx-driver` embeds Wasmtime and uses the SDK's native host and task scheduler.
 Give it a WebAssembly component and a call.
 It calls `describe_call`, passes the plan data to `run`, and drives tasks, morsel generators, workers and
 resumptions until the call finishes.
@@ -12,11 +12,11 @@ Run these commands from the SDK root with the host's native LLDB on your path.
 The LLDB bundled with the WASI toolchain can fail while unwinding the native host.
 
 ```sh
-bazel build //packages/dbdcx-driver:wasm_udf_runner \
+bazel build //packages/dbdcx-driver:dbdcx-driver \
   //packages/dbdcx-test-extensions/cpp:simple \
   --strip=never --per_file_copt=packages/dbdcx-test-extensions/cpp/simple.cc@-O0,-g
-runner=bazel-bin/packages/dbdcx-driver/wasm_udf_runner
-"$runner" lldb bazel-bin/packages/dbdcx-test-extensions/cpp/simple.wasm \
+export PATH="$PWD/bazel-bin/packages/dbdcx-driver:$PATH"
+dbdcx-driver lldb bazel-bin/packages/dbdcx-test-extensions/cpp/simple.wasm \
   --case packages/dbdcx-driver/examples/integers.json --trace
 ```
 
@@ -42,7 +42,7 @@ LLDB may label that frame `.resume`.
 Some guest references are hard to inspect.
 For example, LLDB 14 on Linux showed `count` but could not dereference the structured bindings `first` and `end`.
 
-For an IDE, launch the runner with `run <component.wasm> --case <case.json> --debug` and issue
+For an IDE, launch `dbdcx-driver` with `run <component.wasm> --case <case.json> --debug` and issue
 `settings set plugin.jit-loader.gdb.enable on` in LLDB before starting the process.
 This is LLDB's loader for the JIT registration protocol used by Wasmtime.
 Debug mode disables JIT optimization, registers source locations, enables detailed Wasm backtraces and forwards guest stderr.
@@ -50,13 +50,13 @@ The guest compiler must still emit debug information.
 
 ## Step Through A Rust Extension
 
-Build the runner as above, then build the [Rust example](../dbdcx-test-extensions/simple/src/lib.rs).
+Build `dbdcx-driver` as above, then build the [Rust example](../dbdcx-test-extensions/simple/src/lib.rs).
 
 ```sh
 bazel build //packages/dbdcx-test-extensions/simple --strip=never \
   --@rules_rust//rust/settings:per_crate_rustc_flag=packages/dbdcx-test-extensions/simple/src/lib.rs@-Cdebuginfo=2 \
   --@rules_rust//rust/settings:per_crate_rustc_flag=packages/dbdcx-test-extensions/simple/src/lib.rs@-Copt-level=0
-"$runner" lldb bazel-bin/packages/dbdcx-test-extensions/simple/simple.wasm \
+dbdcx-driver lldb bazel-bin/packages/dbdcx-test-extensions/simple/simple.wasm \
   --case packages/dbdcx-driver/examples/integers.json
 ```
 
@@ -73,8 +73,8 @@ bazel build //packages/dbdcx-test-extensions/simple --strip=never \
 ```sh
 bazel build //packages/dbdcx-test-extensions/cpp:lifecycle //packages/dbdcx-test-extensions/cpp:external_sources
 cpp=bazel-bin/packages/dbdcx-test-extensions/cpp
-"$runner" run "$cpp/lifecycle.wasm" --case packages/dbdcx-driver/examples/http.json --trace
-"$runner" run "$cpp/external_sources.wasm" --case packages/dbdcx-driver/examples/sources.json
+dbdcx-driver run "$cpp/lifecycle.wasm" --case packages/dbdcx-driver/examples/http.json --trace
+dbdcx-driver run "$cpp/external_sources.wasm" --case packages/dbdcx-driver/examples/sources.json
 ```
 
 The [HTTP case](examples/http.json) serves the three requests issued before, during and after a task.
@@ -102,10 +102,10 @@ All fixture paths are relative to the case file.
 `run` prints tab-separated rows.
 Use `--output-dir DIR` to save one IPC stream per emission in a new or empty directory instead.
 `--trace` shows scheduler events, HTTP requests, logs and wait counts on stderr.
-Use `"$runner" test component.wasm --cases cases` for a suite targeting **one** extension.
+Use `dbdcx-driver test component.wasm --cases cases` for a suite targeting **one** extension.
 It runs `*.json` and `*/case.json` in sorted order and exits unsuccessfully if any case fails.
 
-## Embed The Driver
+## Embed `dbdcx-driver`
 
 Depend on `//packages/dbdcx-driver:dbdcx_driver` for Rust.
 
@@ -148,6 +148,6 @@ See the [C++ test](tests/cpp.cc) and [Rust tests](tests/driver.rs) for examples.
 Run `bazel test //packages/dbdcx-driver:all` to exercise both bindings and the CLI.
 
 Each call gets fresh instances and host resources while reusing the compiled component.
-The driver buffers fixture data and results in memory and resolves source sets before planning.
+`dbdcx-driver` buffers fixture data and results in memory and resolves source sets before planning.
 It models the extension interface without running a SQL engine or reproducing production scheduling and timeouts.
 A callback cannot interrupt guest code that never yields.

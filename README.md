@@ -183,7 +183,7 @@ bazel run //bazel:clang_format                      # formats the C++ code
 bazel run //bazel/compile_commands                  # compile_commands.json of the C++ code, for clangd
 ```
 
-The [native extension driver](packages/dbdcx-driver/README.md) runs a component under LLDB, with local fixtures
+[`dbdcx-driver`](packages/dbdcx-driver/README.md) runs a component under LLDB, with local fixtures
 from the command line or callbacks from Rust and C++.
 
 [Architecture](docs/design/architecture.md) explains how extensions in other repositories use the SDK.
