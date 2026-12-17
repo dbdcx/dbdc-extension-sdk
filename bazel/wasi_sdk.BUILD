@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "bin/clang",
     "bin/clang-format",
+    "bin/llvm-strip",
 ])
 
 filegroup(
