@@ -49,7 +49,17 @@ def _pack(ctx):
     modules whose bindings do not carry it (C), and makes a component of it with the adapter of WASI preview 1, which
     implements the functions of WASI preview 1 that the module imports with WASI 0.2. It validates the component. The
     manifest tool writes the manifest into it, after checking that its functions are those that the module registers."""
-    module = _wasm_file(ctx.attr.library[0])
+    core = _wasm_file(ctx.attr.library[0])
+    module = core
+    if ctx.executable.strip_tool:
+        module = ctx.actions.declare_file(ctx.label.name + ".stripped.wasm")
+        ctx.actions.run(
+            executable = ctx.executable.strip_tool,
+            arguments = ["--strip-debug", core.path, "-o", module.path],
+            inputs = [core],
+            outputs = [module],
+            mnemonic = "DbdcxStripDwarf",
+        )
     wit = ctx.files._wit
     folder = [file for file in wit if file.basename == "functions.wit"][0].dirname
     embedded = ctx.actions.declare_file(ctx.label.name + ".embedded.wasm")
@@ -89,9 +99,13 @@ def _pack(ctx):
         mnemonic = "DbdcxManifest",
         progress_message = "Writing the manifest into %{output}",
     )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
+    return [
+        DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output])),
+        OutputGroupInfo(dbdcx_core = depset([core])),
+    ]
 
 _PACK_ATTRS = {
+    "strip_tool": attr.label(allow_single_file = True, executable = True, cfg = "exec"),
     "manifest": attr.label(
         mandatory = True,
         allow_single_file = [".yaml"],
@@ -142,6 +156,7 @@ def dbdcx_rust(
         manifest = "dbdcx.yaml",
         max_memory_bytes = 64 * 1024 * 1024,
         visibility = None,
+        split_debug = False,
         **kwargs):
     """An extension `<name>.wasm` from Rust sources.
 
@@ -153,6 +168,7 @@ def dbdcx_rust(
         crate_name: The crate name, by default the name with `_` for `-`
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
         visibility: The visibility of the extension
+        split_debug: Remove DWARF from the packaged module and keep the original in the dbdcx_core output group
         **kwargs: Passed to the library
     """
     rust_shared_library(
@@ -169,6 +185,7 @@ def dbdcx_rust(
         name = name,
         library = ":" + name + "_library",
         manifest = manifest,
+        strip_tool = Label("//bazel:wasi_strip") if split_debug else None,
         visibility = visibility,
     )
 
@@ -179,6 +196,7 @@ def dbdcx_cc(
         manifest = "dbdcx.yaml",
         max_memory_bytes = 64 * 1024 * 1024,
         visibility = None,
+        split_debug = False,
         **kwargs):
     """An extension `<name>.wasm` from C++ sources, in C++23 and without exceptions.
 
@@ -190,6 +208,7 @@ def dbdcx_cc(
         deps: C++ dependencies besides dbdcx. They are built with wasi-sdk
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
         visibility: The visibility of the extension
+        split_debug: Remove DWARF from the packaged module and keep the original in the dbdcx_core output group
         **kwargs: Passed to the binary
     """
     cc_binary(
@@ -205,5 +224,6 @@ def dbdcx_cc(
         name = name,
         library = ":" + name + "_library",
         manifest = manifest,
+        strip_tool = Label("//bazel:wasi_strip") if split_debug else None,
         visibility = visibility,
     )

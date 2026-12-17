@@ -92,6 +92,7 @@ def _config_impl(ctx):
                     _flags(ALL_CC_COMPILE_ACTION_NAMES + ALL_CC_LINK_ACTION_NAMES, target),
                     _flags(ALL_CC_COMPILE_ACTION_NAMES, _COMPILE),
                     _flags(ALL_CC_COMPILE_ACTION_NAMES, ["-O2", "-DNDEBUG"], with_features = optimized),
+                    _flags(ALL_CC_COMPILE_ACTION_NAMES, ["-g"], with_features = [with_feature_set(features = ["dbg"])]),
                     _flags(_CPP_ACTIONS, cpp),
                     # Bazel calls one tool for both languages
                     _flags([ACTION_NAMES.c_compile], ["-xc"]),

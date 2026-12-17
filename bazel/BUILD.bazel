@@ -38,6 +38,17 @@ alias(
 )
 
 alias(
+    name = "wasi_strip",
+    actual = select({
+        "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:bin/llvm-strip",
+        "//bazel/platforms:linux_arm64": "@wasi_sdk_linux_arm64//:bin/llvm-strip",
+        "//bazel/platforms:macos_arm64": "@wasi_sdk_macos_arm64//:bin/llvm-strip",
+        "//bazel/platforms:macos_x86_64": "@wasi_sdk_macos_x86_64//:bin/llvm-strip",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
     name = "wasi_sdk",
     actual = select({
         "//bazel/platforms:linux_x86_64": "@wasi_sdk_linux_x86_64//:all",
