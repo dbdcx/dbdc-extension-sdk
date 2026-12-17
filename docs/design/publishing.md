@@ -150,7 +150,8 @@ signer (`--signer-workflow`), not any workflow of the repository.
 
 The registry is a repository with a list of the extensions, `dbdc-extensions.yaml`, which has the repository of every
 name, and a list of the builds of every extension, `extensions/<name>.yaml`, each with its channel, version and commit
-and the URLs and digests of its files. Its README has the formats.
+and the URLs and digests of its files.
+[Its docs](https://github.com/dbdcx/dbdc-extension-registry/blob/main/docs/registry.md) have the formats.
 
 - **A pull request adds builds**, which `registry.py add <name> release <version>` or `registry.py add <name> main`
   writes. Its check verifies the files of every build that it adds, as publishing does, and refuses changes to builds
