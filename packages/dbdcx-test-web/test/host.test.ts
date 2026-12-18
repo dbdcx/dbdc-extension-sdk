@@ -263,6 +263,23 @@ describe('the host module', () => {
         assertEqual(run.results, ['6', '22', null], 'a result for each row, in order');
     });
 
+    it('gives a scalar function constants after its columns, and NULL for those left out', async () => {
+            const call = (constants: unknown[]) =>
+                host.run<RunSummary & { results: (string | null)[] }>('runScalarCall', {
+                    extension: extension('arguments'),
+                    base,
+                    instances: 2,
+                    name: 'affix',
+                    rows: [['a'], [null], ['b']],
+                    constants,
+                    parallelism: 2,
+                });
+            assertEqual((await call(['<', '>'])).results, ['<a>', null, '<b>'], 'a prefix and a suffix');
+            assertEqual((await call(['<'])).results, ['<a', null, '<b'], 'the suffix left out is NULL');
+            const missing = await call([]).catch((error: Error) => error.message);
+            assert(String(missing).includes('argument 2 of affix, prefix, is missing'), `no prefix: ${missing}`);
+    });
+
     it('begins a task when the one before is finished', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension: extension('lifecycle'),

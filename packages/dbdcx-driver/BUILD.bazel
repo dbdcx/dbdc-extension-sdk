@@ -53,8 +53,9 @@ cc_library(
     rust_test(
         name = "driver_" + language + "_test",
         srcs = ["tests/driver.rs"],
-        data = [prefix + name for name in ["simple", "lifecycle", "external_sources"]],
+        data = [prefix + name for name in ["arguments", "simple", "lifecycle", "external_sources"]],
         env = {
+            "ARGUMENTS": "$(rootpath " + prefix + "arguments)",
             "LIFECYCLE": "$(rootpath " + prefix + "lifecycle)",
             "SIMPLE": "$(rootpath " + prefix + "simple)",
             "SOURCES": "$(rootpath " + prefix + "external_sources)",

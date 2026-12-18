@@ -76,7 +76,7 @@ Both test hosts bind a call to the signature of its function in the manifest, as
 parameter, of its kind, a value in the type of its parameter if SQL converts it to that type, and NULL for optional
 parameters that the call leaves out. So extensions read their arguments in the types that they declare, e.g. a boolean
 with `boolean_argument`, and the tests give values of those types: `run({name, arguments})` for a table function and
-`scalar({name, rows})` for a scalar function in browsers, `Argument` of `dbdcx-driver` natively.
+`scalar({name, rows, constants})` for a scalar function in browsers, `Argument` of `dbdcx-driver` natively.
 
 - **From the root module only.** rules_rust ignores the toolchains of a dependency. The extension repeats the Rust
   toolchain with `wasm32-wasip1`, for the extension, and `wasm32-unknown-unknown`, for the host module of the browser

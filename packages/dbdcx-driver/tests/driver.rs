@@ -162,3 +162,34 @@ fn arrow_constants_must_have_one_value_and_a_failed_session_can_retry() -> Resul
     assert_eq!(output.source_bytes_read, 2);
     Ok(())
 }
+
+#[test]
+fn scalar_calls_get_constants_after_their_columns_and_null_for_those_left_out() -> Result<()> {
+    use arrow_array::{ArrayRef, RecordBatch, StringArray};
+    use dbdcx_test_core::functions::stream;
+    use std::sync::Arc;
+
+    let extension = load("ARGUMENTS");
+    let texts = Arc::new(StringArray::from(vec![Some("a"), None, Some("b")])) as ArrayRef;
+    let batch = RecordBatch::try_from_iter([("text", texts)]).map_err(Error::other)?;
+    let input = stream(&batch.schema(), Some(&batch))?;
+    let call = |constants: Vec<Argument>| {
+        let mut call = Call::new(Kind::Scalar, "affix");
+        call.arguments.push(Argument::Input(input.clone()));
+        call.arguments.extend(constants);
+        extension.run(&call, &())
+    };
+    let both = call(vec![Argument::Text("<".into()), Argument::Text(">".into())])?;
+    assert_eq!(
+        string_output(&both.run.outputs[0])?,
+        [Some("<a>".into()), None, Some("<b>".into())]
+    );
+    let prefix = call(vec![Argument::Text("<".into())])?;
+    assert_eq!(
+        string_output(&prefix.run.outputs[0])?,
+        [Some("<a".into()), None, Some("<b".into())]
+    );
+    let error = call(vec![Argument::Text("<".into()), Argument::Integer(1)]).unwrap_err();
+    assert_eq!(error.0, "argument 3 of affix, suffix, is Int64 and not Utf8");
+    Ok(())
+}

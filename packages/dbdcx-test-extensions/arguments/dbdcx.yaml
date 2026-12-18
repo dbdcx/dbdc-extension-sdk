@@ -1,6 +1,6 @@
 name: arguments
 title: "Test: arguments"
-description: A function that reads a string argument.
+description: Functions that read string arguments.
 version: 0.1.0
 
 functions:
@@ -10,3 +10,18 @@ functions:
     parameters:
       - name: text
         type: varchar
+
+  - name: affix
+    kind: scalar
+    description: >
+      The text of each row between a prefix and a suffix, which are constants; a NULL suffix is none. The input of a
+      call has only the column of the text.
+    parameters:
+      - name: text
+        type: varchar
+      - name: prefix
+        type: varchar
+      - name: suffix
+        type: varchar
+        optional: true
+    returns: varchar

@@ -545,11 +545,11 @@ pub fn run_table_call(js: JsEngine, name: String, arguments: Array, parallelism:
     })
 }
 
-/// Runs a scalar function on rows of arguments, arrays of values ([`values::column`]), which are its varying
-/// arguments, in one batch; resolves to a summary with the `results` as text, one for each row, in their order. The
-/// arguments are bound like those of [`run_table_call`].
+/// Runs a scalar function on rows of arguments, arrays of values ([`values::column`]), which are its varying arguments,
+/// in one batch, and then constants, the arguments of the next parameters; resolves to a summary with the `results` as
+/// text, one for each row, in their order. The arguments are bound like those of [`run_table_call`].
 #[wasm_bindgen(js_name = runScalarCall)]
-pub fn run_scalar_call(js: JsEngine, name: String, rows: Array, parallelism: u32) -> Promise {
+pub fn run_scalar_call(js: JsEngine, name: String, rows: Array, constants: Array, parallelism: u32) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
@@ -577,6 +577,10 @@ pub fn run_scalar_call(js: JsEngine, name: String, rows: Array, parallelism: u32
             let batch = RecordBatch::try_new_with_options(given.clone(), columns, &options).map_err(Error::other)?;
             let schema = binder.columns(&given)?;
             let batch = convert_batch(&batch, &schema)?;
+            for (index, constant) in constants.iter().enumerate() {
+                let what = format!("argument {}", width + index + 1);
+                binder.constant(&values::constant(&constant, &what)?)?;
+            }
             let metadata = functions::encode_metadata(&binder.finish()?);
             let options = Options {
                 kind: Kind::Scalar,
@@ -584,8 +588,11 @@ pub fn run_scalar_call(js: JsEngine, name: String, rows: Array, parallelism: u32
                 inputs: vec![vec![functions::stream(&schema, Some(&batch))?]],
                 ..Options::default()
             };
+            // The metadata is complete: run_call_site would add the input once more, for unbound metadata
             let transport = FetchTransport(js);
-            scheduler::run_call_site(engine.host(&transport), &metadata, &options).await
+            let host = engine.host(&transport);
+            let description = scheduler::describe(host, metadata.clone(), &options, &()).await?;
+            scheduler::run_with_plan(host, description, &metadata, &options, &()).await
         };
         let run = run.await.map_err(to_js)?;
         let results = Array::new();

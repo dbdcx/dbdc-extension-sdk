@@ -51,6 +51,8 @@ interface ScalarCallArgs extends ExtensionArgs {
     name: string;
     /// The arguments of each row
     rows: Value[][];
+    /// The arguments of the next parameters, the same for every row
+    constants?: Value[];
     /// The most workers at a time
     parallelism: number;
 }
@@ -97,8 +99,8 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
     /// text.
     runScalarCall(args: ScalarCallArgs) {
         return withEngine(args, async engine => {
-            const { name, rows, parallelism } = args;
-            return await host.runScalarCall(engine, name, rows, parallelism);
+            const { name, rows, constants, parallelism } = args;
+            return await host.runScalarCall(engine, name, rows, constants ?? [], parallelism);
         });
     },
 

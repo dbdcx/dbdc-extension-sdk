@@ -15,6 +15,8 @@ export interface TableCall {
     instances?: number;
     /// The most workers at a time; 8 by default
     parallelism?: number;
+    /// Asks every running call of the extension to yield once this many ran at the same time; never by default
+    yieldWhenRunning?: number;
 }
 
 export interface TableResult extends RunSummary {
@@ -28,10 +30,14 @@ export interface ScalarCall {
     name: string;
     /// The arguments of each row, which are its varying arguments
     rows: Value[][];
+    /// The arguments of the next parameters, constants for every row, e.g. options
+    constants?: Value[];
     /// The instances of the extension, each in a Web Worker; 3 by default
     instances?: number;
     /// The most workers at a time; 8 by default
     parallelism?: number;
+    /// Asks every running call of the extension to yield once this many ran at the same time; never by default
+    yieldWhenRunning?: number;
 }
 
 export interface ScalarResult extends RunSummary {
