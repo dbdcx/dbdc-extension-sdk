@@ -132,6 +132,10 @@ def _playwright_repository_impl(repository_ctx):
         repository_ctx.watch("/System/Library/CoreServices/SystemVersion.plist")
         version = repository_ctx.execute(["sw_vers", "-productVersion"]).stdout.strip()
         os_key += version.split(".")[0]
+
+        # Playwright 1.65.1 uses the macOS 26 archive on newer Macs (packages/utils/hostPlatform.ts).
+        if os_key == "darwin27" and arch == "aarch64":
+            os_key = "darwin26"
     platform = spec.platforms.get((os_key, arch))
     if not platform:
         fail("Playwright {} is not available for {}-{}".format(browser, os_key, arch))
@@ -140,15 +144,18 @@ def _playwright_repository_impl(repository_ctx):
         sha256 = platform[1],
         output = spec.output,
     )
-    # The browser tests run Chromium from here, Firefox and WebKit from one folder of their runtime
-    # (//bazel:playwright_firefox, //bazel:playwright_webkit). The runtime is the folder of the browser, the files of the
-    # repository itself are at its top.
-    alias = 'alias(name = "chromium", actual = "{}")'.format(platform[2]) if browser == "chromium" else ""
+
+    # Export the WebKit launcher so the macOS tests can resolve it in the extracted bundle.
+    extra = ""
+    if browser == "chromium":
+        extra = 'alias(name = "chromium", actual = "{}")'.format(platform[2])
+    elif browser == "webkit":
+        extra = 'exports_files(["{}"])'.format(WEBKIT_EXECUTABLE)
     repository_ctx.file("BUILD.bazel", content = """
 package(default_visibility = ["//visibility:public"])
-{alias}
+{extra}
 filegroup(name = "runtime", srcs = glob(["*/**"]))
-""".format(alias = alias))
+""".format(extra = extra))
 
 playwright_repository = repository_rule(
     implementation = _playwright_repository_impl,
