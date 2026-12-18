@@ -186,9 +186,11 @@ fn arrow_constants_must_have_one_value_and_a_failed_session_can_retry() -> Resul
         let error = session.run(&call, &()).unwrap_err();
         assert!(error.0.contains("exactly one value"), "{error}");
     }
+    // A reused browser must see this call's bytes even when the file name is unchanged.
+    call.arguments[0] = Argument::Files(vec![ExternalSourceFile::new("part.txt", "aXYde")]);
     call.arguments[1] = Argument::Text("random".into());
     let output = session.run(&call, &())?;
-    assert_eq!(string_output(&output.outputs()[0])?, [Some("bc".into())]);
+    assert_eq!(string_output(&output.outputs()[0])?, [Some("XY".into())]);
     if matches!(extension.backend(), Backend::Wasmtime) {
         assert_eq!(output.source_bytes_read, 2);
     }

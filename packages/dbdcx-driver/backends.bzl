@@ -1,22 +1,33 @@
 """Build the driver with the selected SQL transports. Named case targets use fixed variants."""
 
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//bazel:browser_test.bzl", "browser_runtime")
+load("//bazel:driver_case.bzl", "HYPER_WASM_BROWSERS")
 
-_NODE = "@rules_nodejs//nodejs:runtime_toolchain_type"
+def browser_runner(browser):
+    """Run Playwright with the same pinned browser as the SDK's web tests."""
+    spec = browser_runtime(browser)
+    js_binary(
+        name = "playwright_" + browser,
+        entry_point = "src/hyper/playwright.mjs",
+        data = ["//:node_modules/playwright-core", "src/hyper/browser.mjs"] + spec.files,
+        env = select({
+            condition: dict(spec.env, DBDCX_BROWSER = browser, DBDCX_BROWSER_EXECUTABLE = executable)
+            for condition, executable in spec.executable.items()
+        }),
+        copy_data_to_bin = False,
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
 
-def _node(ctx):
-    # The toolchain also contains npm. Only the executable belongs in the runfiles.
-    return [DefaultInfo(files = depset([ctx.toolchains[_NODE].nodeinfo.node]))]
-
-node_runtime = rule(implementation = _node, toolchains = [_NODE])
-
-def _options(native, wasm, cpp):
+def _options(native, browsers, cpp):
     srcs = ["src/lib.rs", "src/metadata.rs"]
     features = []
     data = []
     env = {}
     deps = []
-    if native or wasm:
+    if native or browsers:
         srcs.append("src/hyper.rs")
         deps.extend([
             "@crates//:arrow-cast",
@@ -33,34 +44,34 @@ def _options(native, wasm, cpp):
             features.append("cpp_hapi")
         else:
             deps.append("@hyper_crates//:hyperdb-api")
-    if wasm:
-        srcs.append("src/hyper/node.rs")
+    if browsers:
+        srcs.append("src/hyper/browser.rs")
         features.append("hyper_wasm")
-        data.extend([
-            ":node",
-            "src/hyper/node.mjs",
-            "@hyperdb_wasm//:dist/raw.node.js",
-            "@hyperdb_wasm//:runtime",
-        ])
-        env.update({
-            "DBDCX_NODE": "$(rlocationpath :node)",
-            "DBDCX_NODE_RUNNER": "$(rlocationpath src/hyper/node.mjs)",
-            "DBDCX_HYPER_WASM": "$(rlocationpath @hyperdb_wasm//:dist/raw.node.js)",
-        })
+        data.extend(["@hyperdb_wasm//:dist/raw.browser.js", "@hyperdb_wasm//:runtime"])
+        env["DBDCX_HYPER_WASM"] = "$(rlocationpath @hyperdb_wasm//:dist/raw.browser.js)"
+        for browser in browsers:
+            runner = ":playwright_" + browser
+            data.append(runner)
+            key = "DBDCX_PLAYWRIGHT" if len(browsers) == 1 else "DBDCX_PLAYWRIGHT_" + browser.upper()
+            env[key] = "$(rlocationpath {})".format(runner)
     return struct(srcs = srcs, features = features, data = data, env = env, deps = deps)
 
 def driver_library(name, cpp = False, backend = None):
     """Use build flags for tests and fixed dependencies for the manual case binaries."""
+    browsers = HYPER_WASM_BROWSERS.values()
     variants = {
-        ":with_both": _options(True, True, cpp),
-        ":with_hyper": _options(True, False, cpp),
-        ":with_hyper_wasm": _options(False, True, cpp),
-        "//conditions:default": _options(False, False, cpp),
+        ":with_both": _options(True, browsers, cpp),
+        ":with_hyper": _options(True, [], cpp),
+        ":with_hyper_wasm": _options(False, browsers, cpp),
+        "//conditions:default": _options(False, [], cpp),
     }
+    if backend:
+        browser = HYPER_WASM_BROWSERS.get(backend)
+        fixed = _options(backend == "hyper", [browser] if browser else [], cpp)
 
     def option(key):
         if backend:
-            return getattr(variants[":with_" + backend], key)
+            return getattr(fixed, key)
         return select({condition: getattr(opts, key) for condition, opts in variants.items()})
 
     rust_library(
@@ -93,7 +104,8 @@ def driver_binary(backend = None):
         driver_library(name = "dbdcx_driver" + suffix, backend = backend)
     rust_binary(
         name = "dbdcx-driver" + suffix,
-        crate_name = "dbdcx_driver_cli",
+        # Concurrent rustc invocations write temporary object files named after the crate.
+        crate_name = "dbdcx_driver_cli" + suffix.replace(".", "_"),
         srcs = ["src/main.rs"],
         tags = ["manual"] if backend else [],
         deps = [

@@ -32,7 +32,9 @@ fi
 if [[ ${DBDCX_BACKEND:-} = hyper-wasm ]]; then
     "$driver" run "$simple" --case "$examples/integers.json" --trace >rows 2>trace
     package=$(sed -n 's/^Hyper Wasm package: //p' trace)
-    test -f "$package/dist/raw.node.js"
+    test -f "$package/dist/raw.browser.js"
+    if DBDCX_BROWSER=node "$driver" run "$simple" --case "$examples/integers.json" 2>error; then exit 1; fi
+    grep -F 'unknown DBDCX_BROWSER' error
     DBDCX_BACKEND=wasmtime HYPER_WASM_PATH=/missing "$driver" run "$simple" --case "$examples/integers.json" \
         --hyper-wasm-path "$package" >rows
     grep -Fx 9 rows

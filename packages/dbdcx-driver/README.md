@@ -23,12 +23,16 @@ Both default to the server bundled with the C++ package. The pinned public relea
 For now, set `HYPERD_PATH` to a build with `LANGUAGE wasm`, its matching `wasm_udf_compiler` and the SDK's
 0.2.0 contract. Keep the helper beside `hyperd` or in its Bazel output tree.
 
-For Hyper Wasm, both bindings use the SDK's Node toolchain and the experimental
-[hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package pinned in
-[hyper.MODULE.bazel](../../bazel/hyper.MODULE.bazel). Each loaded extension has one Node process.
-It reuses the engine across calls with the same settings. The raw Node client passes Arrow IPC directly to Rust.
-To test a local build, set `HYPER_WASM_PATH` to the output of Hyper's `//hyper/wasm:npm_package` target,
-the directory containing `package.json` and `dist/raw.node.js`. Keep the whole `dist` directory together.
+Hyper Wasm runs the experimental [hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package
+in the SDK's Playwright browsers. With `--//packages/dbdcx-driver:hyper_wasm`, choose `DBDCX_BROWSER=chromium`
+(the default), `firefox` or `webkit` at runtime. The [named Bazel cases](#run-a-case-with-bazel) each bring
+only their specified browser. The Chrome target uses Playwright's Chromium headless shell.
+
+Playwright serves a private page on loopback. Hyper and the extension run in Web Workers. The page mounts
+the component and each call's input files in memory, then returns the query result as Arrow IPC. A loaded
+extension reuses the engine while the settings stay the same. To override the [pinned package](../../bazel/hyper.MODULE.bazel),
+set `HYPER_WASM_PATH` to the output of Hyper's `//hyper/wasm:npm_package` target, the directory containing
+`package.json` and `dist/raw.browser.js`. Keep the whole `dist` directory together.
 
 Keep the build flags fixed across runs. Bazel's `--test_env` changes the runtime selection for Rust
 `#[test]`, C++ `cc_test` and CLI tests without recompiling. For a local npm build, export
@@ -36,9 +40,14 @@ Keep the build flags fixed across runs. Bazel's `--test_env` changes the runtime
 
 ```sh
 export HYPERD_PATH=/absolute/path/to/hyperd
-for backend in wasmtime hyper hyper-wasm; do
+driver_tests() {
   bazel test //packages/dbdcx-driver:all --//packages/dbdcx-driver:hyper --//packages/dbdcx-driver:hyper_wasm \
-    --test_env=DBDCX_BACKEND="$backend" --test_env=HYPERD_PATH --nocache_test_results
+    --test_env=DBDCX_BACKEND="$1" --test_env=HYPERD_PATH --nocache_test_results "${@:2}"
+}
+driver_tests wasmtime
+driver_tests hyper
+for browser in chromium firefox webkit; do
+  driver_tests hyper-wasm --test_env=DBDCX_BROWSER="$browser"
 done
 ```
 
@@ -86,7 +95,9 @@ dbdcx-driver run extension.wasm --case case.json --allow-http http://127.0.0.1:8
 
 Origins cannot contain credentials, wildcards, paths (even a trailing slash), queries or fragments.
 The [loopback test](tests/http.rs) exercises both bindings and the CLI with two concurrent requests.
-Wasmtime uses the native HTTP client. Native Hyper uses its own client and Hyper Wasm uses Node's Fetch.
+Wasmtime and native Hyper use their respective HTTP clients. Hyper Wasm uses the browser's Fetch API.
+Enable CORS on the mock server for the driver's page on a different loopback port. For example, return
+`Access-Control-Allow-Origin: *` for requests without credentials and handle any required preflight requests.
 The driver sets the UDF's `http_allowed_origins` and derives the server's `http_location_allowlist`
 from the same origins.
 
@@ -190,13 +201,14 @@ bazel test //:words_test
 bazel run --config=debug //:debug_words
 ```
 
-Append `.hyper` or `.hyper_wasm` to the run or test target to build just the requested SQL backend.
+Append `.hyper`, `.hyper_wasm_chrome`, `.hyper_wasm_firefox` or `.hyper_wasm_webkit` to a run or test target.
 These targets are tagged `manual` so wildcard builds and tests keep their normal dependencies.
+Each browser target selects its own browser regardless of `DBDCX_BROWSER`.
 
 ```sh
-bazel run //:run_words.hyper_wasm
+bazel run //:run_words.hyper_wasm_chrome
 HYPERD_PATH=/path/to/hyperd bazel run //:run_words.hyper
-bazel test //:words_test.hyper_wasm
+bazel test //:words_test.hyper_wasm_firefox //:words_test.hyper_wasm_webkit
 bazel test //:words_test.hyper --test_env=HYPERD_PATH=/path/to/hyperd
 ```
 

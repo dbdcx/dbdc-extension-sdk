@@ -1,4 +1,4 @@
-//! Run a dbdcx component with Wasmtime, native Hyper or Hyper in Node.js.
+//! Run a dbdcx component with Wasmtime, native Hyper or Hyper Wasm in Chromium, Firefox or WebKit.
 
 #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
 mod hyper;

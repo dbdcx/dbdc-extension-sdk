@@ -30,13 +30,12 @@ use_repo(hapi, "hyper_crates")
 
 archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-# The experimental package's raw Node entry point returns Arrow IPC without apache-arrow JS.
-# Keep it out of the browser tests' node_modules and fetch it only for the Node backend.
+# Only Hyper browser targets need the engine. The raw client returns Arrow IPC without apache-arrow JS.
 archive(
     name = "hyperdb_wasm",
     build_file_content = """
-exports_files(["dist/raw.node.js"])
-filegroup(name = "runtime", srcs = glob(["dist/**"]) + ["package.json"], visibility = ["//visibility:public"])
+exports_files(["dist/raw.browser.js"])
+filegroup(name = "runtime", srcs = glob(["dist/**"], exclude = ["dist/*.node.js", "dist/node*.js", "dist/*.cjs", "dist/*.d.ts"]), visibility = ["//visibility:public"])
 """,
     sha256 = "9a428da76d8404ab305d65143d5b1ec7cc494913bba46f8052808516aa0afacd",
     strip_prefix = "package",

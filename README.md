@@ -16,7 +16,7 @@ still change.
 bazel test //...                                     # natively, and in Chromium, Firefox and WebKit
 bazel build //packages/dbdcx-test-extensions/simple  # an extension, a component in a .wasm file
 bazel run //packages/dbdcx-driver:run_integers_cpp   # call a function with the native driver
-bazel run //packages/dbdcx-driver:run_integers_cpp.hyper_wasm  # the same call on Hyper in Node.js
+bazel run //packages/dbdcx-driver:run_integers_cpp.hyper_wasm_chrome  # the same call on Hyper in Chromium
 bazel run //bazel:rustfmt                            # formats the Rust code
 bazel run //bazel:clang_format                       # formats the C++ code
 bazel run //bazel/compile_commands                   # compile_commands.json for clangd

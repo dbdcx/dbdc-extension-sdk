@@ -1,4 +1,4 @@
-//! A long-lived Node worker for each loaded component. Calls use separate SQL connections.
+//! A private Playwright session for each loaded component. Calls use separate SQL connections.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ impl Drop for Worker {
 impl Client {
     pub fn load(path: Option<PathBuf>, directory: &Path) -> Result<(PathBuf, Self)> {
         let entry = match path.or_else(|| std::env::var_os("HYPER_WASM_PATH").map(PathBuf::from)) {
-            Some(package) => package.join("dist/raw.node.js"),
+            Some(package) => package.join("dist/raw.browser.js"),
             None => runfile(env!("DBDCX_HYPER_WASM"))?,
         };
         let entry = entry
@@ -37,20 +37,46 @@ impl Client {
             .and_then(Path::parent)
             .ok_or_else(|| Error::new("expected a hyperdb-wasm package directory"))?
             .to_owned();
-        let mut child = Command::new(runfile(env!("DBDCX_NODE"))?)
-            .arg(runfile(env!("DBDCX_NODE_RUNNER"))?)
+        // A named Bazel case fixes the browser. Multi-browser test binaries choose at load time.
+        let runner = if let Some(runner) = option_env!("DBDCX_PLAYWRIGHT") {
+            runner
+        } else {
+            let name = std::env::var("DBDCX_BROWSER").unwrap_or_else(|_| "chromium".to_owned());
+            match name.as_str() {
+                "chromium" | "chrome" => option_env!("DBDCX_PLAYWRIGHT_CHROMIUM"),
+                "firefox" => option_env!("DBDCX_PLAYWRIGHT_FIREFOX"),
+                "webkit" => option_env!("DBDCX_PLAYWRIGHT_WEBKIT"),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "unknown DBDCX_BROWSER {name:?}, expected chromium, firefox or webkit"
+                ))
+            })?
+        };
+        // The js_binary launcher discovers its dependencies from its path under *.runfiles.
+        // On bazel run, resolving the manifest entry instead would bypass that symlink.
+        let executable = if std::env::var_os("RUNFILES_MANIFEST_FILE").is_some_and(|value| !value.is_empty()) {
+            runfile(runner)?
+        } else {
+            runfiles::find_runfiles_dir().map_err(Error::other)?.join(runner)
+        };
+        let mut child = Command::new(executable)
+            // We invoke js_binary from the caller's working directory, outside a Bazel build action.
+            .env("BAZEL_BINDIR", ".")
             .arg(entry)
             .arg(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|error| Error::new(format!("starting Node for hyperdb-wasm: {error}")))?;
+            .map_err(|error| Error::new(format!("starting Playwright for hyperdb-wasm: {error}")))?;
         let replies = BufReader::new(child.stdout.take().unwrap());
         Ok((package, Self(Mutex::new(Worker { child, replies }))))
     }
 
-    pub fn execute(&self, config: ServerConfig, create: &str, query: &str) -> Result<Vec<u8>> {
+    pub fn execute(&self, directory: &Path, config: ServerConfig, create: &str, query: &str) -> Result<Vec<u8>> {
         let request = serde_json::json!({
+            "directory": directory,
             "create": create,
             "select": query,
             "settings": {
@@ -65,7 +91,7 @@ impl Client {
         writeln!(worker.child.stdin.as_mut().unwrap(), "{request}").map_err(Error::other)?;
         let mut header = String::new();
         if worker.replies.read_line(&mut header).map_err(Error::other)? == 0 {
-            return Err(Error::new("hyperdb-wasm Node runner exited without a response"));
+            return Err(Error::new("Hyper Wasm browser exited without a response"));
         }
         // Keep Arrow IPC binary so a large result never passes through JSON.
         let response: serde_json::Value = serde_json::from_str(&header).map_err(Error::other)?;
@@ -75,7 +101,7 @@ impl Client {
         let length = response
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| Error::new("invalid Arrow length from Node"))?;
+            .ok_or_else(|| Error::new("invalid Arrow length from the browser"))?;
         let mut bytes = vec![0; length];
         worker.replies.read_exact(&mut bytes).map_err(Error::other)?;
         Ok(bytes)

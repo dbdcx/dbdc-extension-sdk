@@ -1,13 +1,13 @@
 //! Register the captured component on a private connection and read the query as Arrow IPC.
 
+#[cfg(feature = "hyper_wasm")]
+mod browser;
 #[cfg(feature = "cpp_hapi")]
 #[path = "hyper/cpp.rs"]
 mod client;
 #[cfg(all(feature = "hyper", not(feature = "cpp_hapi")))]
 #[path = "hyper/rust.rs"]
 mod client;
-#[cfg(feature = "hyper_wasm")]
-mod node;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -30,7 +30,7 @@ enum Client {
     #[cfg(feature = "hyper")]
     Native(Box<client::Client>),
     #[cfg(feature = "hyper_wasm")]
-    Node(node::Client),
+    Browser(browser::Client),
 }
 
 pub struct Component {
@@ -80,8 +80,8 @@ impl Component {
             }
             #[cfg(feature = "hyper_wasm")]
             Backend::HyperWasm(path) => {
-                let (package, client) = node::Client::load(path, directory.path())?;
-                (Backend::HyperWasm(Some(package)), Client::Node(client))
+                let (package, client) = browser::Client::load(path, directory.path())?;
+                (Backend::HyperWasm(Some(package)), Client::Browser(client))
             }
             _ => unreachable!("backend checked when loading the extension"),
         };
@@ -103,25 +103,24 @@ impl Component {
             ));
         }
         let directory = tempfile::tempdir_in(self.directory.path()).map_err(Error::other)?;
-        let root = match &self.client {
+        let (guest, inputs) = match &self.client {
             #[cfg(feature = "hyper")]
-            Client::Native(_) => self.directory.path(),
-            // The Node runtime mounts storagePath at /mnt/fs. External scans can use host paths.
+            Client::Native(_) => (self.directory.path(), directory.path()),
             #[cfg(feature = "hyper_wasm")]
-            Client::Node(_) => Path::new("/mnt/fs"),
+            Client::Browser(_) => (Path::new("/mnt/external/guest"), Path::new("/mnt/external/inputs")),
         };
-        let module = root.join("extension.wasm");
-        let (create, query, config) = statements(manifest, call, host, &module, directory.path())?;
+        let files = Files {
+            local: directory.path(),
+            mounted: inputs,
+        };
+        let (create, query, config) = statements(manifest, call, host, &guest.join("extension.wasm"), &files)?;
         let component = self.clone();
         // Keep staged inputs alive through completion even if the future is cancelled.
-        let bytes = tokio::task::spawn_blocking(move || {
-            let _inputs = directory;
-            match &component.client {
-                #[cfg(feature = "hyper")]
-                Client::Native(client) => client.execute(&_inputs, config, &create, &query),
-                #[cfg(feature = "hyper_wasm")]
-                Client::Node(client) => client.execute(config, &create, &query),
-            }
+        let bytes = tokio::task::spawn_blocking(move || match &component.client {
+            #[cfg(feature = "hyper")]
+            Client::Native(client) => client.execute(&directory, config, &create, &query),
+            #[cfg(feature = "hyper_wasm")]
+            Client::Browser(client) => client.execute(directory.path(), config, &create, &query),
         })
         .await
         .map_err(Error::other)??;
@@ -222,15 +221,21 @@ fn field_type(field: &Field) -> Result<String> {
     })
 }
 
+/// Browser SQL sees mounted paths. Native SQL reads the staged files directly.
+struct Files<'a> {
+    local: &'a Path,
+    mounted: &'a Path,
+}
+
 /// Hyper reads the same IPC stream as the SDK. A descriptor also gives an empty stream its column types.
-fn input(path: &Path, schema: SchemaRef, batches: &[Vec<u8>]) -> Result<(String, String)> {
+fn input(dir: &Files, name: &str, schema: SchemaRef, batches: &[Vec<u8>]) -> Result<(String, String)> {
     let fields = schema
         .fields()
         .iter()
         .map(|field| Ok(format!("{} {}", identifier(field.name()), field_type(field)?)))
         .collect::<Result<Vec<_>>>()?
         .join(", ");
-    let file = fs::File::create(path).map_err(Error::other)?;
+    let file = fs::File::create(dir.local.join(name)).map_err(Error::other)?;
     let mut writer = StreamWriter::try_new(file, &schema).map_err(Error::other)?;
     for bytes in batches {
         for batch in crate::decode_batches(bytes)? {
@@ -240,12 +245,12 @@ fn input(path: &Path, schema: SchemaRef, batches: &[Vec<u8>]) -> Result<(String,
     writer.finish().map_err(Error::other)?;
     let scan = format!(
         "external({}, format => 'arrowstream', columns => descriptor({fields}))",
-        path_literal(path)?
+        path_literal(&dir.mounted.join(name))?
     );
     Ok((fields, scan))
 }
 
-fn locations(dir: &Path, position: usize, files: &[ExternalSourceFile]) -> Result<String> {
+fn locations(dir: &Files, position: usize, files: &[ExternalSourceFile]) -> Result<String> {
     let mut paths = Vec::new();
     for (index, file) in files.iter().enumerate() {
         if !file.random_access {
@@ -255,13 +260,13 @@ fn locations(dir: &Path, position: usize, files: &[ExternalSourceFile]) -> Resul
         let name = Path::new(&file.path)
             .file_name()
             .ok_or_else(|| Error::new("missing source file name"))?;
-        let folder = dir.join(format!("source-{position}-{index}"));
-        fs::create_dir(&folder).map_err(Error::other)?;
-        let path = folder.join(name);
+        let folder = format!("source-{position}-{index}");
+        fs::create_dir(dir.local.join(&folder)).map_err(Error::other)?;
+        let path = Path::new(&folder).join(name);
         if let Some(content) = &file.content {
-            fs::write(&path, content).map_err(Error::other)?;
+            fs::write(dir.local.join(&path), content).map_err(Error::other)?;
         }
-        paths.push(path_literal(&path)?);
+        paths.push(path_literal(&dir.mounted.join(&path))?);
     }
     match paths.as_slice() {
         [] => Err(Error::new("Hyper requires at least one source location")),
@@ -275,7 +280,7 @@ fn statements(
     call: &Call,
     host: &dyn Host,
     module: &Path,
-    dir: &Path,
+    dir: &Files,
 ) -> Result<(String, String, ServerConfig)> {
     let mut options = Options {
         kind: call.kind,
@@ -338,11 +343,7 @@ fn statements(
                 let schema = StreamReader::try_new(table.schema.as_deref().unwrap_or_default(), None)
                     .map_err(Error::other)?
                     .schema();
-                let (fields, scan) = input(
-                    &dir.join(format!("input-{index}.arrow")),
-                    schema,
-                    &options.inputs[index],
-                )?;
+                let (fields, scan) = input(dir, &format!("input-{index}.arrow"), schema, &options.inputs[index])?;
                 (format!("TABLE({fields})"), format!("TABLE(SELECT * FROM {scan})"))
             }
             fb::ArgumentDataT::ExternalSourceArgument(_) => (
@@ -382,7 +383,7 @@ fn statements(
         Kind::Table => format!("SELECT * FROM {invoke}"),
         Kind::Scalar => {
             let schema = Arc::new(arrow_schema::Schema::new(varying));
-            let (_, scan) = input(&dir.join("input.arrow"), schema, &options.inputs[0])?;
+            let (_, scan) = input(dir, "input.arrow", schema, &options.inputs[0])?;
             format!("SELECT {invoke} AS result FROM {scan}")
         }
     };

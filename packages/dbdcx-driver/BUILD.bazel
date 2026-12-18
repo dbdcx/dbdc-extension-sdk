@@ -6,7 +6,8 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_rust//rust:defs.bzl", "rust_static_library", "rust_test")
 load("//bazel:defs.bzl", "dbdcx_driver_case")
 load("//bazel:lint.bzl", "clang_format_test", "clippy_test", "rustfmt_test")
-load(":backends.bzl", "driver_binary", "driver_library", "node_runtime")
+load("//bazel:driver_case.bzl", "HYPER_WASM_BROWSERS")
+load(":backends.bzl", "browser_runner", "driver_binary", "driver_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -22,7 +23,10 @@ BACKENDS = ["hyper", "hyper_wasm"]
     for backend in BACKENDS
 ]
 
-node_runtime(name = "node", tags = ["manual"], visibility = ["//visibility:private"])
+[
+    browser_runner(browser)
+    for browser in HYPER_WASM_BROWSERS.values()
+]
 
 config_setting(
     name = "with_both",
@@ -47,7 +51,10 @@ driver_library(name = "dbdcx_driver_cpp", cpp = True)
 
 driver_binary()
 driver_binary(backend = "hyper")
-driver_binary(backend = "hyper_wasm")
+[
+    driver_binary(backend = variant)
+    for variant in HYPER_WASM_BROWSERS
+]
 
 rust_static_library(
     name = "dbdcx_driver_ffi",
