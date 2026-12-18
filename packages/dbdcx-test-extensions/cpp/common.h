@@ -57,12 +57,15 @@ inline dbdcx::Future<std::string> fetch_page(const dbdcx::HostContext& cx, uint6
     co_return std::string(response.body.text());
 }
 
-/// A record batch with these strings as its only column.
+/// Match the nullability declared by describe_call, including for non-null text columns.
 inline dbdcx::Result<dbdcx::Array> strings(const std::string& column,
-                                           const std::vector<std::optional<std::string_view>>& values) {
-    dbdcx::ArrayBuilder builder(NANOARROW_TYPE_STRING);
-    for (const auto& value : values) builder.values().append(value);
-    return builder.finish().and_then([&](const dbdcx::Array& array) { return array.as_column(column); });
+                                           const std::vector<std::optional<std::string_view>>& values,
+                                           bool nullable = false) {
+    auto schema = dbdcx::make_schema({{column, NANOARROW_TYPE_STRING, nullable}});
+    if (!schema) return std::unexpected(std::move(schema.error()));
+    dbdcx::ArrayBuilder builder(std::move(*schema));
+    for (const auto& value : values) builder.column(0).append(value);
+    return builder.finish();
 }
 
 /// Emits one row with this text.

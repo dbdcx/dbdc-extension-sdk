@@ -34,6 +34,68 @@ fn serve(response: impl Into<Vec<u8>>) -> (String, JoinHandle<String>) {
 }
 
 #[test]
+fn grants_match_the_scheme_host_and_effective_port() {
+    let client = HttpClient::for_origins(["https://Example.test.", "https://example.test:443"]).unwrap();
+    let origins = client.allowed_origins().unwrap();
+    assert_eq!(origins.len(), 1);
+    assert_eq!(origins.first().unwrap().origin, "https://example.test:443");
+    for url in [
+        "http://example.test/",
+        "https://example.test:444/",
+        "https://example.test.evil/",
+        "https://example.test@other.test/",
+    ] {
+        let request = HttpRequest {
+            method: "GET".into(),
+            url: url.into(),
+            ..Default::default()
+        };
+        assert!(client.dispatch(request).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn reject_invalid_origin_grants() {
+    assert!(HttpClient::for_origins(Vec::<String>::new()).is_err());
+    for origin in [
+        "example.test",
+        "ftp://example.test",
+        "https://*.test",
+        "http://user:pass@example.test",
+        "https://example.test/path",
+        "https://example.test?query",
+        "https://example.test#fragment",
+        "http://example.test:0",
+        "http://example.test:65536",
+        "http://example.test:port",
+        "http://example.test:",
+        "http://",
+    ] {
+        assert!(HttpClient::for_origins([origin]).is_err(), "{origin}");
+    }
+}
+
+#[test]
+fn scoped_requests_use_the_approved_host_header() {
+    let (url, server) = serve("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    let client = HttpClient::for_origins([&url]).unwrap();
+    let request = HttpRequest {
+        method: "GET".into(),
+        url: format!("{url}/file?part=2"),
+        headers: vec![("Host".into(), "wrong.test".into())],
+        ..Default::default()
+    };
+    let tokio = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    assert_eq!(tokio.block_on(client.dispatch(request).unwrap()).status, 200);
+    let request = server.join().unwrap();
+    assert!(
+        request.contains(&format!("host: {}\r\n", url.strip_prefix("http://").unwrap())),
+        "{request}"
+    );
+    assert!(!request.contains("wrong.test"));
+}
+
+#[test]
 fn requests_and_responses_are_complete() {
     let (url, server) = serve("HTTP/1.1 422 No\r\nx-answer: b\r\ncontent-length: 3\r\nconnection: close\r\n\r\nbad");
     let response = send(HttpRequest {

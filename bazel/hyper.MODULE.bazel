@@ -1,0 +1,80 @@
+# Optional native clients for dbdcx-driver. Isolate their features from the crates linked into Wasm.
+hapi = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
+hapi.spec(
+    package = "hyperdb-api",
+    version = "=1.0.0-rc.7",
+)
+hapi.spec(
+    package = "tempfile",
+    version = "3",
+)
+hapi.annotation(
+    build_script_data = ["@dbdcx//bazel:protoc_includes"],
+    build_script_env = {"PROTOC": "$(execpath @dbdcx//bazel:protoc)"},
+    build_script_tools = ["@dbdcx//bazel:protoc"],
+    crate = "hyperdb-api-core",
+    label_injections = {"@dbdcx//bazel:protoc": "@dbdcx"},
+)
+hapi.from_specs(
+    name = "hyper_crates",
+    cargo_lockfile = "//bazel/crates:lock/hyper/Cargo.lock",
+    lockfile = "//bazel/crates:lock/hyper/cargo-bazel-lock.json",
+    supported_platform_triples = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+    ],
+)
+use_repo(hapi, "hyper_crates")
+
+archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# The experimental package's raw Node entry point returns Arrow IPC without apache-arrow JS.
+# Keep it out of the browser tests' node_modules and fetch it only for the Node backend.
+archive(
+    name = "hyperdb_wasm",
+    build_file_content = """
+exports_files(["dist/raw.node.js"])
+filegroup(name = "runtime", srcs = glob(["dist/**"]) + ["package.json"], visibility = ["//visibility:public"])
+""",
+    sha256 = "9a428da76d8404ab305d65143d5b1ec7cc494913bba46f8052808516aa0afacd",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/hyperdb-wasm/-/hyperdb-wasm-0.0.27827-dev.wasm.g925e3c39.tgz"],
+)
+
+# hyperdb-api-core generates its gRPC client with protoc, which finds the standard imports under ../include.
+[
+    archive(
+        name = "protoc_" + platform,
+        build_file_content = """
+exports_files(["bin/protoc"])
+filegroup(name = "includes", srcs = glob(["include/**/*.proto"]), visibility = ["//visibility:public"])
+""",
+        sha256 = sha256,
+        urls = ["https://github.com/protocolbuffers/protobuf/releases/download/v33.4/protoc-33.4-%s.zip" % archive_platform],
+    )
+    for platform, archive_platform, sha256 in [
+        ("linux_x86_64", "linux-x86_64", "c0040ea9aef08fdeb2c74ca609b18d5fdbfc44ea0042fcfbfb38860d35f7dd66"),
+        ("linux_arm64", "linux-aarch_64", "15aa988f4a6090636525ec236a8e4b3aab41eef402751bd5bb2df6afd9b7b5a5"),
+        ("macos_arm64", "osx-aarch_64", "726297dcfed58592fd35620a5a6246ae020c39e88f3fd4cb1827df7bcf3dfcf1"),
+        ("macos_x86_64", "osx-x86_64", "a49bec10d039e902d3b43e49938c42526f90011467609864fa6386ac4014da58"),
+    ]
+]
+
+# The C++ release supplies the matching hyperd runfile for both clients.
+[
+    archive(
+        name = "hapi_" + platform,
+        build_file = "//bazel:hyperapi.BUILD",
+        sha256 = sha256,
+        strip_prefix = "tableauhyperapi-cxx-%s-release-main.0.0.27579.r177441d5" % archive_platform,
+        urls = ["https://downloads.tableau.com/tssoftware/tableauhyperapi-cxx-%s-release-main.0.0.27579.r177441d5.zip" % archive_platform],
+    )
+    for platform, archive_platform, sha256 in [
+        ("linux_x86_64", "linux-x86_64", "7b5f16778702b49946f212babff17e73d7b36e3e7b11acc642cdf128dc0b29fc"),
+        ("linux_arm64", "linux-arm64", "bb257449451bf7970f6ff7becf576329d3f358d7afe2bfbbca30f82c5cecc4b5"),
+        ("macos_arm64", "macos-arm64", "9846df879e2f3e28106ada560bf93ff2b39cdacbd063305526095f713c7738d4"),
+        ("macos_x86_64", "macos-x86_64", "bcd4c3371b3d3e79c51720ad84bf4c11a65dff97d04500f7ead7959c70ad3cc7"),
+    ]
+]

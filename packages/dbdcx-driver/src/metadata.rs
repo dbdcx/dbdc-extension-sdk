@@ -40,7 +40,7 @@ fn input(binder: &mut Binder<'_>, bytes: &[u8], options: &mut Options) -> Result
 }
 
 pub struct Prepared<'a> {
-    metadata: fb::MetadataT,
+    pub metadata: fb::MetadataT,
     replacements: Vec<(usize, &'a [ExternalSourceFile])>,
 }
 
@@ -73,6 +73,19 @@ pub fn prepare<'a>(
     runtime: &Runtime,
     options: &mut Options,
 ) -> Result<Prepared<'a>> {
+    prepare_with(call, manifest, host, options, |position, files| {
+        bind(runtime, position, files)
+    })
+}
+
+/// Both hosts use the same argument conversions, null defaults and validation.
+pub fn prepare_with<'a>(
+    call: &'a Call,
+    manifest: &Manifest,
+    host: &dyn Host,
+    options: &mut Options,
+    mut bind_files: impl FnMut(usize, Vec<ExternalSourceFile>) -> Result<fb::ArgumentT>,
+) -> Result<Prepared<'a>> {
     let mut binder = Binder::new(manifest, call.kind, &call.function)?;
     let mut replacements = Vec::new();
     for arg in &call.arguments {
@@ -90,15 +103,15 @@ pub fn prepare<'a>(
                 None
             }
             Argument::Sources(name) => {
-                binder.external_source(bind(runtime, position, host.sources(name)?)?)?;
+                binder.external_source(bind_files(position, host.sources(name)?)?)?;
                 None
             }
             Argument::Files(files) => {
-                binder.external_source(bind(runtime, position, files.clone())?)?;
+                binder.external_source(bind_files(position, files.clone())?)?;
                 None
             }
             Argument::ChangingFiles { planned, executed } => {
-                binder.external_source(bind(runtime, position, planned.clone())?)?;
+                binder.external_source(bind_files(position, planned.clone())?)?;
                 replacements.push((position, executed.as_slice()));
                 None
             }

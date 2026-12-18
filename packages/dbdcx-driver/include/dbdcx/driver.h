@@ -36,12 +36,17 @@ struct Source {
 struct Host {
     std::function<Response(const Request&)> http;
     std::function<std::vector<Source>(std::string_view)> sources;
-    /// Accept one Arrow IPC batch before the worker resumes. Throw to stop the call.
+    /// Accept one Arrow IPC batch. Throw to stop delivery. Hyper finishes its query before delivery.
     std::function<void(std::string_view)> output;
+    /// Send real requests only to these origins, using the native client or Hyper.
+    std::vector<std::string> http_allowed_origins;
+    /// Opt in to the unrestricted native client on Wasmtime. Mutually exclusive with origins and http.
+    bool use_http_client = false;
 };
 
 enum class Kind { Table, Scalar };
 enum class Mode { Normal, Debug };
+enum class Backend { Wasmtime, Hyper, HyperWasm };
 
 struct Argument {
     DbdcxArgumentKind kind;
@@ -57,12 +62,11 @@ struct Call {
 };
 
 struct Result {
-    DbdcxStats stats{};
     /// Complete Arrow IPC streams, one batch each.
     std::vector<std::string> batches;
 };
 
-/// Compiles once. Each run creates new instances and calls both planner and executor.
+/// Loads a component once. Normal mode selects DBDCX_BACKEND, defaulting to Wasmtime.
 class Extension {
     using Error = std::unique_ptr<char, decltype(&dbdcx_driver_free_error)>;
     std::unique_ptr<DbdcxExtension, decltype(&dbdcx_driver_destroy)> extension{nullptr, dbdcx_driver_destroy};
@@ -129,6 +133,16 @@ class Extension {
         extension.reset(handle);
     }
 
+    /// Override HYPERD_PATH (executable) or HYPER_WASM_PATH (package directory) for this extension.
+    Extension(std::string_view component, Backend backend, std::string_view path = {}) {
+        DbdcxExtension* handle = nullptr;
+        auto name = backend == Backend::Hyper ? "hyper" : backend == Backend::HyperWasm ? "hyper-wasm" : "wasmtime";
+        Error error(dbdcx_driver_load_backend(bytes(component), bytes(name), bytes(path), &handle),
+                    dbdcx_driver_free_error);
+        if (error) throw std::runtime_error(error.get());
+        extension.reset(handle);
+    }
+
     Result run(const Call& call, const Host& host = {}) const {
         std::vector<DbdcxArgument> arguments;
         for (const auto& arg : call.arguments) arguments.push_back({arg.kind, bytes(arg.value)});
@@ -136,8 +150,12 @@ class Extension {
                              arguments.size()};
         Result result;
         Context context{host, result, {}};
-        DbdcxHost callbacks{&context, host.http ? http : nullptr, host.sources ? sources : nullptr, output};
-        Error error(dbdcx_driver_run(extension.get(), &invocation, &callbacks, &result.stats), dbdcx_driver_free_error);
+        std::vector<DbdcxBytes> origins;
+        for (const auto& origin : host.http_allowed_origins) origins.push_back(bytes(origin));
+        DbdcxHost callbacks{
+            &context,       host.http ? http : nullptr, host.sources ? sources : nullptr, output, origins.data(),
+            origins.size(), host.use_http_client};
+        Error error(dbdcx_driver_run(extension.get(), &invocation, &callbacks), dbdcx_driver_free_error);
         if (context.error) std::rethrow_exception(context.error);
         if (error) throw std::runtime_error(error.get());
         return result;

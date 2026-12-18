@@ -1,10 +1,98 @@
-# Debug an extension with `dbdcx-driver` and LLDB
+# Run and debug an extension with `dbdcx-driver`
 
-`dbdcx-driver` embeds Wasmtime and uses the SDK's native host and task scheduler.
+By default, `dbdcx-driver` embeds Wasmtime and uses the SDK's native host and task scheduler.
 Give it a WebAssembly component and a call.
 It calls `describe_call`, passes the plan data to `run`, and drives tasks, morsel generators, workers and
 resumptions until the call finishes.
 You can debug the same component you ship if you retain its DWARF information.
+
+## Run the same tests on three backends
+
+Wasmtime is built in. Enable either or both SQL engines at build time. The SDK fetches each optional
+engine only when a target needs it.
+
+| `DBDCX_BACKEND` | Bazel build flag in the SDK | Runtime override |
+| --- | --- | --- |
+| `wasmtime` | None | None |
+| `hyper` | `--//packages/dbdcx-driver:hyper` | `HYPERD_PATH` points to a `hyperd` executable |
+| `hyper-wasm` | `--//packages/dbdcx-driver:hyper_wasm` | `HYPER_WASM_PATH` points to a local npm package directory |
+
+For native Hyper, Rust and the CLI use [Hyper API for Rust](https://github.com/tableau/hyper-api-rust).
+The C++ binding uses the [C++ Hyper API](https://tableau.github.io/hyper-db/docs/releases/).
+Both default to the server bundled with the C++ package. The pinned public release (0.0.27579) lacks Wasm UDFs.
+For now, set `HYPERD_PATH` to a build with `LANGUAGE wasm`, its matching `wasm_udf_compiler` and the SDK's
+0.2.0 contract. Keep the helper beside `hyperd` or in its Bazel output tree.
+
+For Hyper Wasm, both bindings use the SDK's Node toolchain and the experimental
+[hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package pinned in
+[hyper.MODULE.bazel](../../bazel/hyper.MODULE.bazel). Each loaded extension has one Node process.
+It reuses the engine across calls with the same settings. The raw Node client passes Arrow IPC directly to Rust.
+To test a local build, set `HYPER_WASM_PATH` to the output of Hyper's `//hyper/wasm:npm_package` target,
+the directory containing `package.json` and `dist/raw.node.js`. Keep the whole `dist` directory together.
+
+Keep the build flags fixed across runs. Bazel's `--test_env` changes the runtime selection for Rust
+`#[test]`, C++ `cc_test` and CLI tests without recompiling. For a local npm build, export
+`HYPER_WASM_PATH` and add `--test_env=HYPER_WASM_PATH`. Disable test caching when a local build changes in place.
+
+```sh
+export HYPERD_PATH=/absolute/path/to/hyperd
+for backend in wasmtime hyper hyper-wasm; do
+  bazel test //packages/dbdcx-driver:all --//packages/dbdcx-driver:hyper --//packages/dbdcx-driver:hyper_wasm \
+    --test_env=DBDCX_BACKEND="$backend" --test_env=HYPERD_PATH --nocache_test_results
+done
+```
+
+In an extension repository, prefix the flag labels with `@dbdcx`, as in
+`--@dbdcx//packages/dbdcx-driver:hyper_wasm`. Selecting a backend that was left out of the build returns an error.
+
+`Extension::load`, `Extension::load_file` and the normal C++ constructor read `DBDCX_BACKEND` at load time.
+To choose inside a test, pass `Backend::Hyper(None)` or `Backend::HyperWasm(None)` to
+`Extension::load_with_backend` in Rust. Supply `Some(path)` to override the environment for this extension.
+C++ accepts `Extension(component, Backend::Hyper, path)` or `Extension(component, Backend::HyperWasm, path)`.
+The path is optional. The CLI accepts `--backend wasmtime|hyper|hyper-wasm` on `run` and `test`.
+`--hyperd PATH` and `--hyper-wasm-path DIR` select the corresponding backend and override its path.
+
+Hyper registers a temporary SQL function from the manifest, reads Arrow inputs and local files from a private
+directory, and returns the query result as Arrow IPC. A source's path includes its temporary directory.
+Compare column names and row values across hosts. SQL may change row order and batch boundaries.
+Hyper controls its own Wasm instances. `parallelism` sets its query thread limits.
+Output callbacks see result batches after the query finishes. An error stops delivery of further batches.
+
+Use Wasmtime for LLDB, sequential-only files, changing files between planning and execution, and exact batch sizes.
+On Hyper, progress, source byte counts and live handles stay zero, and guest logs stay empty.
+
+## Test against an HTTP server
+
+The default host denies HTTP. To use the same test server on all three backends, pass its URL to the extension
+and grant its origin to the driver. The grant permits any path at that exact scheme, host and effective port.
+These examples use a mock listening on `127.0.0.1:8080`.
+
+```rust
+let client = dbdcx_driver::HttpClient::for_origins(["http://127.0.0.1:8080"])?;
+let output = extension.run(&call, &client)?;
+```
+
+```cpp
+dbdcx::driver::Host host;
+host.http_allowed_origins = {"http://127.0.0.1:8080"};
+auto result = extension.run(call, host);
+```
+
+In the CLI, repeat `--allow-http ORIGIN` for each server. The flag applies to every case in a `test` run.
+
+```sh
+dbdcx-driver run extension.wasm --case case.json --allow-http http://127.0.0.1:8080
+```
+
+Origins cannot contain credentials, wildcards, paths (even a trailing slash), queries or fragments.
+The [loopback test](tests/http.rs) exercises both bindings and the CLI with two concurrent requests.
+Wasmtime uses the native HTTP client. Native Hyper uses its own client and Hyper Wasm uses Node's Fetch.
+The driver sets the UDF's `http_allowed_origins` and derives the server's `http_location_allowlist`
+from the same origins.
+
+With Wasmtime, `HttpClient::default()` in Rust and `host.use_http_client = true` in C++ allow unrestricted
+requests. Hyper requires explicit origins. Choose one HTTP mode per call. Scripted `http` fixtures and
+in-process HTTP callbacks require Wasmtime and never fall back to the network.
 
 ## Step Through A C++ Coroutine
 
@@ -102,7 +190,20 @@ bazel test //:words_test
 bazel run --config=debug //:debug_words
 ```
 
-All three targets build the component and the driver. The run and test targets execute the same call and fail
+Append `.hyper` or `.hyper_wasm` to the run or test target to build just the requested SQL backend.
+These targets are tagged `manual` so wildcard builds and tests keep their normal dependencies.
+
+```sh
+bazel run //:run_words.hyper_wasm
+HYPERD_PATH=/path/to/hyperd bazel run //:run_words.hyper
+bazel test //:words_test.hyper_wasm
+bazel test //:words_test.hyper --test_env=HYPERD_PATH=/path/to/hyperd
+```
+
+Use `wasmtime_only = True` for cases with scripted HTTP responses. The macro then generates only the
+unsuffixed targets. Debugging with LLDB always uses Wasmtime.
+
+All targets build the component and the driver. The run and test targets execute the same call and fail
 if an `expected` check fails. Arguments after `--` go to the driver. A relative output directory starts at
 the directory where you invoked Bazel.
 
@@ -149,7 +250,7 @@ All fixture paths are relative to the case file.
 
 `run` prints tab-separated rows.
 Use `--output-dir DIR` to save one IPC stream per emission in a new or empty directory instead.
-`--trace` shows scheduler events, HTTP requests, logs and wait counts on stderr.
+`--trace` shows scheduler events, HTTP requests and logs on stderr.
 Use `dbdcx-driver test component.wasm --cases cases` for a suite targeting **one** extension.
 It runs `*.json` and `*/case.json` in sorted order and exits unsuccessfully if any case fails.
 
@@ -161,19 +262,22 @@ Depend on `//packages/dbdcx-driver:dbdcx_driver` for Rust.
 use dbdcx_driver::{Argument, Call, Extension, Kind, Result};
 
 fn check(component: &[u8]) -> Result<()> {
-    let extension = Extension::debug(component)?;
+    let extension = Extension::load(component)?;
     let mut call = Call::new(Kind::Table, "integers");
     call.arguments.push(Argument::Integer(10));
     let output = extension.run(&call, &())?;
-    assert_eq!(output.run.outputs.len(), 3);
+    assert_eq!(output.row_count()?, 10);
+    assert_eq!(output.schema().field(0).name(), "value");
     Ok(())
 }
 ```
 
-Use `Extension::load` for ordinary execution and `run_async` inside a Tokio runtime.
+`output.schema()` includes the Arrow field metadata even if the result is empty.
+`output.outputs()` borrows the raw Arrow IPC streams. Use `output.batches()?` to decode them.
+Use `run_async` inside a Tokio runtime.
 Implement [Host](src/lib.rs) for synchronous `http`, asynchronous `start_http`, source sets via `sources`,
 or scheduler events via `event`.
-Returning an error from an output event stops the call before the worker resumes.
+Returning an error from an output event stops delivery. With Wasmtime it also stops the emitting worker.
 
 For a test with in-memory files, pass them directly to the call. The same compiled extension can run many calls.
 
@@ -192,7 +296,7 @@ fn check_sources(path: &str) -> Result<()> {
 }
 ```
 
-Use `Argument::ChangingFiles { planned, executed }` to replace the files after planning. Execution gets the original
+With Wasmtime, use `Argument::ChangingFiles { planned, executed }` to replace the files after planning. Execution gets the original
 plan and the updated paths, sizes and access modes. `source_bytes_read` counts bytes returned across both phases.
 `row_count()` counts rows without retaining all the decoded batches. `batches()` decodes the Arrow batches in
 emission order. `one_batch()` requires a single emission containing a single batch.
@@ -200,11 +304,13 @@ emission order. `one_batch()` requires a single emission containing a single bat
 Arguments are bound to the parameters of the function in the manifest of the extension, as a host binds them: a
 constant gets the type of its parameter if SQL converts it, numbers to numbers and text to text, dates and times, and
 optional parameters that a call leaves out get NULL. `Argument::Null` is NULL of the type of its parameter. Use
-`Argument::Constant` with a one-element Arrow array for a value that the others do not give, such as a list. `output.progress()` sums the progress reports of the workers. `output.live_http_requests` counts
-requests the guest has yet to drop. To contact a test server explicitly, pass `&HttpClient::default()` as the host.
-The default host `&()` rejects HTTP requests.
+`Argument::Constant` with a one-element Arrow array for a value that the others do not give, such as a list.
 
-By default, `Extension::run` creates fresh Wasm instances on every call. Use a session when calls can share guest
+With Wasmtime, `output.progress()` sums the workers' progress reports and `output.live_http_requests` counts
+requests the guest has yet to drop. A custom Rust host can implement `Host::http_client` to combine a
+scoped client with source and output callbacks.
+
+With Wasmtime, `Extension::run` creates fresh Wasm instances on every call. Use a session when calls can share guest
 memory or when more workers than instances should be able to wait for I/O.
 
 ```rust
@@ -213,7 +319,7 @@ call.parallelism = 16;
 let output = session.run(&call, &host)?;
 ```
 
-Calls on one session run serially. Each gets fresh source and HTTP tables. A failed or cancelled call, or a call
+Calls on one Wasmtime session run serially. Each gets fresh source and HTTP tables. A failed or cancelled call, or a call
 that leaves resources open, discards the pool. Use separate sessions for calls that must not share guest state.
 
 For C++17, depend on `//packages/dbdcx-driver:driver`, which links the Rust implementation.
@@ -236,7 +342,7 @@ The wrapper rethrows callback exceptions after the Rust call returns.
 See the [C++ test](tests/cpp.cc) and [Rust tests](tests/driver.rs) for examples.
 Run `bazel test //packages/dbdcx-driver:all` to exercise both bindings and the CLI.
 
-Calls reuse the compiled component.
+With Wasmtime, calls reuse the compiled component.
 `dbdcx-driver` buffers fixture data and results in memory and resolves named source sets before planning.
-It models the extension interface without running a SQL engine or reproducing production scheduling and timeouts.
+The Wasmtime host models the extension interface without running a SQL engine or reproducing production scheduling and timeouts.
 A callback cannot interrupt guest code that never yields.

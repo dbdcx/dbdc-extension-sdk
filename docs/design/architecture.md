@@ -66,8 +66,9 @@ An extension in its own repository depends on the Bazel module `dbdcx`, e.g.
 [snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `dbdcx_browser_test`, `rustfmt_test` and
 `clippy_test` from `@dbdcx//bazel:defs.bzl`, or `dbdcx_cc` and `clang_format_test`.
 [`dbdcx_driver_case`](../../packages/dbdcx-driver/README.md#run-a-case-with-bazel) defines targets to run, debug
-and test the same call natively. An extension can also test with
-`dbdcx-test-native` against scripted responses or, with its `HttpClient`, against emulators and services.
+and test a call with Wasmtime. The optional `.hyper` and `.hyper_wasm` run and test targets execute that call
+as SQL on native Hyper or on Hyper in Node.js. Both share the driver's SQL generation and Arrow IPC decoding.
+Tests can grant HTTP access to a local emulator on all three backends. Scripted responses require Wasmtime.
 
 In browsers it tests with `dbdcx_browser_test`, which needs neither npm nor a bundler in that repository: the SDK builds
 the page (`extension_tests` of `dbdcx-test-web`) and the Playwright driver. The driver serves the extension and the

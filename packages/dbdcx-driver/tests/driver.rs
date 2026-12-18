@@ -1,12 +1,24 @@
 use dbdcx_driver::{
-    Argument, Call, Error, ExecutionEvent, Extension, ExternalSourceFile, Host, HttpRequest, HttpResponse, Kind, Result,
+    Argument, Backend, Call, Error, ExecutionEvent, Extension, ExternalSourceFile, Host, HttpRequest, HttpResponse,
+    Kind, Result,
 };
 use dbdcx_test_core::functions::{batch, int64_output, string_output};
 use std::cell::Cell;
 
 fn load(name: &str) -> Extension {
     let path = std::env::var(name).unwrap();
-    Extension::load_file(path).unwrap()
+    let extension = Extension::load_file(path).unwrap();
+    assert_eq!(
+        std::mem::discriminant(extension.backend()),
+        std::mem::discriminant(&Backend::from_env().unwrap())
+    );
+    extension
+}
+
+// These tests need in-process callbacks or the original guest emissions.
+fn wasmtime(name: &str) -> Extension {
+    let bytes = std::fs::read(std::env::var(name).unwrap()).unwrap();
+    Extension::load_with_backend(&bytes, Backend::Wasmtime).unwrap()
 }
 
 struct Mock(Cell<usize>);
@@ -27,31 +39,30 @@ impl Host for Mock {
         assert_eq!(name, "files");
         Ok(vec![
             ExternalSourceFile::new("a.csv", "heading\n1"),
-            ExternalSourceFile::sequential("b.csv", "two"),
+            ExternalSourceFile::new("b.csv", "two"),
         ])
     }
 }
 
 #[test]
 fn planner_executor_and_workers_use_the_supplied_host() -> Result<()> {
-    let extension = load("LIFECYCLE");
+    let extension = wasmtime("LIFECYCLE");
     let mut call = Call::new(Kind::Table, "fetch_around_task");
     let err = extension.run(&call, &()).unwrap_err();
     assert!(err.0.contains("unhandled HTTP"), "{err}");
     let host = Mock(Cell::new(0));
     let output = extension.run(&call, &host)?;
     assert_eq!(host.0.get(), 3);
-    assert_eq!(output.run.tasks, 2);
     assert_eq!(output.live_http_requests, 0);
     assert_eq!(
-        string_output(&output.run.outputs[0])?,
+        string_output(&output.outputs()[0])?,
         [Some("page 0, page 1, page 2".into())]
     );
     call.function = "infer_schema".into();
     host.0.set(0);
     let output = extension.run(&call, &host)?;
     assert_eq!(output.columns(), ["page 0"]);
-    assert_eq!(string_output(&output.run.outputs[0])?, [Some("planned page 0".into())]);
+    assert_eq!(string_output(&output.outputs()[0])?, [Some("planned page 0".into())]);
     Ok(())
 }
 
@@ -64,8 +75,12 @@ fn source_set_is_visible_to_planner_and_workers() -> Result<()> {
     let output = extension.run(&call, &Mock(Cell::new(0)))?;
     assert_eq!(output.columns(), ["heading"]);
     let mut values = vec![];
-    for bytes in output.run.outputs {
-        values.extend(string_output(&bytes)?);
+    for bytes in output.outputs() {
+        values.extend(string_output(bytes)?);
+    }
+    // Hyper exposes the absolute path of each staged file.
+    for value in values.iter_mut().flatten() {
+        *value = value.rsplit('/').next().unwrap().to_owned();
     }
     values.sort();
     assert_eq!(values, [Some("a.csv: heading\n1".into()), Some("b.csv: two".into())]);
@@ -74,7 +89,7 @@ fn source_set_is_visible_to_planner_and_workers() -> Result<()> {
 
 #[test]
 fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
-    let mut session = load("SOURCES").session(1)?;
+    let mut session = wasmtime("SOURCES").session(1)?;
     let mut call = Call::new(Kind::Table, "read_external_sources");
     call.parallelism = 4;
     call.arguments.push(Argument::ChangingFiles {
@@ -84,7 +99,7 @@ fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
     let output = session.run(&call, &())?;
     assert_eq!(output.columns(), ["heading"]);
     assert_eq!(
-        string_output(&output.run.outputs[0])?,
+        string_output(&output.outputs()[0])?,
         [Some("after.csv: new content".into())]
     );
     assert_eq!(output.one_batch()?.schema().field(0).name(), "heading");
@@ -107,7 +122,7 @@ fn scalar_input_and_early_stop() -> Result<()> {
     let mut call = Call::new(Kind::Scalar, "double");
     call.arguments.push(Argument::Input(batch(&[3, 11])?));
     let result = extension.run(&call, &())?;
-    assert_eq!(int64_output(&result.run.outputs[0])?.1, [Some(6), Some(22)]);
+    assert_eq!(int64_output(&result.outputs()[0])?.1, [Some(6), Some(22)]);
     struct Stop;
     impl Host for Stop {
         fn event(&self, event: ExecutionEvent<'_>) -> Result<()> {
@@ -121,8 +136,22 @@ fn scalar_input_and_early_stop() -> Result<()> {
     call.arguments.push(Argument::Integer(10));
     assert_eq!(extension.run(&call, &Stop).unwrap_err().0, "stop");
     let output = extension.run(&call, &())?;
-    assert_eq!(output.run.outputs.len(), 3);
     assert_eq!(output.row_count()?, 10);
+    let mut values = Vec::new();
+    for bytes in output.outputs() {
+        values.extend(int64_output(bytes)?.1);
+    }
+    values.sort();
+    assert_eq!(values, (0..10).map(Some).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
+fn wasmtime_preserves_guest_emissions() -> Result<()> {
+    let mut call = Call::new(Kind::Table, "integers");
+    call.arguments.push(Argument::Integer(10));
+    let output = wasmtime("SIMPLE").run(&call, &())?;
+    assert_eq!(output.outputs().len(), 3);
     assert_eq!(
         output
             .batches()?
@@ -151,7 +180,7 @@ fn arrow_constants_must_have_one_value_and_a_failed_session_can_retry() -> Resul
         Argument::Integer(2),
     ];
     let output = session.run(&call, &())?;
-    assert_eq!(string_output(&output.run.outputs[0])?, [Some("bc".into())]);
+    assert_eq!(string_output(&output.outputs()[0])?, [Some("bc".into())]);
     for values in [vec![], vec![1, 2]] {
         call.arguments[1] = Argument::Constant(Arc::new(Int32Array::from(values)));
         let error = session.run(&call, &()).unwrap_err();
@@ -159,7 +188,10 @@ fn arrow_constants_must_have_one_value_and_a_failed_session_can_retry() -> Resul
     }
     call.arguments[1] = Argument::Text("random".into());
     let output = session.run(&call, &())?;
-    assert_eq!(output.source_bytes_read, 2);
+    assert_eq!(string_output(&output.outputs()[0])?, [Some("bc".into())]);
+    if matches!(extension.backend(), Backend::Wasmtime) {
+        assert_eq!(output.source_bytes_read, 2);
+    }
     Ok(())
 }
 
@@ -181,15 +213,49 @@ fn scalar_calls_get_constants_after_their_columns_and_null_for_those_left_out() 
     };
     let both = call(vec![Argument::Text("<".into()), Argument::Text(">".into())])?;
     assert_eq!(
-        string_output(&both.run.outputs[0])?,
+        string_output(&both.outputs()[0])?,
         [Some("<a>".into()), None, Some("<b>".into())]
     );
     let prefix = call(vec![Argument::Text("<".into())])?;
     assert_eq!(
-        string_output(&prefix.run.outputs[0])?,
+        string_output(&prefix.outputs()[0])?,
         [Some("<a".into()), None, Some("<b".into())]
     );
     let error = call(vec![Argument::Text("<".into()), Argument::Integer(1)]).unwrap_err();
     assert_eq!(error.0, "argument 3 of affix, suffix, is Int64 and not Utf8");
+    Ok(())
+}
+
+#[test]
+fn table_input_and_empty_result() -> Result<()> {
+    let mut call = Call::new(Kind::Table, "sum_rows");
+    call.arguments = vec![
+        Argument::Integer(1),
+        Argument::Integer(0),
+        Argument::Input(batch(&[5, 6, 9])?),
+    ];
+    let output = load("INPUTS").run(&call, &())?;
+    assert_eq!(
+        string_output(&output.outputs()[0])?,
+        [Some("sum 20, 3 rows, 1 batches".into())]
+    );
+
+    let mut call = Call::new(Kind::Table, "integers");
+    call.arguments.push(Argument::Integer(0));
+    let output = load("SIMPLE").run(&call, &())?;
+    assert_eq!(output.row_count()?, 0);
+    assert_eq!(output.schema().field(0).name(), "value");
+    assert_eq!(output.columns(), ["value"]);
+    Ok(())
+}
+
+#[test]
+fn quoted_text_and_null_round_trip() -> Result<()> {
+    let mut call = Call::new(Kind::Table, "echo");
+    let value = "O'Brien: '); SELECT 42; --";
+    call.arguments.push(Argument::Text(value.into()));
+    let output = load("ARGUMENTS").run(&call, &())?;
+    assert_eq!(output.columns(), ["value"]);
+    assert_eq!(string_output(&output.outputs()[0])?, [Some(value.into()), None]);
     Ok(())
 }

@@ -1,62 +1,88 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_static_library", "rust_test")
 load("//bazel:defs.bzl", "dbdcx_driver_case")
 load("//bazel:lint.bzl", "clang_format_test", "clippy_test", "rustfmt_test")
+load(":backends.bzl", "driver_binary", "driver_library", "node_runtime")
 
 package(default_visibility = ["//visibility:public"])
 
-rust_library(
-    name = "dbdcx_driver",
-    srcs = ["src/lib.rs", "src/metadata.rs"],
-    crate_root = "src/lib.rs",
-    deps = [
-        "//packages/dbdcx-manifest:dbdcx_manifest",
-        "//packages/dbdcx-test-core:dbdcx_test_core",
-        "//packages/dbdcx-test-native:dbdcx_test_native",
-        "//spec:schemas",
-        "@crates//:arrow-array",
-        "@crates//:arrow-ipc",
-        "@crates//:arrow-schema",
-        "@crates//:tokio",
-        "@crates//:wasmtime",
-    ],
+BACKENDS = ["hyper", "hyper_wasm"]
+
+[
+    bool_flag(name = backend, build_setting_default = False)
+    for backend in BACKENDS
+]
+
+[
+    config_setting(name = "with_" + backend, flag_values = {":" + backend: "true"})
+    for backend in BACKENDS
+]
+
+node_runtime(name = "node", tags = ["manual"], visibility = ["//visibility:private"])
+
+config_setting(
+    name = "with_both",
+    flag_values = {":hyper": "true", ":hyper_wasm": "true"},
 )
 
-rust_binary(
-    name = "dbdcx-driver",
-    srcs = ["src/main.rs"],
-    deps = [
-        ":dbdcx_driver",
-        "@crates//:arrow-array",
-        "@crates//:arrow-cast",
-        "@crates//:serde",
-        "@crates//:serde_json",
-        "@crates//:tokio",
-    ],
-)
+[
+    alias(
+        name = name,
+        actual = select({
+            "//bazel/platforms:" + platform: "@hapi_" + platform + "//:" + target
+            for platform in ["linux_x86_64", "linux_arm64", "macos_arm64", "macos_x86_64"]
+        }),
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
+    for name, target in [("hyperd", "lib/hyper/hyperd"), ("hyperapi", "hyperapi")]
+]
+
+driver_library(name = "dbdcx_driver")
+driver_library(name = "dbdcx_driver_cpp", cpp = True)
+
+driver_binary()
+driver_binary(backend = "hyper")
+driver_binary(backend = "hyper_wasm")
 
 rust_static_library(
     name = "dbdcx_driver_ffi",
     srcs = ["src/ffi.rs"],
-    deps = [":dbdcx_driver"],
+    deps = select({
+        ":with_hyper": [":dbdcx_driver_cpp"],
+        "//conditions:default": [":dbdcx_driver"],
+    }),
 )
 
 cc_library(
     name = "driver",
+    srcs = select({
+        ":with_hyper": ["src/hyper.cc"],
+        "//conditions:default": [],
+    }),
+    # The Rust archive references the C++ client after the linker visits this library.
+    alwayslink = True,
+    copts = ["-std=c++17"],
     hdrs = glob(["include/dbdcx/*.h"]),
     includes = ["include"],
-    deps = [":dbdcx_driver_ffi"],
+    deps = [":dbdcx_driver_ffi"] + select({
+        ":with_hyper": [":hyperapi"],
+        "//conditions:default": [],
+    }),
 )
 
 [
     rust_test(
         name = "driver_" + language + "_test",
         srcs = ["tests/driver.rs"],
-        data = [prefix + name for name in ["arguments", "simple", "lifecycle", "external_sources"]],
+        data = [prefix + name for name in ["arguments", "simple", "lifecycle", "external_sources", "inputs"]],
         env = {
             "ARGUMENTS": "$(rootpath " + prefix + "arguments)",
+            "INPUTS": "$(rootpath " + prefix + "inputs)",
             "LIFECYCLE": "$(rootpath " + prefix + "lifecycle)",
             "SIMPLE": "$(rootpath " + prefix + "simple)",
             "SOURCES": "$(rootpath " + prefix + "external_sources)",
@@ -79,13 +105,43 @@ cc_test(
     args = [
         "$(rootpath //packages/dbdcx-test-extensions/lifecycle)",
         "$(rootpath //packages/dbdcx-test-extensions/external_sources)",
+        "$(rootpath //packages/dbdcx-test-extensions/arguments)",
     ],
     copts = ["-std=c++17"],
     data = [
+        "//packages/dbdcx-test-extensions/arguments",
         "//packages/dbdcx-test-extensions/external_sources",
         "//packages/dbdcx-test-extensions/lifecycle",
     ],
     deps = [":driver"],
+)
+
+# The Rust test owns the loopback server and exercises both bindings and the CLI.
+cc_binary(
+    name = "http_cpp",
+    testonly = True,
+    srcs = ["tests/http.cc"],
+    copts = ["-std=c++17"],
+    deps = [":driver"],
+)
+
+rust_test(
+    name = "http_client_test",
+    srcs = ["tests/http.rs"],
+    data = [
+        ":dbdcx-driver",
+        ":http_cpp",
+        "//packages/dbdcx-test-extensions/http",
+    ],
+    env = {
+        "CLI": "$(rootpath :dbdcx-driver)",
+        "HTTP_CPP": "$(rootpath :http_cpp)",
+        "HTTP_WASM": "$(rootpath //packages/dbdcx-test-extensions/http)",
+    },
+    deps = [
+        ":dbdcx_driver",
+        "//packages/dbdcx-test-core:dbdcx_test_core",
+    ],
 )
 
 rustfmt_test()
@@ -94,6 +150,7 @@ clippy_test(deps = [
     ":dbdcx_driver",
     ":dbdcx_driver_ffi",
     ":driver_rust_test",
+    ":http_client_test",
     ":dbdcx-driver",
 ])
 
@@ -131,6 +188,7 @@ dbdcx_driver_case(
     name = "http",
     case = "examples/http.json",
     extension = "//packages/dbdcx-test-extensions/cpp:lifecycle",
+    wasmtime_only = True,
 )
 
 dbdcx_driver_case(

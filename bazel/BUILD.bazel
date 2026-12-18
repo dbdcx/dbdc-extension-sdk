@@ -1,6 +1,19 @@
 load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
+[
+    alias(
+        name = name,
+        actual = select({
+            "//bazel/platforms:" + platform: "@protoc_" + platform + "//:" + target
+            for platform in ["linux_x86_64", "linux_arm64", "macos_arm64", "macos_x86_64"]
+        }),
+        tags = ["manual"],
+        visibility = ["//visibility:public"],
+    )
+    for name, target in [("protoc", "bin/protoc"), ("protoc_includes", "includes")]
+]
+
 # Firefox and WebKit of Playwright as one folder each; their launchers find the browser next to them (browser_test.bzl)
 copy_to_directory(
     name = "playwright_firefox",
