@@ -22,7 +22,7 @@ Set breakpoints in [Integers::run and emit_integers](../dbdcx-test-extensions/cp
 They stay pending until Wasmtime compiles the component and registers the generated code with LLDB.
 
 ```text
-(lldb) breakpoint set -f simple.cc -l 159
+(lldb) breakpoint set --one-shot true -f simple.cc -l 162
 (lldb) breakpoint set -f simple.cc -l 141
 (lldb) run
 (lldb) frame variable count
@@ -33,7 +33,7 @@ They stay pending until Wasmtime compiles the component and registers the genera
 (lldb) continue
 ```
 
-The first stop shows `count = 10` in `run`.
+The first stop shows `count = 10` in `run`. The one-shot breakpoint stops only on the first pass through the loop.
 The next two stops are in the worker, before it emits the first batch and after it resumes to process the next range.
 Use a breakpoint in the resumed code to follow a coroutine across a suspension.
 LLDB may label that frame `.resume`.
@@ -60,7 +60,12 @@ bazel run --config=debug //packages/dbdcx-driver:debug_integers_rust
 (lldb) run
 (lldb) frame variable count
 (lldb) continue
+(lldb) breakpoint disable
+(lldb) continue
 ```
+
+The first stop shows `count = 10`. The next stop is in `emit_integers` before it emits a batch.
+Apple LLDB may warn that it lacks a Rust plugin. You can still step through the source and inspect `count`.
 
 ## Run A Case With Bazel
 
