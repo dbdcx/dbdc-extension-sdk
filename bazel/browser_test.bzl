@@ -11,6 +11,8 @@ _CHROMIUM = Label("@playwright_chromium//:chromium")
 _CHROMIUM_RUNTIME = Label("@playwright_chromium//:runtime")
 _FIREFOX = Label("//bazel:playwright_firefox")
 _WEBKIT = Label("//bazel:playwright_webkit")
+_WEBKIT_LAUNCHER = Label("@playwright_webkit//:" + WEBKIT_EXECUTABLE)
+_WEBKIT_RUNTIME = Label("@playwright_webkit//:runtime")
 _MACOS = Label("@platforms//os:macos")
 
 # The files of a browser, the path of its executable per OS and the variables that it needs
@@ -29,8 +31,16 @@ _BROWSERS = {
         env = {"MOZ_DISABLE_CONTENT_SANDBOX": "1"},
     ),
     "webkit": struct(
-        files = [_WEBKIT],
-        executable = {"//conditions:default": "$(rootpath {})/{}".format(_WEBKIT, WEBKIT_EXECUTABLE)},
+        # copy_to_directory dereferences framework symlinks. On macOS, the driver resolves the
+        # launcher's real path so WebKit and its helper processes load the same bundled frameworks.
+        files = select({
+            _MACOS: [_WEBKIT_LAUNCHER, _WEBKIT_RUNTIME],
+            "//conditions:default": [_WEBKIT],
+        }),
+        executable = {
+            _MACOS: "$(rootpath {})".format(_WEBKIT_LAUNCHER),
+            "//conditions:default": "$(rootpath {})/{}".format(_WEBKIT, WEBKIT_EXECUTABLE),
+        },
         env = {},
     ),
 }
@@ -84,6 +94,7 @@ def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromi
         browsers: The browsers: chromium, firefox, webkit
         tags: The tags of the tests
     """
+
     # The component of the extension, which the page runs with @dbdcx/loader
     paths = {
         "DBDCX_EXTENSION": "$(rootpath {})".format(extension),
