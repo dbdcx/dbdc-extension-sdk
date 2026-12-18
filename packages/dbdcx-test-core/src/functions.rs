@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use dbdcx_schemas::functions as fb;
 use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
@@ -322,8 +322,10 @@ pub struct QualifiedName {
 }
 
 /// What the test hosts use of the `Description` that `describe` returns.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Description {
+    /// The output schema, including field metadata, even if no batches are emitted.
+    pub schema: SchemaRef,
     /// The names of the output columns
     pub columns: Vec<String>,
     /// Their `dbdcx:type`, where the Arrow type is ambiguous
@@ -334,6 +336,30 @@ pub struct Description {
     pub target_properties: Option<Vec<String>>,
     pub inputs: Vec<Input>,
     pub plan_data: Option<Vec<u8>>,
+}
+
+impl Description {
+    pub fn from_schema(schema: SchemaRef) -> Self {
+        let fields = schema.fields();
+        let metadata = |key| fields.iter().map(|field| field.metadata().get(key).cloned()).collect();
+        Self {
+            columns: fields.iter().map(|field| field.name().clone()).collect(),
+            types: metadata("dbdcx:type"),
+            native_types: metadata("dbdcx:native_type"),
+            schema,
+            dialect: None,
+            qualified_name: None,
+            target_properties: None,
+            inputs: Vec::new(),
+            plan_data: None,
+        }
+    }
+}
+
+impl Default for Description {
+    fn default() -> Self {
+        Self::from_schema(Arc::new(Schema::empty()))
+    }
 }
 
 pub fn parse_description(bytes: &[u8]) -> Result<Description> {
@@ -379,19 +405,7 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
         target_properties: federation
             .and_then(|source| source.target_properties())
             .map(|names| names.iter().map(str::to_owned).collect()),
-        native_types: reader
-            .schema()
-            .fields()
-            .iter()
-            .map(|field| field.metadata().get("dbdcx:native_type").cloned())
-            .collect(),
-        columns: reader.schema().fields().iter().map(|f| f.name().clone()).collect(),
-        types: reader
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.metadata().get("dbdcx:type").cloned())
-            .collect(),
         plan_data: description.plan_data().map(|bytes| bytes.bytes().to_vec()),
+        ..Description::from_schema(reader.schema())
     })
 }

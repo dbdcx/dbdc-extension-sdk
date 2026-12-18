@@ -434,7 +434,7 @@ macro_rules! export {
             // build checks against the functions of the manifest
             const REGISTERED: &str = concat!($(stringify!($kind), " ", $name, "\n"),*);
             #[used]
-            #[unsafe(link_section = "dbdcx-registered")]
+            #[cfg_attr(target_family = "wasm", unsafe(link_section = "dbdcx-registered"))]
             static REGISTERED_SECTION: [u8; REGISTERED.len()] = $crate::functions::registered(REGISTERED);
         };
     };

@@ -2,6 +2,8 @@
 exports_files([
     "lock/Cargo.lock",
     "lock/cargo-bazel-lock.json",
+    "lock/hyper/Cargo.lock",
+    "lock/hyper/cargo-bazel-lock.json",
     "lock/wasm_tools/Cargo.lock",
     "lock/wasm_tools/cargo-bazel-lock.json",
 ])

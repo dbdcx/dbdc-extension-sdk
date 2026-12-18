@@ -5,7 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{ptr, slice, str};
 
 use dbdcx_driver::{
-    Argument, Call, Error, ExecutionEvent, Extension, ExternalSourceFile, Host, HttpRequest, HttpResponse, Kind, Result,
+    Argument, Backend, Call, Error, ExecutionEvent, Extension, ExternalSourceFile, Host, HttpClient, HttpRequest,
+    HttpResponse, Kind, Result,
 };
 
 #[repr(C)]
@@ -72,22 +73,26 @@ struct Invocation {
 }
 
 #[repr(C)]
-struct Stats {
-    tasks: usize,
-    workers: usize,
-    http_waits: usize,
-    source_waits: usize,
-}
-
-#[repr(C)]
 struct Callbacks {
     context: *mut c_void,
     http: Option<extern "C" fn(*mut c_void, &Request, &mut HttpResponse) -> bool>,
     sources: Option<extern "C" fn(*mut c_void, Bytes, &mut Vec<ExternalSourceFile>) -> bool>,
     output: Option<extern "C" fn(*mut c_void, Bytes) -> bool>,
+    http_allowed_origins: *const Bytes,
+    http_allowed_origin_count: usize,
+    use_http_client: bool,
 }
 
-impl Host for Callbacks {
+struct CallHost<'a> {
+    callbacks: &'a Callbacks,
+    client: Option<HttpClient>,
+}
+
+impl Host for CallHost<'_> {
+    fn http_client(&self) -> Option<&HttpClient> {
+        self.client.as_ref()
+    }
+
     fn http(&self, req: HttpRequest) -> Result<HttpResponse> {
         let headers: Vec<_> = req
             .headers
@@ -105,7 +110,11 @@ impl Host for Callbacks {
             header_count: headers.len(),
         };
         let mut response = HttpResponse::default();
-        if !self.http.is_some_and(|f| f(self.context, &request, &mut response)) {
+        if !self
+            .callbacks
+            .http
+            .is_some_and(|f| f(self.callbacks.context, &request, &mut response))
+        {
             return Err(Error::new(format!(
                 "unhandled HTTP request: {} {}",
                 req.method, req.url
@@ -117,8 +126,9 @@ impl Host for Callbacks {
     fn sources(&self, name: &str) -> Result<Vec<ExternalSourceFile>> {
         let mut set = vec![];
         if !self
+            .callbacks
             .sources
-            .is_some_and(|f| f(self.context, Bytes::borrow(name.as_bytes()), &mut set))
+            .is_some_and(|f| f(self.callbacks.context, Bytes::borrow(name.as_bytes()), &mut set))
         {
             return Err(Error::new(format!("unhandled source set: {name}")));
         }
@@ -127,7 +137,10 @@ impl Host for Callbacks {
 
     fn event(&self, event: ExecutionEvent<'_>) -> Result<()> {
         if let ExecutionEvent::Output(_, bytes) = event
-            && self.output.is_some_and(|f| !f(self.context, Bytes::borrow(bytes)))
+            && self
+                .callbacks
+                .output
+                .is_some_and(|f| !f(self.callbacks.context, Bytes::borrow(bytes)))
         {
             return Err(Error::new("execution stopped by output callback"));
         }
@@ -158,12 +171,28 @@ extern "C" fn dbdcx_driver_load(component: Bytes, debug: bool, result: &mut *mut
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn dbdcx_driver_run(
-    extension: &Extension,
-    input: &Invocation,
-    host: &Callbacks,
-    stats: &mut Stats,
+extern "C" fn dbdcx_driver_load_backend(
+    component: Bytes,
+    backend: Bytes,
+    path: Bytes,
+    result: &mut *mut Extension,
 ) -> *mut c_char {
+    checked(|| {
+        let mut backend = backend.text()?.parse()?;
+        if path.size != 0 {
+            match &mut backend {
+                Backend::Hyper(target) | Backend::HyperWasm(target) => *target = Some(path.text()?.into()),
+                Backend::Wasmtime => return Err(Error::new("the wasmtime backend takes no path")),
+            }
+        }
+        let extension = Extension::load_with_backend(component.bytes(), backend)?;
+        *result = Box::into_raw(Box::new(extension));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dbdcx_driver_run(extension: &Extension, input: &Invocation, host: &Callbacks) -> *mut c_char {
     checked(|| {
         let mut call = Call::new(
             if input.scalar { Kind::Scalar } else { Kind::Table },
@@ -182,13 +211,25 @@ extern "C" fn dbdcx_driver_run(
                 _ => return Err(Error::new("unknown argument kind")),
             });
         }
-        let run = extension.run(&call, host)?.run;
-        *stats = Stats {
-            tasks: run.tasks,
-            workers: run.workers,
-            http_waits: run.http_waits,
-            source_waits: run.external_source_waits,
+        let origins = unsafe { span(host.http_allowed_origins, host.http_allowed_origin_count) };
+        let client = match (host.use_http_client, origins.is_empty()) {
+            (false, true) => None,
+            (true, true) => Some(HttpClient::default()),
+            (false, false) => Some(HttpClient::for_origins(
+                origins.iter().map(Bytes::text).collect::<Result<Vec<_>>>()?,
+            )?),
+            (true, false) => return Err(Error::new("choose either use_http_client or http_allowed_origins")),
         };
+        if client.is_some() && host.http.is_some() {
+            return Err(Error::new("cannot combine an HTTP callback with a real HTTP client"));
+        }
+        extension.run(
+            &call,
+            &CallHost {
+                callbacks: host,
+                client,
+            },
+        )?;
         Ok(())
     })
 }

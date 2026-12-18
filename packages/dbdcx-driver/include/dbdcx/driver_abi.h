@@ -49,6 +49,10 @@ typedef struct {
     bool (*http)(void*, const DbdcxRequest*, DbdcxResponse*);
     bool (*sources)(void*, DbdcxBytes, DbdcxSources*);
     bool (*output)(void*, DbdcxBytes);
+    /// Nonempty origins select scoped real HTTP. The flag selects unrestricted Wasmtime HTTP.
+    const DbdcxBytes* http_allowed_origins;
+    size_t http_allowed_origin_count;
+    bool use_http_client;
 } DbdcxHost;
 
 typedef struct {
@@ -59,13 +63,10 @@ typedef struct {
     size_t argument_count;
 } DbdcxCall;
 
-typedef struct {
-    size_t tasks, workers, http_waits, source_waits;
-} DbdcxStats;
-
 /// A non-null return value is an error owned by the caller.
 char* dbdcx_driver_load(DbdcxBytes component, bool debug, DbdcxExtension** result);
-char* dbdcx_driver_run(const DbdcxExtension*, const DbdcxCall*, const DbdcxHost*, DbdcxStats*);
+char* dbdcx_driver_load_backend(DbdcxBytes component, DbdcxBytes backend, DbdcxBytes path, DbdcxExtension** result);
+char* dbdcx_driver_run(const DbdcxExtension*, const DbdcxCall*, const DbdcxHost*);
 void dbdcx_driver_free_error(char*);
 void dbdcx_driver_destroy(DbdcxExtension*);
 

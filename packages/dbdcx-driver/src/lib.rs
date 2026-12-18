@@ -1,13 +1,16 @@
-//! Run a dbdcx component through the SDK's native planner and task scheduler.
+//! Run a dbdcx component with Wasmtime, native Hyper or Hyper Wasm in Chromium, Firefox or WebKit.
 
+#[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+mod hyper;
 mod metadata;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_ipc::reader::StreamReader;
+use arrow_schema::Schema;
 use dbdcx_manifest::Manifest;
 use dbdcx_test_core::Transport;
 use dbdcx_test_core::functions::rows;
@@ -16,7 +19,7 @@ use dbdcx_test_native::{Runtime, RuntimeOptions, pool::InstancePool};
 use wasmtime::{Config, OptLevel, WasmBacktraceDetails};
 
 pub use dbdcx_test_core::functions::Kind;
-pub use dbdcx_test_core::scheduler::{ExecutionEvent, Run};
+pub use dbdcx_test_core::scheduler::ExecutionEvent;
 pub use dbdcx_test_core::types::LogEvent;
 pub use dbdcx_test_core::{Error, ExternalSourceFile, HttpRequest, HttpResponse, Result};
 pub use dbdcx_test_native::client::HttpClient;
@@ -68,6 +71,11 @@ impl Call {
 
 /// The host supplies data explicitly. No request is sent to a real server by default.
 pub trait Host {
+    /// Opt in to real requests. Hyper requires a client with explicit origins.
+    fn http_client(&self) -> Option<&HttpClient> {
+        None
+    }
+
     fn http(&self, request: HttpRequest) -> Result<HttpResponse> {
         Err(Error::new(format!(
             "unhandled HTTP request: {} {}",
@@ -77,6 +85,9 @@ pub trait Host {
 
     /// Override to overlap requests. The future runs on the scheduler thread.
     fn start_http(&self, request: HttpRequest) -> Result<Pin<Box<dyn Future<Output = HttpResponse>>>> {
+        if let Some(client) = self.http_client() {
+            return client.dispatch(request);
+        }
         Ok(Box::pin(std::future::ready(self.http(request)?)))
     }
 
@@ -85,7 +96,7 @@ pub trait Host {
         Err(Error::new(format!("unbound external source set: {name}")))
     }
 
-    /// Returning an error stops the call before the emitting worker resumes.
+    /// An error stops further delivery. With Wasmtime it also stops the emitting worker.
     fn event(&self, _event: ExecutionEvent<'_>) -> Result<()> {
         Ok(())
     }
@@ -95,8 +106,8 @@ impl Host for () {}
 
 /// Only an explicit HTTP client sends requests to a real server.
 impl Host for HttpClient {
-    fn start_http(&self, request: HttpRequest) -> Result<Pin<Box<dyn Future<Output = HttpResponse>>>> {
-        Ok(self.send(request))
+    fn http_client(&self) -> Option<&HttpClient> {
+        Some(self)
     }
 }
 
@@ -124,15 +135,57 @@ impl Transport for Services<'_> {
     }
 }
 
-/// A compiled component and its manifest. Calls share machine code and get fresh stores, logs and host resources.
+/// Select once when loading an extension. An explicit selection takes precedence over DBDCX_BACKEND.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    #[default]
+    Wasmtime,
+    /// Use the bundled hyperd unless HYPERD_PATH or an explicit executable is supplied.
+    Hyper(Option<PathBuf>),
+    /// Use the bundled hyperdb-wasm package unless HYPER_WASM_PATH or a package directory is supplied.
+    HyperWasm(Option<PathBuf>),
+}
+
+impl std::str::FromStr for Backend {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name {
+            "wasmtime" => Ok(Self::Wasmtime),
+            "hyper" => Ok(Self::Hyper(None)),
+            "hyper-wasm" => Ok(Self::HyperWasm(None)),
+            _ => Err(Error::new(format!(
+                "unknown dbdcx backend {name:?}, expected wasmtime, hyper or hyper-wasm"
+            ))),
+        }
+    }
+}
+
+impl Backend {
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("DBDCX_BACKEND") {
+            Ok(name) => name.parse(),
+            Err(std::env::VarError::NotPresent) => Ok(Self::default()),
+            Err(error) => Err(Error::other(error)),
+        }
+    }
+}
+
+enum Engine {
+    Wasmtime(Box<Runtime>),
+    #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+    Hyper(Arc<hyper::Component>),
+}
+
+/// A loaded component and its manifest. The selected engine controls compilation and caching.
 pub struct Extension {
-    runtime: Runtime,
+    engine: Engine,
     manifest: Arc<Manifest>,
 }
 
 #[derive(Debug)]
 pub struct Output {
-    pub run: Run,
+    run: scheduler::Run,
     pub logs: Vec<LogEvent>,
     /// Bytes returned by range and streaming reads across planning and execution.
     pub source_bytes_read: u64,
@@ -151,6 +204,16 @@ pub fn decode_batches(bytes: &[u8]) -> Result<Vec<RecordBatch>> {
 }
 
 impl Output {
+    /// Raw Arrow IPC streams in emission order.
+    pub fn outputs(&self) -> &[Vec<u8>] {
+        &self.run.outputs
+    }
+
+    /// The result schema, including field metadata, even when there are no rows.
+    pub fn schema(&self) -> &Schema {
+        &self.run.description.schema
+    }
+
     /// Names of the columns inferred during planning, even for an empty result.
     pub fn columns(&self) -> &[String] {
         &self.run.description.columns
@@ -159,7 +222,7 @@ impl Output {
     /// Decode all batches in emission order, including multiple batches in one stream.
     pub fn batches(&self) -> Result<Vec<RecordBatch>> {
         let mut batches = Vec::new();
-        for stream in &self.run.outputs {
+        for stream in self.outputs() {
             batches.extend(decode_batches(stream)?);
         }
         Ok(batches)
@@ -172,16 +235,13 @@ impl Output {
 
     /// Count rows without keeping every decoded batch in memory.
     pub fn row_count(&self) -> Result<usize> {
-        self.run.outputs.iter().map(|stream| rows(stream)).sum()
+        self.outputs().iter().map(|stream| rows(stream)).sum()
     }
 
     /// Require a single emission containing a single batch.
     pub fn one_batch(&self) -> Result<RecordBatch> {
-        let [stream] = self.run.outputs.as_slice() else {
-            return Err(Error::new(format!(
-                "expected one output, got {}",
-                self.run.outputs.len()
-            )));
+        let [stream] = self.outputs() else {
+            return Err(Error::new(format!("expected one output, got {}", self.outputs().len())));
         };
         let mut batches = decode_batches(stream)?;
         if batches.len() != 1 {
@@ -200,7 +260,30 @@ impl Extension {
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self> {
-        Self::compile(bytes, Config::new())
+        Self::load_with_backend(bytes, Backend::from_env()?)
+    }
+
+    pub fn load_with_backend(bytes: &[u8], backend: Backend) -> Result<Self> {
+        match backend {
+            Backend::Wasmtime => Self::compile(bytes, Config::new()),
+            #[cfg(not(feature = "hyper"))]
+            Backend::Hyper(_) => Err(Error::new(
+                "Hyper support is disabled. Build with --//packages/dbdcx-driver:hyper",
+            )),
+            #[cfg(not(feature = "hyper_wasm"))]
+            Backend::HyperWasm(_) => Err(Error::new(
+                "Hyper Wasm support is disabled. Build with --//packages/dbdcx-driver:hyper_wasm",
+            )),
+            #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+            backend => {
+                let manifest = read_manifest(bytes)?;
+                let component = hyper::Component::load(bytes, backend)?;
+                Ok(Self {
+                    engine: Engine::Hyper(Arc::new(component)),
+                    manifest,
+                })
+            }
+        }
     }
 
     /// Register guest code with the native debugger and retain source locations on traps.
@@ -214,18 +297,35 @@ impl Extension {
     }
 
     fn compile(bytes: &[u8], config: Config) -> Result<Self> {
-        let (manifest, _) = dbdcx_manifest::read(bytes).map_err(|error| Error::new(format!("{error:#}")))?;
+        let manifest = read_manifest(bytes)?;
         let runtime = Runtime::compile(bytes, RuntimeOptions::default(), config)
             .map_err(|error| Error::new(format!("{error:#}")))?;
         Ok(Self {
-            runtime,
-            manifest: Arc::new(manifest),
+            engine: Engine::Wasmtime(Box::new(runtime)),
+            manifest,
         })
     }
 
     /// The manifest of the extension, which declares its functions.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The selected backend, with its executable or package path resolved at load time.
+    pub fn backend(&self) -> &Backend {
+        match &self.engine {
+            Engine::Wasmtime(_) => &Backend::Wasmtime,
+            #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+            Engine::Hyper(component) => &component.backend,
+        }
+    }
+
+    /// The resolved server executable, available only for native Hyper.
+    pub fn hyperd(&self) -> Option<&Path> {
+        match self.backend() {
+            Backend::Hyper(path) => path.as_deref(),
+            _ => None,
+        }
     }
 
     /// Blocking entry point for native callers. Use run_async from a Tokio runtime.
@@ -240,20 +340,34 @@ impl Extension {
         self.session(call.parallelism)?.run_async(call, host).await
     }
 
-    /// Keep the guest's memory across serial calls, e.g. for expensive instance-local caches.
+    /// Keep Wasmtime guest memory across serial calls. Hyper manages its own instances.
     pub fn session(&self, instances: usize) -> Result<Session> {
         if instances == 0 {
             return Err(Error::new("the number of instances must be positive"));
         }
-        let runtime = self.runtime.isolated();
-        let pool = InstancePool::new(&runtime, instances - 1).map_err(Error::other)?;
+        let engine = match &self.engine {
+            Engine::Wasmtime(runtime) => {
+                let runtime = runtime.isolated();
+                let pool = InstancePool::new(&runtime, instances - 1).map_err(Error::other)?;
+                SessionEngine::Wasmtime(Box::new(NativeSession {
+                    runtime,
+                    instances,
+                    pool: Some(pool),
+                }))
+            }
+            #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+            Engine::Hyper(component) => SessionEngine::Hyper(component.clone()),
+        };
         Ok(Session {
-            runtime,
+            engine,
             manifest: self.manifest.clone(),
-            instances,
-            pool: Some(pool),
         })
     }
+}
+
+fn read_manifest(bytes: &[u8]) -> Result<Arc<Manifest>> {
+    let (manifest, _) = dbdcx_manifest::read(bytes).map_err(|error| Error::new(format!("{error:#}")))?;
+    Ok(Arc::new(manifest))
 }
 
 fn block_on<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
@@ -267,12 +381,22 @@ fn block_on<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
         .block_on(future)
 }
 
-/// Reuses guest instances until a call fails. Only use this for calls that can share guest state.
-pub struct Session {
+struct NativeSession {
     runtime: Runtime,
-    manifest: Arc<Manifest>,
     instances: usize,
     pool: Option<InstancePool>,
+}
+
+enum SessionEngine {
+    Wasmtime(Box<NativeSession>),
+    #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+    Hyper(Arc<hyper::Component>),
+}
+
+/// Serial calls. Wasmtime reuses guest instances until a call fails. Hyper manages its own instances.
+pub struct Session {
+    engine: SessionEngine,
+    manifest: Arc<Manifest>,
 }
 
 impl Session {
@@ -284,6 +408,16 @@ impl Session {
         if call.parallelism == 0 {
             return Err(Error::new("parallelism must be positive"));
         }
+        match &mut self.engine {
+            SessionEngine::Wasmtime(native) => native.run(&self.manifest, call, host).await,
+            #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
+            SessionEngine::Hyper(component) => component.run(&self.manifest, call, host).await,
+        }
+    }
+}
+
+impl NativeSession {
+    async fn run(&mut self, manifest: &Manifest, call: &Call, host: &dyn Host) -> Result<Output> {
         // Keep the pool only after a successful call. A trap or a cancelled future can leave
         // guest resources and pending work behind, so the next call needs fresh stores.
         let pool = match self.pool.take() {
@@ -299,7 +433,7 @@ impl Session {
             parallelism: call.parallelism,
             ..Default::default()
         };
-        let metadata = metadata::prepare(call, &self.manifest, host, runtime, &mut options)?;
+        let metadata = metadata::prepare(call, manifest, host, runtime, &mut options)?;
         let services = Services(host);
         let host = scheduler::Host {
             engine: &pool,
