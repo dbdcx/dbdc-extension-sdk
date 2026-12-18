@@ -51,7 +51,7 @@ examples:
 
 The build checks it: the name of the extension, e.g. `snowflake`, is lowercase letters, digits, `_` and `-`,
 starting with a letter, those of functions and parameters without `-`; titles are one line of at most 100 characters,
-descriptions at most 1000; 1 to 100 functions, which are exactly those that the extension registers; at most 20
+descriptions at most 1000; 1 or more functions, which are exactly those that the extension registers; at most 20
 examples of 1 to 20 statements; the files of the logo are small, square SVG or PNG images without scripts. Nothing runs
 the examples: the SDK's test hosts run no SQL, so they are best copied from tests that run in a host.
 

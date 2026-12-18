@@ -634,8 +634,8 @@ impl Manifest {
         if !is_version(&self.version) {
             problems.push(format!("the version {:?} is no version like 1.2.0", self.version));
         }
-        if !(1..=100).contains(&self.functions.len()) {
-            problems.push(format!("it declares {} functions, not 1 to 100", self.functions.len()));
+        if self.functions.is_empty() {
+            problems.push("it declares no functions".to_string());
         }
         let mut functions = HashSet::new();
         for function in &self.functions {
@@ -1440,6 +1440,26 @@ examples:
             parse(&MANIFEST.replace("name: read_sheet", "name: read-sheet")).unwrap_err()
         );
         assert!(error.contains(r#"a function, "read-sheet""#), "{error}");
+    }
+
+    #[test]
+    fn any_number_of_functions_but_none() -> Result<()> {
+        let mut manifest = parse(MANIFEST)?;
+        let function = manifest.functions[0].clone();
+        manifest.functions = (0..1000)
+            .map(|index| Function {
+                name: format!("read_{index}"),
+                ..function.clone()
+            })
+            .collect();
+        manifest.examples.clear();
+        manifest.validate()?;
+        let encoded = manifest.encode("0.2.0")?;
+        assert_eq!(Manifest::decode(&encoded)?.0, manifest);
+        manifest.functions.clear();
+        let error = format!("{:#}", manifest.validate().unwrap_err());
+        assert!(error.contains("it declares no functions"), "{error}");
+        Ok(())
     }
 
     #[test]
