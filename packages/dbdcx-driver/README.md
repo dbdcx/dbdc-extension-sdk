@@ -8,17 +8,15 @@ You can debug the same component you ship if you retain its DWARF information.
 
 ## Step Through A C++ Coroutine
 
-Run these commands from the SDK root with the host's native LLDB on your path.
+Run this from the SDK root with the host's native LLDB on your path.
 The LLDB bundled with the WASI toolchain can fail while unwinding the native host.
 
 ```sh
-bazel build //packages/dbdcx-driver:dbdcx-driver \
-  //packages/dbdcx-test-extensions/cpp:simple \
-  --strip=never --per_file_copt=packages/dbdcx-test-extensions/cpp/simple.cc@-O0,-g
-export PATH="$PWD/bazel-bin/packages/dbdcx-driver:$PATH"
-dbdcx-driver lldb bazel-bin/packages/dbdcx-test-extensions/cpp/simple.wasm \
-  --case packages/dbdcx-driver/examples/integers.json --trace
+bazel run --config=debug //packages/dbdcx-driver:debug_integers_cpp -- --trace
 ```
+
+Bazel builds the driver and the C++ component, then opens LLDB with the [integers case](examples/integers.json).
+The SDK's [debug configuration](../../.bazelrc) keeps source locations in the example extensions.
 
 Set breakpoints in [Integers::run and emit_integers](../dbdcx-test-extensions/cpp/simple.cc).
 They stay pending until Wasmtime compiles the component and registers the generated code with LLDB.
@@ -50,28 +48,70 @@ The guest compiler must still emit debug information.
 
 ## Step Through A Rust Extension
 
-Build `dbdcx-driver` as above, then build the [Rust example](../dbdcx-test-extensions/simple/src/lib.rs).
+Run the same case against the [Rust example](../dbdcx-test-extensions/simple/src/lib.rs).
 
 ```sh
-bazel build //packages/dbdcx-test-extensions/simple --strip=never \
-  --@rules_rust//rust/settings:per_crate_rustc_flag=packages/dbdcx-test-extensions/simple/src/lib.rs@-Cdebuginfo=2 \
-  --@rules_rust//rust/settings:per_crate_rustc_flag=packages/dbdcx-test-extensions/simple/src/lib.rs@-Copt-level=0
-dbdcx-driver lldb bazel-bin/packages/dbdcx-test-extensions/simple/simple.wasm \
-  --case packages/dbdcx-driver/examples/integers.json
+bazel run --config=debug //packages/dbdcx-driver:debug_integers_rust
 ```
 
 ```text
-(lldb) breakpoint set -f packages/dbdcx-test-extensions/simple/src/lib.rs -l 166
-(lldb) breakpoint set -f packages/dbdcx-test-extensions/simple/src/lib.rs -l 180
+(lldb) breakpoint set -f packages/dbdcx-test-extensions/simple/src/lib.rs -l 160
+(lldb) breakpoint set -f packages/dbdcx-test-extensions/simple/src/lib.rs -l 174
 (lldb) run
 (lldb) frame variable count
 (lldb) continue
 ```
 
+## Run A Case With Bazel
+
+From the SDK root, try any of the [example cases](BUILD.bazel).
+
+```sh
+bazel run //packages/dbdcx-driver:run_integers_cpp
+bazel run //packages/dbdcx-driver:run_integers_rust -- --output-dir batches
+bazel run //packages/dbdcx-driver:run_http -- --trace
+bazel test //packages/dbdcx-driver:sources_test
+```
+
+In an extension repository, declare each case once in `BUILD.bazel`. This example pairs a `dbdcx_cc` or
+`dbdcx_rust` target named `greetings` with a [JSON case](#reproduce-a-call) and a reference Arrow stream.
+
+```starlark
+load("@dbdcx//bazel:defs.bzl", "dbdcx_driver_case")
+
+dbdcx_driver_case(
+    name = "words",
+    case = "tests/words.json",
+    extension = ":greetings",
+    fixtures = ["tests/words.arrow"],
+)
+```
+
+List every file the case reads in `fixtures`, including inputs, HTTP bodies, source files and expected output.
+Paths inside the JSON are relative to the case file. Omit `fixtures` for a self-contained case.
+
+```sh
+bazel run //:run_words -- --trace
+bazel run //:run_words -- --output-dir batches
+bazel test //:words_test
+bazel run --config=debug //:debug_words
+```
+
+All three targets build the component and the driver. The run and test targets execute the same call and fail
+if an `expected` check fails. Arguments after `--` go to the driver. A relative output directory starts at
+the directory where you invoked Bazel.
+
+The debug target starts `dbdcx-driver lldb`. Set breakpoints and type `run` in LLDB.
+The `--config=debug` option requires a debug configuration in your own `.bazelrc` that keeps DWARF in the guest.
+If you have no such configuration, replace `--config=debug` with `-c dbg`.
+Leave `split_debug` off so the component still contains the source locations.
+
 ## Reproduce A Call
 
 ```sh
-bazel build //packages/dbdcx-test-extensions/cpp:lifecycle //packages/dbdcx-test-extensions/cpp:external_sources
+bazel build //packages/dbdcx-driver:dbdcx-driver \
+  //packages/dbdcx-test-extensions/cpp:lifecycle //packages/dbdcx-test-extensions/cpp:external_sources
+export PATH="$PWD/bazel-bin/packages/dbdcx-driver:$PATH"
 cpp=bazel-bin/packages/dbdcx-test-extensions/cpp
 dbdcx-driver run "$cpp/lifecycle.wasm" --case packages/dbdcx-driver/examples/http.json --trace
 dbdcx-driver run "$cpp/external_sources.wasm" --case packages/dbdcx-driver/examples/sources.json
