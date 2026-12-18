@@ -2,6 +2,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+load("//bazel:defs.bzl", "dbdcx_driver_case")
 load("//bazel:lint.bzl", "clang_format_test", "clippy_test", "rustfmt_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -112,4 +113,29 @@ sh_test(
         "//packages/dbdcx-test-extensions/cpp:lifecycle",
         "//packages/dbdcx-test-extensions/cpp:simple",
     ],
+)
+
+dbdcx_driver_case(
+    name = "integers_cpp",
+    case = "examples/integers.json",
+    extension = "//packages/dbdcx-test-extensions/cpp:simple",
+)
+
+dbdcx_driver_case(
+    name = "integers_rust",
+    case = "examples/integers.json",
+    extension = "//packages/dbdcx-test-extensions/simple",
+)
+
+dbdcx_driver_case(
+    name = "http",
+    case = "examples/http.json",
+    extension = "//packages/dbdcx-test-extensions/cpp:lifecycle",
+)
+
+dbdcx_driver_case(
+    name = "sources",
+    case = "examples/sources.json",
+    extension = "//packages/dbdcx-test-extensions/cpp:external_sources",
+    fixtures = ["examples/part.txt"],
 )

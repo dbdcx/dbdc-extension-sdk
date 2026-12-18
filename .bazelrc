@@ -13,3 +13,9 @@ build --@rules_rust//rust/settings:clippy_flags=-Dwarnings
 
 test --test_output=errors
 test:verbose --test_output=all
+
+# Keep DWARF in the example guests for dbdcx-driver and LLDB.
+build:debug --strip=never
+build:debug --per_file_copt=packages/dbdcx-test-extensions/cpp/@-O0,-g
+build:debug --@rules_rust//rust/settings:per_crate_rustc_flag=packages/dbdcx-test-extensions/@-Cdebuginfo=2
+build:debug --@rules_rust//rust/settings:per_crate_rustc_flag=packages/dbdcx-test-extensions/@-Copt-level=0

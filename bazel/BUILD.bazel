@@ -22,6 +22,7 @@ exports_files([
     "browser_test.sh",
     "clang_format_test.sh",
     "clippy_test.sh",
+    "driver_case.sh",
     "rustfmt_test.sh",
 ])
 

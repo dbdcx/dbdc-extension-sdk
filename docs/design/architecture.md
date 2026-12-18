@@ -64,8 +64,10 @@ and `find_package(dbdcx)` to work, and crates.io needs plain Cargo.
 
 An extension in its own repository depends on the Bazel module `dbdcx`, e.g.
 [snowflake](https://github.com/dbdcx/snowflake). It loads `dbdcx_rust`, `dbdcx_browser_test`, `rustfmt_test` and
-`clippy_test` from `@dbdcx//bazel:defs.bzl`, or `dbdcx_cc` and `clang_format_test`. Natively it tests with
-`dbdcx-test-native`, against scripted responses or, with its `HttpClient`, against emulators and services.
+`clippy_test` from `@dbdcx//bazel:defs.bzl`, or `dbdcx_cc` and `clang_format_test`.
+[`dbdcx_driver_case`](../../packages/dbdcx-driver/README.md#run-a-case-with-bazel) defines targets to run, debug
+and test the same call natively. An extension can also test with
+`dbdcx-test-native` against scripted responses or, with its `HttpClient`, against emulators and services.
 
 In browsers it tests with `dbdcx_browser_test`, which needs neither npm nor a bundler in that repository: the SDK builds
 the page (`extension_tests` of `dbdcx-test-web`) and the Playwright driver. The driver serves the extension and the
