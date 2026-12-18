@@ -7,6 +7,7 @@
 
 mod convert;
 mod imports;
+mod values;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -17,9 +18,12 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
-use arrow_array::{Array as _, ArrayRef};
+use arrow_array::{Array as _, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_ipc::reader::StreamReader;
+use arrow_schema::{Field, Schema};
+use dbdcx_manifest::{Argument as ParameterKind, Manifest};
+use dbdcx_test_core::binding::{Binder, convert_batch};
 use dbdcx_test_core::execution::Phase;
 use dbdcx_test_core::federation::{PUBLIC_PARAMETERS, REMOTE_PARAMETERS, Source, join};
 use dbdcx_test_core::functions::{self, Description, Kind, QualifiedName, Value};
@@ -43,6 +47,10 @@ extern "C" {
 
     #[wasm_bindgen(method, getter)]
     fn instances(this: &JsEngine) -> u32;
+
+    /// The file of the extension, whose manifest declares its functions.
+    #[wasm_bindgen(method, getter)]
+    fn component(this: &JsEngine) -> Uint8Array;
 
     /// Creates a resource, `{resource, kind, bytes}` or `{resource, body, bytes}`; resolves with its handle.
     #[wasm_bindgen(method)]
@@ -489,25 +497,34 @@ fn external_source_files(files: &Array) -> dbdcx_test_core::Result<Vec<ExternalS
     files.iter().map(file).collect()
 }
 
-/// Runs a table function on the scheduler; resolves to a summary with the `rows` of the result as text. Its
-/// arguments are strings or external sources (arrays of files).
+/// The manifest of the extension.
+fn manifest(js: &JsEngine) -> dbdcx_test_core::Result<Manifest> {
+    let (manifest, _) = dbdcx_manifest::read(&js.component().to_vec()).map_err(|e| Error::new(format!("{e:#}")))?;
+    Ok(manifest)
+}
+
+/// Runs a table function on the scheduler; resolves to a summary with the `rows` of the result as text. Its arguments
+/// are values ([`values::column`]) or external sources (arrays of files), bound to the parameters of the function in
+/// the manifest as hosts bind them: a value gets the type of its parameter, and optional parameters may be left out.
 #[wasm_bindgen(js_name = runTableCall)]
 pub fn run_table_call(js: JsEngine, name: String, arguments: Array, parallelism: u32) -> Promise {
     future_to_promise(async move {
         let engine = begin(&js);
         let run = async {
-            let strings: Vec<String> = arguments.iter().filter_map(|argument| argument.as_string()).collect();
-            let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
-            let mut metadata = functions::table_metadata(&name, &strings)?;
-            for (position, argument) in arguments.iter().enumerate() {
-                if argument.is_string() {
-                    continue;
+            let manifest = manifest(&js)?;
+            let mut binder = Binder::new(&manifest, Kind::Table, &name)?;
+            for (index, argument) in arguments.iter().enumerate() {
+                if binder.next_kind() == Some(ParameterKind::ExternalSource) {
+                    let files = external_source_files(&Array::from(&argument))?;
+                    let binding = binder.position() as u32 + 1;
+                    let sources = functions::external_source_argument(binding, Some(&files));
+                    engine.extension.imports.external_sources()?.bind(binding, Some(files));
+                    binder.external_source(sources)?;
+                } else {
+                    binder.constant(&values::constant(&argument, &format!("argument {}", index + 1))?)?;
                 }
-                let files = external_source_files(&Array::from(&argument))?;
-                let binding = position as u32 + 1;
-                metadata = functions::with_external_sources(&metadata, position, binding, Some(&files))?;
-                engine.extension.imports.external_sources()?.bind(binding, Some(files));
             }
+            let metadata = functions::encode_metadata(&binder.finish()?);
             let options = Options {
                 parallelism: parallelism as usize,
                 ..Options::default()
@@ -524,6 +541,61 @@ pub fn run_table_call(js: JsEngine, name: String, arguments: Array, parallelism:
         }
         let summary = summarize(&engine, &run);
         set(&summary, "rows", rows);
+        Ok(summary.into())
+    })
+}
+
+/// Runs a scalar function on rows of arguments, arrays of values ([`values::column`]), which are its varying
+/// arguments, in one batch; resolves to a summary with the `results` as text, one for each row, in their order. The
+/// arguments are bound like those of [`run_table_call`].
+#[wasm_bindgen(js_name = runScalarCall)]
+pub fn run_scalar_call(js: JsEngine, name: String, rows: Array, parallelism: u32) -> Promise {
+    future_to_promise(async move {
+        let engine = begin(&js);
+        let run = async {
+            let manifest = manifest(&js)?;
+            let mut binder = Binder::new(&manifest, Kind::Scalar, &name)?;
+            let rows: Vec<Array> = rows.iter().map(|row| Array::from(&row)).collect();
+            let width = rows.first().map_or(0, Array::length) as usize;
+            if rows.iter().any(|row| row.length() as usize != width) {
+                return Err(Error::new("the rows must have the same number of arguments"));
+            }
+            let mut fields = vec![];
+            let mut columns = vec![];
+            for index in 0..width {
+                let values: Vec<JsValue> = rows.iter().map(|row| row.get(index as u32)).collect();
+                let column = values::column(&values, &format!("argument {}", index + 1))?;
+                fields.push(Field::new(
+                    format!("argument{}", index + 1),
+                    column.data_type().clone(),
+                    true,
+                ));
+                columns.push(column);
+            }
+            let given = Arc::new(Schema::new(fields));
+            let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
+            let batch = RecordBatch::try_new_with_options(given.clone(), columns, &options).map_err(Error::other)?;
+            let schema = binder.columns(&given)?;
+            let batch = convert_batch(&batch, &schema)?;
+            let metadata = functions::encode_metadata(&binder.finish()?);
+            let options = Options {
+                kind: Kind::Scalar,
+                parallelism: parallelism as usize,
+                inputs: vec![vec![functions::stream(&schema, Some(&batch))?]],
+                ..Options::default()
+            };
+            let transport = FetchTransport(js);
+            scheduler::run_call_site(engine.host(&transport), &metadata, &options).await
+        };
+        let run = run.await.map_err(to_js)?;
+        let results = Array::new();
+        for output in &run.outputs {
+            for row in text_rows(output).map_err(to_js)? {
+                results.push(&row.get(0));
+            }
+        }
+        let summary = summarize(&engine, &run);
+        set(&summary, "results", results);
         Ok(summary.into())
     })
 }

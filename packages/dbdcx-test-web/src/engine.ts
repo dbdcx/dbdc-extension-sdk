@@ -154,6 +154,8 @@ class Gate {
 
 export class Engine {
     private constructor(
+        /// The file of the extension, whose manifest declares its functions
+        readonly component: Uint8Array,
         private readonly workers: InstanceWorker[],
         private readonly base: string,
         private readonly gate: Gate,
@@ -167,12 +169,14 @@ export class Engine {
         host: HostModule,
         options: { instances: number; base: string; gateRequests?: number; yieldWhenRunning?: number },
     ): Promise<Engine> {
-        const { module } = await loadStreaming(fetch(new URL(url, self.location.href)));
+        const response = await fetch(new URL(url, self.location.href));
+        const component = new Uint8Array(await response.clone().arrayBuffer());
+        const { module } = await loadStreaming(response);
         const workers = Array.from({ length: options.instances }, (_, index) => new InstanceWorker(host, index));
         await Promise.all(workers.map(worker => worker.init(module)));
         const gate = new Gate(options.gateRequests ?? 0);
         const trigger = new YieldTrigger(options.yieldWhenRunning ?? 0);
-        return new Engine(workers, options.base, gate, trigger);
+        return new Engine(component, workers, options.base, gate, trigger);
     }
 
     get instances(): number {

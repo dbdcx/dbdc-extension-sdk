@@ -92,8 +92,12 @@ export interface ExternalSourceFile {
     sequential?: boolean;
 }
 
-/// An argument of a table function: a string, or external sources.
-export type TableArgument = string | ExternalSourceFile[];
+/// A value of an argument, which the host converts to the type of its parameter as SQL converts it: text, a boolean, a
+/// number (an integer if it has no fraction), a BigInt, bytes, an array for a list, or null for NULL.
+export type Value = string | boolean | number | bigint | Uint8Array | null | Value[];
+
+/// An argument of a table function: a value, or external sources for a parameter that takes them.
+export type TableArgument = Value | ExternalSourceFile[];
 
 export interface HostRequest {
     id: number;

@@ -46,12 +46,18 @@ enum FunctionKind {
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Value {
+    /// NULL of the type of its parameter
+    Null,
     Text(String),
     Integer(i64),
     Float(f64),
     Boolean(bool),
-    Input { input: PathBuf },
-    Sources { sources: String },
+    Input {
+        input: PathBuf,
+    },
+    Sources {
+        sources: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -177,6 +183,7 @@ fn run(extension: &Extension, file: &Path, trace: bool, test: bool, out: Option<
     call.parallelism = case.parallelism.unwrap_or(1);
     for value in case.arguments {
         call.arguments.push(match value {
+            Value::Null => Argument::Null,
             Value::Text(s) => Argument::Text(s),
             Value::Integer(n) => Argument::Integer(n),
             Value::Float(n) => Argument::Float(n),

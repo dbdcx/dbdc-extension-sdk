@@ -147,8 +147,8 @@ fn arrow_constants_must_have_one_value_and_a_failed_session_can_retry() -> Resul
     call.arguments = vec![
         Argument::Files(vec![ExternalSourceFile::new("part.txt", "abcde")]),
         Argument::Constant(Arc::new(StringArray::from(vec!["random"]))),
-        Argument::Text("1".into()),
-        Argument::Text("2".into()),
+        Argument::Integer(1),
+        Argument::Integer(2),
     ];
     let output = session.run(&call, &())?;
     assert_eq!(string_output(&output.run.outputs[0])?, [Some("bc".into())]);

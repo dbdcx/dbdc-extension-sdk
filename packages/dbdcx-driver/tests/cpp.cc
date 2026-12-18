@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
         return 2;
     auto sources = load(argv[2]);
     call.function = "read_external_range";
-    call.arguments = {{DBDCX_SOURCES, "files"}, {DBDCX_TEXT, "random"}, {DBDCX_TEXT, "2"}, {DBDCX_TEXT, "4"}};
+    call.arguments = {{DBDCX_SOURCES, "files"}, {DBDCX_TEXT, "random"}, {DBDCX_INTEGER, "2"}, {DBDCX_INTEGER, "4"}};
     host.sources = [](std::string_view name) {
         if (name != "files") throw std::runtime_error("unexpected binding");
         return std::vector<Source>{{"sample", "abWXYZ0"}};

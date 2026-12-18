@@ -5,10 +5,13 @@ load("//bazel:lint.bzl", "clippy_test", "rustfmt_test")
 # The host module of the browser test host: dbdcx-test-core compiled to wasm32-unknown-unknown with wasm-bindgen.
 # The TypeScript of ../src passes the instance workers in as an engine; this module drives them with its scheduler.
 DEPS = [
+    "//packages/dbdcx-manifest:dbdcx_manifest",
     "//packages/dbdcx-test-core:dbdcx_test_core",
     "@crates//:arrow-array",
+    "@crates//:arrow-buffer",
     "@crates//:arrow-cast",
     "@crates//:arrow-ipc",
+    "@crates//:arrow-schema",
     "@crates//:js-sys",
     "@crates//:wasm-bindgen",
     "@crates//:wasm-bindgen-futures",

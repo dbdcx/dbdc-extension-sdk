@@ -16,8 +16,8 @@ functions:
   - name: read_external_range
     kind: table
     description: >
-      One row with a range of the first source in its first argument. The others are strings: `random` or `stream`, the
-      offset, and the length, which only `random` uses. A stream skips to the offset, and returns how many bytes it
+      One row with a range of the first source in its first argument. The others are `random` or `stream`, the offset,
+      and the length, which only `random` uses. A stream skips to the offset, and returns how many bytes it
       skipped and its next piece: `<skipped>:<piece>`.
     parameters:
       - name: source
@@ -25,6 +25,6 @@ functions:
       - name: mode
         type: varchar
       - name: offset
-        type: varchar
+        type: bigint
       - name: length
-        type: varchar
+        type: bigint

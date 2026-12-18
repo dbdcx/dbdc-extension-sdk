@@ -129,9 +129,9 @@ async fn read_range(metadata: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, E
     let metadata = Metadata::parse(metadata.to_vec())?;
     let sources = metadata.external_sources(0)?;
     let source = sources.first().ok_or("there are no sources")?;
-    let invalid = |_| Error::new("an argument is no number");
-    let offset = metadata.string_argument(2)?.parse().map_err(invalid)?;
-    let length = metadata.string_argument(3)?.parse().map_err(invalid)?;
+    let invalid = |_| Error::new("the offset and the length must not be negative");
+    let offset = metadata.integer_argument(2)?.try_into().map_err(invalid)?;
+    let length = metadata.integer_argument(3)?.try_into().map_err(invalid)?;
     let bytes = if metadata.string_argument(1)? == "random" {
         let reader = worker.open_external_source(source).await?;
         reader.read(offset, length).await?

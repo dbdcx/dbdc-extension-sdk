@@ -129,13 +129,71 @@ Result<std::optional<std::string>> Metadata::optional_string_argument(size_t pos
 }
 
 Result<int64_t> Metadata::integer_argument(size_t position) const {
+    auto value = optional_integer_argument(position);
+    if (!value) return std::unexpected(std::move(value.error()));
+    if (!*value) return invalid(position, "must be an integer that is not NULL");
+    return **value;
+}
+
+Result<std::optional<int64_t>> Metadata::optional_integer_argument(size_t position) const {
     auto constant = this->constant(position);
     if (!constant) return std::unexpected(std::move(constant.error()));
     const auto* column = constant->first.column(constant->second);
-    if (column->storage_type != NANOARROW_TYPE_INT64 || column->length == 0 || ArrowArrayViewIsNull(column, 0)) {
-        return invalid(position, "must be a BigInt that is not NULL");
+    switch (column->storage_type) {
+        case NANOARROW_TYPE_INT8:
+        case NANOARROW_TYPE_INT16:
+        case NANOARROW_TYPE_INT32:
+        case NANOARROW_TYPE_INT64:
+        case NANOARROW_TYPE_UINT8:
+        case NANOARROW_TYPE_UINT16:
+        case NANOARROW_TYPE_UINT32:
+            break;
+        default:
+            return invalid(position, "must be an integer");
     }
+    if (column->length == 0 || ArrowArrayViewIsNull(column, 0)) return std::nullopt;
     return ArrowArrayViewGetIntUnsafe(column, 0);
+}
+
+Result<double> Metadata::float_argument(size_t position) const {
+    auto value = optional_float_argument(position);
+    if (!value) return std::unexpected(std::move(value.error()));
+    if (!*value) return invalid(position, "must be a number that is not NULL");
+    return **value;
+}
+
+Result<std::optional<double>> Metadata::optional_float_argument(size_t position) const {
+    auto constant = this->constant(position);
+    if (!constant) return std::unexpected(std::move(constant.error()));
+    const auto* column = constant->first.column(constant->second);
+    if (column->storage_type != NANOARROW_TYPE_DOUBLE && column->storage_type != NANOARROW_TYPE_FLOAT) {
+        return invalid(position, "must be a double or a float");
+    }
+    if (column->length == 0 || ArrowArrayViewIsNull(column, 0)) return std::nullopt;
+    return ArrowArrayViewGetDoubleUnsafe(column, 0);
+}
+
+Result<bool> Metadata::boolean_argument(size_t position) const {
+    auto value = optional_boolean_argument(position);
+    if (!value) return std::unexpected(std::move(value.error()));
+    if (!*value) return invalid(position, "must be a boolean that is not NULL");
+    return **value;
+}
+
+Result<std::optional<bool>> Metadata::optional_boolean_argument(size_t position) const {
+    auto constant = this->constant(position);
+    if (!constant) return std::unexpected(std::move(constant.error()));
+    const auto* column = constant->first.column(constant->second);
+    if (column->storage_type != NANOARROW_TYPE_BOOL) return invalid(position, "must be a boolean");
+    if (column->length == 0 || ArrowArrayViewIsNull(column, 0)) return std::nullopt;
+    return ArrowArrayViewGetIntUnsafe(column, 0) != 0;
+}
+
+Result<std::pair<Array, const ArrowArrayView*>> Metadata::constant_argument(size_t position) const {
+    auto constant = this->constant(position);
+    if (!constant) return std::unexpected(std::move(constant.error()));
+    const auto* column = constant->first.column(constant->second);
+    return std::pair(std::move(constant->first), column);
 }
 
 Result<std::pair<Array, int64_t>> Metadata::constant(size_t position) const {

@@ -84,7 +84,11 @@ All fixture paths are relative to the case file.
 - `function` names the export to call.
   `kind` defaults to `table` and can also be `scalar`.
   `parallelism` defaults to one instance for repeatable stepping.
-- `arguments` is an ordered list of strings, signed 64-bit integers, doubles, booleans, inputs and source sets.
+- `arguments` is an ordered list of strings, signed 64-bit integers, doubles, booleans, `null`, inputs and source
+  sets.
+  The driver binds them to the parameters of the function in the manifest, as a host does: a value gets the type of
+  its parameter if SQL converts it, e.g. an integer for a double, and is an error otherwise, e.g. text for a boolean.
+  Optional parameters can be left out and get NULL.
   Use `{"input":"rows.arrow"}` for an Arrow IPC **stream**.
   Each batch supplies a morsel.
   Pass one stream per table input, or one stream with all varying argument columns for a scalar function.
@@ -148,8 +152,10 @@ plan and the updated paths, sizes and access modes. `source_bytes_read` counts b
 `row_count()` counts rows without retaining all the decoded batches. `batches()` decodes the Arrow batches in
 emission order. `one_batch()` requires a single emission containing a single batch.
 
-Use `Argument::Constant` with a one-element Arrow array for a typed SQL constant, such as a decimal with a specific
-precision and scale. `output.progress()` sums the progress reports of the workers. `output.live_http_requests` counts
+Arguments are bound to the parameters of the function in the manifest of the extension, as a host binds them: a
+constant gets the type of its parameter if SQL converts it, numbers to numbers and text to text, dates and times, and
+optional parameters that a call leaves out get NULL. `Argument::Null` is NULL of the type of its parameter. Use
+`Argument::Constant` with a one-element Arrow array for a value that the others do not give, such as a list. `output.progress()` sums the progress reports of the workers. `output.live_http_requests` counts
 requests the guest has yet to drop. To contact a test server explicitly, pass `&HttpClient::default()` as the host.
 The default host `&()` rejects HTTP requests.
 

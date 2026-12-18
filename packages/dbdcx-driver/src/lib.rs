@@ -4,9 +4,11 @@ mod metadata;
 
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_ipc::reader::StreamReader;
+use dbdcx_manifest::Manifest;
 use dbdcx_test_core::Transport;
 use dbdcx_test_core::functions::rows;
 use dbdcx_test_core::scheduler::{self, Observer, Options};
@@ -19,9 +21,13 @@ pub use dbdcx_test_core::types::LogEvent;
 pub use dbdcx_test_core::{Error, ExternalSourceFile, HttpRequest, HttpResponse, Result};
 pub use dbdcx_test_native::client::HttpClient;
 
-/// A constant, a complete Arrow IPC input stream, or a set of external sources.
+/// A constant, a complete Arrow IPC input stream, or a set of external sources. The driver binds a call to the signature
+/// of its function in the manifest, as hosts do: a constant gets the type of its parameter if SQL converts it, e.g. an
+/// integer for a double, and an optional parameter that a call leaves out gets NULL.
 #[derive(Debug)]
 pub enum Argument {
+    /// NULL of the type of its parameter
+    Null,
     Text(String),
     Integer(i64),
     Boolean(bool),
@@ -118,8 +124,11 @@ impl Transport for Services<'_> {
     }
 }
 
-/// A compiled component. Calls share machine code and get fresh stores, logs and host resources.
-pub struct Extension(Runtime);
+/// A compiled component and its manifest. Calls share machine code and get fresh stores, logs and host resources.
+pub struct Extension {
+    runtime: Runtime,
+    manifest: Arc<Manifest>,
+}
 
 #[derive(Debug)]
 pub struct Output {
@@ -205,9 +214,18 @@ impl Extension {
     }
 
     fn compile(bytes: &[u8], config: Config) -> Result<Self> {
-        Runtime::compile(bytes, RuntimeOptions::default(), config)
-            .map(Self)
-            .map_err(|error| Error::new(format!("{error:#}")))
+        let (manifest, _) = dbdcx_manifest::read(bytes).map_err(|error| Error::new(format!("{error:#}")))?;
+        let runtime = Runtime::compile(bytes, RuntimeOptions::default(), config)
+            .map_err(|error| Error::new(format!("{error:#}")))?;
+        Ok(Self {
+            runtime,
+            manifest: Arc::new(manifest),
+        })
+    }
+
+    /// The manifest of the extension, which declares its functions.
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
     }
 
     /// Blocking entry point for native callers. Use run_async from a Tokio runtime.
@@ -227,10 +245,11 @@ impl Extension {
         if instances == 0 {
             return Err(Error::new("the number of instances must be positive"));
         }
-        let runtime = self.0.isolated();
+        let runtime = self.runtime.isolated();
         let pool = InstancePool::new(&runtime, instances - 1).map_err(Error::other)?;
         Ok(Session {
             runtime,
+            manifest: self.manifest.clone(),
             instances,
             pool: Some(pool),
         })
@@ -251,6 +270,7 @@ fn block_on<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
 /// Reuses guest instances until a call fails. Only use this for calls that can share guest state.
 pub struct Session {
     runtime: Runtime,
+    manifest: Arc<Manifest>,
     instances: usize,
     pool: Option<InstancePool>,
 }
@@ -279,7 +299,7 @@ impl Session {
             parallelism: call.parallelism,
             ..Default::default()
         };
-        let metadata = metadata::prepare(call, host, runtime, &mut options)?;
+        let metadata = metadata::prepare(call, &self.manifest, host, runtime, &mut options)?;
         let services = Services(host);
         let host = scheduler::Host {
             engine: &pool,

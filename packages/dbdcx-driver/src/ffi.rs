@@ -178,6 +178,7 @@ extern "C" fn dbdcx_driver_run(
                 3 => Argument::Boolean(arg.value.text()?.parse().map_err(Error::other)?),
                 4 => Argument::Input(arg.value.bytes().to_vec()),
                 5 => Argument::Sources(arg.value.text()?.into()),
+                6 => Argument::Null,
                 _ => return Err(Error::new("unknown argument kind")),
             });
         }

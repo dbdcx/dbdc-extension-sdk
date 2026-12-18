@@ -57,10 +57,10 @@ pub fn metadata(name: &str, arguments: &[i64]) -> Vec<u8> {
     encode_metadata(&constants(name, values).expect("BigInts make a row"))
 }
 
-/// The metadata of a table function call with constant string arguments.
-pub fn table_metadata(name: &str, arguments: &[&str]) -> Result<Vec<u8>> {
-    let values = arguments.iter().map(|&value| Value::Text(Some(value)));
-    Ok(encode_metadata(&constants(name, values)?))
+/// The metadata of a table function call with these constant arguments, as given: hosts bind them to the signature of
+/// the function instead ([`crate::binding`]).
+pub fn table_metadata(name: &str, arguments: &[Value<'_>]) -> Result<Vec<u8>> {
+    Ok(encode_metadata(&constants(name, arguments.iter().copied())?))
 }
 
 /// Positional scalar arguments in the test hosts. NULL retains its declared type.

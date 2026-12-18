@@ -21,7 +21,16 @@ typedef struct {
     DbdcxBytes name, value;
 } DbdcxPair;
 
-typedef enum { DBDCX_TEXT, DBDCX_INTEGER, DBDCX_FLOAT, DBDCX_BOOLEAN, DBDCX_INPUT, DBDCX_SOURCES } DbdcxArgumentKind;
+typedef enum {
+    DBDCX_TEXT,
+    DBDCX_INTEGER,
+    DBDCX_FLOAT,
+    DBDCX_BOOLEAN,
+    DBDCX_INPUT,
+    DBDCX_SOURCES,
+    /// NULL of the type of its parameter, without a value
+    DBDCX_NULL,
+} DbdcxArgumentKind;
 
 typedef struct {
     uint32_t kind;

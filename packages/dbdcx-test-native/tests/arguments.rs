@@ -2,7 +2,7 @@
 
 mod common;
 
-use dbdcx_test_core::functions::{string_output, table_metadata};
+use dbdcx_test_core::functions::{Value, string_output, table_metadata};
 use dbdcx_test_native::RuntimeOptions;
 use dbdcx_test_native::functions::metadata;
 use dbdcx_test_native::pool::Pool;
@@ -22,7 +22,7 @@ fn echo(call: &[u8]) -> Result<String, String> {
 
 #[test]
 fn a_function_reads_a_string_argument() {
-    let read = |value: &str| echo(&table_metadata("echo", &[value]).unwrap()).unwrap();
+    let read = |value: &str| echo(&table_metadata("echo", &[Value::Text(Some(value))]).unwrap()).unwrap();
     assert_eq!(read("eu"), "eu");
     assert_eq!(read(""), "");
     // Longer than the first buffer of the SDK

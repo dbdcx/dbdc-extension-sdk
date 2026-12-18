@@ -195,7 +195,7 @@ describe('the host module', () => {
         const result = await call(['https://example.com']);
         assertEqual([result.columns, result.rows], [['value'], [['https://example.com'], [null]]], 'the value and a NULL');
         const missing = await call([]).catch((error: Error) => error.message);
-        assert(String(missing).includes('argument 1 is missing'), `an argument that is missing: ${missing}`);
+        assert(String(missing).includes('argument 1 of echo, text, is missing'), `an argument that is missing: ${missing}`);
     });
 
     it('keeps what the extension logs', async () => {
@@ -240,12 +240,27 @@ describe('the host module', () => {
         assert(run.externalSourceWaits > 0, 'the workers waited for the sources');
         assertEqual(run.liveExternalSources, 0, 'the extension dropped every reader, stream and read');
 
-        const skipped = await call('read_external_range', [files, 'stream', '7', '0']);
+        const skipped = await call('read_external_range', [files, 'stream', 7, 0]);
         assertEqual(skipped.rows, [['7:1']], 'the stream skipped the header');
-        const missing = await call('read_external_range', [[{ path: 'gone' }], 'random', '0', '1']).catch(
+        const missing = await call('read_external_range', [[{ path: 'gone' }], 'random', 0, 1]).catch(
             (error: Error) => error.message,
         );
         assert(String(missing).includes('gone does not exist'), `a missing source: ${missing}`);
+        const text = await call('read_external_range', [files, 'stream', '7', 0]).catch((error: Error) => error.message);
+        const mismatch = 'argument 3 of read_external_range, offset, is Utf8 and not Int64';
+        assert(String(text).includes(mismatch), `text for a BigInt: ${text}`);
+    });
+
+    it('runs a scalar function on rows of arguments in the types of its parameters', async () => {
+        const run = await host.run<RunSummary & { results: (string | null)[] }>('runScalarCall', {
+            extension: extension('simple'),
+            base,
+            instances: 2,
+            name: 'double',
+            rows: [[3], [11n], [null]],
+            parallelism: 2,
+        });
+        assertEqual(run.results, ['6', '22', null], 'a result for each row, in order');
     });
 
     it('begins a task when the one before is finished', async () => {

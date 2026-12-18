@@ -4,7 +4,7 @@
 import * as host from '../wasm/dbdcx_test_web';
 import { Engine } from './engine';
 import { errorText } from './errors';
-import type { HostRequest, HostResponse, TableArgument, WorkerScope } from './protocol';
+import type { HostRequest, HostResponse, TableArgument, Value, WorkerScope } from './protocol';
 
 const scope = self as unknown as WorkerScope<HostRequest, HostResponse>;
 const ready = load();
@@ -47,6 +47,14 @@ interface TableCallArgs extends ExtensionArgs {
     parallelism: number;
 }
 
+interface ScalarCallArgs extends ExtensionArgs {
+    name: string;
+    /// The arguments of each row
+    rows: Value[][];
+    /// The most workers at a time
+    parallelism: number;
+}
+
 async function withEngine<T>(args: ExtensionArgs, run: (engine: Engine) => Promise<T>): Promise<T> {
     const engine = await Engine.create(args.extension, host, args);
     try {
@@ -76,11 +84,21 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         });
     },
 
-    /// A table function with strings or external sources as arguments; returns the rows as text.
+    /// A table function with values or external sources as arguments, bound to its parameters in the manifest; returns
+    /// the rows as text.
     runTableCall(args: TableCallArgs) {
         return withEngine(args, async engine => {
             const { name, arguments: values, parallelism } = args;
             return await host.runTableCall(engine, name, values, parallelism);
+        });
+    },
+
+    /// A scalar function on rows of arguments, bound like those of a table function; returns a result for each row as
+    /// text.
+    runScalarCall(args: ScalarCallArgs) {
+        return withEngine(args, async engine => {
+            const { name, rows, parallelism } = args;
+            return await host.runScalarCall(engine, name, rows, parallelism);
         });
     },
 

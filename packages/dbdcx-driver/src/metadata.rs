@@ -1,12 +1,13 @@
-//! Encode call arguments once, before planning. One IPC stream can hold several input morsels.
+//! Encode call arguments once, before planning, bound to the signature of the function in the manifest as a host binds
+//! them. One IPC stream can hold several input morsels.
 
-use arrow_array::{
-    ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchOptions, StringArray, new_null_array,
-};
+use arrow_array::{ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, new_null_array};
 use arrow_ipc::reader::StreamReader;
-use arrow_schema::{Field, Schema};
+use arrow_schema::DataType;
+use dbdcx_manifest::Manifest;
 use dbdcx_schemas::functions as fb;
 use dbdcx_test_core::{
+    binding::{Binder, convert_batch},
     functions::{encode_metadata, external_source_argument, stream},
     scheduler::Options,
 };
@@ -15,63 +16,27 @@ use std::sync::Arc;
 
 use super::{Argument, Call, Error, ExternalSourceFile, Host, Kind, Result};
 
-#[derive(Default)]
-struct Arguments {
-    entries: Vec<fb::ArgumentT>,
-    fields: Vec<Arc<Field>>,
-    values: Vec<ArrayRef>,
-}
-
-impl Arguments {
-    fn push(&mut self, data: fb::ArgumentDataT) {
-        let mut argument = fb::ArgumentT::default();
-        argument.data = data;
-        self.entries.push(argument);
-    }
-
-    fn scalar(&mut self, field: Arc<Field>, value: ArrayRef, input: Option<u32>) {
-        let mut arg = fb::ScalarArgumentT::default();
-        arg.field = self.fields.len() as u32;
-        arg.name = Some(field.name().clone());
-        if let Some(index) = input {
-            arg.source = fb::ArgumentSource::Input;
-            arg.field_index = index;
-        } else {
-            arg.source = fb::ArgumentSource::Metadata;
-            arg.constant = true;
-            arg.value_available = true;
+/// The batches of an input. Those of a scalar call are its varying arguments, in the types of their parameters.
+fn input(binder: &mut Binder<'_>, bytes: &[u8], options: &mut Options) -> Result<()> {
+    let reader = StreamReader::try_new(bytes, None).map_err(Error::other)?;
+    let given = reader.schema();
+    let schema = if options.kind == Kind::Scalar {
+        if !options.inputs.is_empty() {
+            return Err(Error::new("a scalar call takes one stream with all varying arguments"));
         }
-        self.push(fb::ArgumentDataT::ScalarArgument(Box::new(arg)));
-        self.fields.push(field);
-        self.values.push(value);
-    }
-
-    fn constant(&mut self, value: ArrayRef) {
-        let field = Field::new("argument", value.data_type().clone(), value.is_nullable());
-        self.scalar(Arc::new(field), value, None);
-    }
-
-    fn input(&mut self, bytes: &[u8], options: &mut Options) -> Result<()> {
-        let reader = StreamReader::try_new(bytes, None).map_err(Error::other)?;
-        let schema = reader.schema();
-        if options.kind == Kind::Scalar {
-            if !options.inputs.is_empty() {
-                return Err(Error::new("a scalar call takes one stream with all varying arguments"));
-            }
-            for (index, field) in schema.fields().iter().enumerate() {
-                let nullable = Arc::new(field.as_ref().clone().with_nullable(true));
-                self.scalar(nullable, new_null_array(field.data_type(), 1), Some(index as u32));
-            }
-        } else {
-            let mut input = fb::TableInputT::default();
-            input.input = options.inputs.len() as u32;
-            input.schema = Some(stream(&schema, None)?);
-            self.push(fb::ArgumentDataT::TableInput(Box::new(input)));
-        }
-        let batches = reader.map(|batch| stream(&schema, Some(&batch.map_err(Error::other)?)));
-        options.inputs.push(batches.collect::<Result<_>>()?);
-        Ok(())
-    }
+        binder.columns(&given)?
+    } else {
+        binder.table_input(options.inputs.len() as u32, &given)?;
+        given
+    };
+    let batch = |batch| match options.kind {
+        Kind::Scalar => stream(&schema, Some(&convert_batch(&batch, &schema)?)),
+        Kind::Table => stream(&schema, Some(&batch)),
+    };
+    let batches = reader.map(|read| batch(read.map_err(Error::other)?));
+    let batches = batches.collect::<Result<_>>()?;
+    options.inputs.push(batches);
+    Ok(())
 }
 
 pub struct Prepared<'a> {
@@ -101,44 +66,52 @@ fn bind(runtime: &Runtime, position: usize, files: Vec<ExternalSourceFile>) -> R
     Ok(argument)
 }
 
-pub fn prepare<'a>(call: &'a Call, host: &dyn Host, runtime: &Runtime, options: &mut Options) -> Result<Prepared<'a>> {
-    let mut args = Arguments::default();
+pub fn prepare<'a>(
+    call: &'a Call,
+    manifest: &Manifest,
+    host: &dyn Host,
+    runtime: &Runtime,
+    options: &mut Options,
+) -> Result<Prepared<'a>> {
+    let mut binder = Binder::new(manifest, call.kind, &call.function)?;
     let mut replacements = Vec::new();
     for arg in &call.arguments {
-        let position = args.entries.len();
-        match arg {
-            Argument::Text(s) => args.constant(Arc::new(StringArray::from(vec![s.as_str()]))),
-            Argument::Integer(n) => args.constant(Arc::new(Int64Array::from(vec![*n]))),
-            Argument::Boolean(b) => args.constant(Arc::new(BooleanArray::from(vec![*b]))),
-            Argument::Float(n) => args.constant(Arc::new(Float64Array::from(vec![*n]))),
-            Argument::Constant(value) => {
-                if value.len() != 1 {
-                    return Err(Error::new("an Arrow constant must contain exactly one value"));
-                }
-                args.constant(value.clone());
+        let position = binder.position();
+        let constant = |value: ArrayRef| Some(value);
+        let value = match arg {
+            Argument::Null => constant(new_null_array(&DataType::Null, 1)),
+            Argument::Text(s) => constant(Arc::new(StringArray::from(vec![s.as_str()]))),
+            Argument::Integer(n) => constant(Arc::new(Int64Array::from(vec![*n]))),
+            Argument::Boolean(b) => constant(Arc::new(BooleanArray::from(vec![*b]))),
+            Argument::Float(n) => constant(Arc::new(Float64Array::from(vec![*n]))),
+            Argument::Constant(value) => constant(value.clone()),
+            Argument::Input(bytes) => {
+                input(&mut binder, bytes, options)?;
+                None
             }
-            Argument::Input(bytes) => args.input(bytes, options)?,
-            Argument::Sources(name) => args.entries.push(bind(runtime, position, host.sources(name)?)?),
-            Argument::Files(files) => args.entries.push(bind(runtime, position, files.clone())?),
+            Argument::Sources(name) => {
+                binder.external_source(bind(runtime, position, host.sources(name)?)?)?;
+                None
+            }
+            Argument::Files(files) => {
+                binder.external_source(bind(runtime, position, files.clone())?)?;
+                None
+            }
             Argument::ChangingFiles { planned, executed } => {
-                args.entries.push(bind(runtime, position, planned.clone())?);
+                binder.external_source(bind(runtime, position, planned.clone())?)?;
                 replacements.push((position, executed.as_slice()));
+                None
             }
+        };
+        if let Some(value) = value {
+            binder.constant(&value)?;
         }
     }
     if call.kind == Kind::Scalar && options.inputs.is_empty() {
         return Err(Error::new("a scalar call requires an Arrow input stream"));
     }
-    let mut metadata = fb::MetadataT::default();
-    metadata.name = Some(call.function.clone());
-    metadata.arguments = Some(args.entries);
-    let schema = Arc::new(Schema::new(args.fields));
-    let row = RecordBatch::try_new_with_options(
-        schema.clone(),
-        args.values,
-        &RecordBatchOptions::new().with_row_count(Some(1)),
-    )
-    .map_err(Error::other)?;
-    metadata.scalar_arguments = Some(stream(&schema, Some(&row))?);
-    Ok(Prepared { metadata, replacements })
+    Ok(Prepared {
+        metadata: binder.finish()?,
+        replacements,
+    })
 }

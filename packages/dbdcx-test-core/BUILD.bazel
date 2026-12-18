@@ -10,8 +10,10 @@ rust_library(
     crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/dbdcx-manifest:dbdcx_manifest",
         "//spec:schemas",
         "@crates//:arrow-array",
+        "@crates//:arrow-cast",
         "@crates//:arrow-ipc",
         "@crates//:arrow-schema",
         "@crates//:flatbuffers",

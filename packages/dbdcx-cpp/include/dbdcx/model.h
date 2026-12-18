@@ -112,9 +112,25 @@ class Metadata {
     Result<std::string> string_argument(size_t position) const;
     /// The same, none if it is NULL, e.g. for an optional parameter that the call left out.
     Result<std::optional<std::string>> optional_string_argument(size_t position) const;
-    /// The value of the BigInt argument at this position of the call; an error if it is missing, NULL, not a BigInt or
-    /// not known yet.
+    /// The value of the integer argument at this position of the call, of any integer type; an error if it is missing,
+    /// NULL, not an integer or not known yet.
     Result<int64_t> integer_argument(size_t position) const;
+    /// The same, none if it is NULL, e.g. for an optional parameter that the call left out.
+    Result<std::optional<int64_t>> optional_integer_argument(size_t position) const;
+    /// The value of the floating-point argument at this position of the call, a double or a float; an error if it is
+    /// missing, NULL, not of these types or not known yet.
+    Result<double> float_argument(size_t position) const;
+    /// The same, none if it is NULL, e.g. for an optional parameter that the call left out.
+    Result<std::optional<double>> optional_float_argument(size_t position) const;
+    /// The value of the boolean argument at this position of the call; an error if it is missing, NULL, not a boolean
+    /// or not known yet.
+    Result<bool> boolean_argument(size_t position) const;
+    /// The same, none if it is NULL, e.g. for an optional parameter that the call left out.
+    Result<std::optional<bool>> optional_boolean_argument(size_t position) const;
+    /// The constant argument at this position of the call, a value in the type of its parameter, e.g. a list or a
+    /// decimal, which the other functions do not read: the constants of the call and the view of its column, which they
+    /// own. An error if it is missing, not a scalar or not known yet.
+    Result<std::pair<Array, const ArrowArrayView*>> constant_argument(size_t position) const;
     /// The external sources of the argument at this position of the call, for `HostContext::open_external_source` and
     /// `HostContext::stream_external_source`; an error if the argument is missing, not a source or not known yet. They
     /// are valid for this planning operation or this execution, which gets its own.

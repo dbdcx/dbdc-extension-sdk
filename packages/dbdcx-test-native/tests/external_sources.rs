@@ -2,7 +2,7 @@
 
 mod common;
 
-use dbdcx_test_core::functions::{string_output, table_metadata, with_external_sources};
+use dbdcx_test_core::functions::{Value, string_output, table_metadata, with_external_sources};
 use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{Error, ExternalSourceFile};
 use dbdcx_test_native::pool::Pool;
@@ -13,7 +13,7 @@ use common::{GatedPages, load, try_run};
 const BINDING: u32 = 7;
 
 /// The metadata of a call with these sources as its first argument, which the runtime can read.
-fn call(runtime: &Runtime, name: &str, sources: Option<&[ExternalSourceFile]>, arguments: &[&str]) -> Vec<u8> {
+fn call(runtime: &Runtime, name: &str, sources: Option<&[ExternalSourceFile]>, arguments: &[Value<'_>]) -> Vec<u8> {
     let table = runtime.external_sources();
     table.lock().unwrap().bind(BINDING, sources.map(<[_]>::to_vec));
     let metadata = table_metadata(name, arguments).unwrap();
@@ -71,7 +71,11 @@ fn planning_reads_a_source_without_random_access() {
 
 fn read_range(source: ExternalSourceFile, access: &str, offset: u64, length: u32) -> Result<String, String> {
     let runtime = load("external_sources", RuntimeOptions::default());
-    let arguments = [access, &offset.to_string(), &length.to_string()];
+    let arguments = [
+        Value::Text(Some(access)),
+        Value::Integer(Some(offset as i64)),
+        Value::Integer(Some(length.into())),
+    ];
     let metadata = call(&runtime, "read_external_range", Some(&[source]), &arguments);
     let run = run(&runtime, &metadata, 1).map_err(|error| error.0)?;
     Ok(rows(&run).concat())
@@ -89,7 +93,7 @@ fn ranges_end_with_the_source() {
     assert_eq!(read_range(file(), "random", 10, 1).unwrap(), "", "empty at the end");
     assert_eq!(read_range(file(), "stream", 4, 0).unwrap(), "4:456789");
     assert_eq!(
-        read_range(file(), "stream", u64::MAX, 0).unwrap(),
+        read_range(file(), "stream", i64::MAX as u64, 0).unwrap(),
         "10:",
         "skipped to the end"
     );
@@ -143,7 +147,7 @@ fn arguments_are_checked() {
         "{error}"
     );
     let runtime = load("external_sources", RuntimeOptions::default());
-    let string = table_metadata("read_external_sources", &["s3://bucket/a"]).unwrap();
+    let string = table_metadata("read_external_sources", &[Value::Text(Some("s3://bucket/a"))]).unwrap();
     let error = run(&runtime, &string, 1).unwrap_err();
     assert!(error.0.contains("argument 1 is not an external source"), "{error}");
 }
@@ -160,7 +164,16 @@ fn every_operation_waits_and_is_canceled_with_its_call() {
         for canceled in 0..expected.len() {
             let runtime = load("external_sources", RuntimeOptions::default());
             let sources = [ExternalSourceFile::new("a", "0123456789")];
-            let metadata = call(&runtime, "read_external_range", Some(&sources), &[access, "2", "4"]);
+            let metadata = call(
+                &runtime,
+                "read_external_range",
+                Some(&sources),
+                &[
+                    Value::Text(Some(access)),
+                    Value::Integer(Some(2)),
+                    Value::Integer(Some(4)),
+                ],
+            );
             let table = runtime.external_sources();
             let mut owner = runtime.instance().unwrap();
             let (call, worker, mut status) = runtime.begin_worker(&mut owner, &metadata, vec![]).unwrap();

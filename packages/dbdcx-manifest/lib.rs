@@ -446,8 +446,8 @@ impl Type {
         }
     }
 
-    /// The Arrow field of a valid type.
-    fn field(&self, name: &str) -> Field {
+    /// The Arrow field of a valid type, e.g. of a parameter in the scalar arguments of a call.
+    pub fn field(&self, name: &str) -> Field {
         let data_type = match self.name.as_str() {
             "bool" => DataType::Boolean,
             "smallint" => DataType::Int16,
@@ -617,6 +617,13 @@ impl Manifest {
         }
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// The function of this kind and name; None if the manifest declares none.
+    pub fn function(&self, kind: Kind, name: &str) -> Option<&Function> {
+        self.functions
+            .iter()
+            .find(|function| function.kind == kind && function.name == name)
     }
 
     /// Checks the rules of the contracts and of the registry, and lists every problem.

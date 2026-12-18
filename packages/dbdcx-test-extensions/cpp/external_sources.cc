@@ -1,7 +1,8 @@
 // Functions that read external sources.
 
 #include <algorithm>
-#include <charconv>
+#include <cstdint>
+#include <limits>
 
 #include "common.h"
 
@@ -87,19 +88,19 @@ struct ReadExternalSources {
     }
 };
 
-template <typename T> Result<T> number(const std::string& text) {
-    T number;
-    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-    if (error != std::errc() || end != text.data() + text.size()) return fail("an argument is no number");
-    return number;
+template <typename T> Result<T> number(int64_t value) {
+    if (value < 0 || static_cast<uint64_t>(value) > std::numeric_limits<T>::max()) {
+        return fail("the offset and the length must not be negative");
+    }
+    return static_cast<T>(value);
 }
 
 Future<Buffer> read_range(const Buffer& state, Worker& worker) {
     auto metadata = co_await Metadata::parse(state);
     auto sources = co_await metadata.external_sources(0);
     if (sources.empty()) co_return fail("there are no sources");
-    auto offset = co_await number<uint64_t>(co_await metadata.string_argument(2));
-    auto length = co_await number<uint32_t>(co_await metadata.string_argument(3));
+    auto offset = co_await number<uint64_t>(co_await metadata.integer_argument(2));
+    auto length = co_await number<uint32_t>(co_await metadata.integer_argument(3));
     std::string range;
     if (co_await metadata.string_argument(1) == "random") {
         auto reader = co_await worker.open_external_source(sources[0]);
@@ -113,8 +114,8 @@ Future<Buffer> read_range(const Buffer& state, Worker& worker) {
     co_return Buffer();
 }
 
-/// One row with a range of the first source in its first argument. The others are strings: `random` or `stream`, the
-/// offset, and the length, which only `random` uses. A stream skips to the offset, and returns how many bytes it
+/// One row with a range of the first source in its first argument. The others are `random` or `stream`, the offset,
+/// and the length, which only `random` uses. A stream skips to the offset, and returns how many bytes it
 /// skipped and its next piece: `<skipped>:<piece>`.
 struct ReadExternalRange {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {

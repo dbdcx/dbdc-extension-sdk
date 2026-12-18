@@ -1,6 +1,9 @@
 //! The documents: descriptions and metadata (spec/current/functions/functions.fbs), and Arrow streams.
 
-use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
+    RecordBatch, StringArray, UInt8Array, UInt16Array, UInt32Array,
+};
 use arrow_buffer::Buffer;
 use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
@@ -313,15 +316,81 @@ impl Metadata {
             .ok_or_else(|| invalid_argument(position, "must be a string"))
     }
 
-    /// The value of the BigInt argument at this position of the call; an error if it is missing, NULL, not a BigInt or
-    /// not known yet.
+    /// The value of the integer argument at this position of the call, of any integer type; an error if it is missing,
+    /// NULL, not an integer or not known yet.
     pub fn integer_argument(&self, position: usize) -> Result<i64, Error> {
-        let column = self.constant(position)?;
+        self.optional_integer_argument(position)?
+            .ok_or_else(|| invalid_argument(position, "must be an integer that is not NULL"))
+    }
+
+    /// The same, None if it is NULL, e.g. for an optional parameter that the call left out.
+    pub fn optional_integer_argument(&self, position: usize) -> Result<Option<i64>, Error> {
+        let column = self.constant_argument(position)?;
+        if column.is_null(0) {
+            return Ok(None);
+        }
+        let any = column.as_any();
+        let value = match column.data_type() {
+            DataType::Int8 => any.downcast_ref::<Int8Array>().map(|c| c.value(0).into()),
+            DataType::Int16 => any.downcast_ref::<Int16Array>().map(|c| c.value(0).into()),
+            DataType::Int32 => any.downcast_ref::<Int32Array>().map(|c| c.value(0).into()),
+            DataType::Int64 => any.downcast_ref::<Int64Array>().map(|c| c.value(0)),
+            DataType::UInt8 => any.downcast_ref::<UInt8Array>().map(|c| c.value(0).into()),
+            DataType::UInt16 => any.downcast_ref::<UInt16Array>().map(|c| c.value(0).into()),
+            DataType::UInt32 => any.downcast_ref::<UInt32Array>().map(|c| c.value(0).into()),
+            _ => None,
+        };
+        value
+            .map(Some)
+            .ok_or_else(|| invalid_argument(position, "must be an integer"))
+    }
+
+    /// The value of the floating-point argument at this position of the call, a double or a float; an error if it is
+    /// missing, NULL, not of these types or not known yet.
+    pub fn float_argument(&self, position: usize) -> Result<f64, Error> {
+        self.optional_float_argument(position)?
+            .ok_or_else(|| invalid_argument(position, "must be a number that is not NULL"))
+    }
+
+    /// The same, None if it is NULL, e.g. for an optional parameter that the call left out.
+    pub fn optional_float_argument(&self, position: usize) -> Result<Option<f64>, Error> {
+        let column = self.constant_argument(position)?;
+        if column.is_null(0) {
+            return Ok(None);
+        }
+        let any = column.as_any();
+        let value = match column.data_type() {
+            DataType::Float32 => any.downcast_ref::<Float32Array>().map(|c| c.value(0).into()),
+            DataType::Float64 => any.downcast_ref::<Float64Array>().map(|c| c.value(0)),
+            _ => None,
+        };
+        value
+            .map(Some)
+            .ok_or_else(|| invalid_argument(position, "must be a double or a float"))
+    }
+
+    /// The value of the boolean argument at this position of the call; an error if it is missing, NULL, not a boolean or
+    /// not known yet.
+    pub fn boolean_argument(&self, position: usize) -> Result<bool, Error> {
+        self.optional_boolean_argument(position)?
+            .ok_or_else(|| invalid_argument(position, "must be a boolean that is not NULL"))
+    }
+
+    /// The same, None if it is NULL, e.g. for an optional parameter that the call left out.
+    pub fn optional_boolean_argument(&self, position: usize) -> Result<Option<bool>, Error> {
+        let column = self.constant_argument(position)?;
         column
             .as_any()
-            .downcast_ref::<Int64Array>()
-            .and_then(|column| column.iter().next().flatten())
-            .ok_or_else(|| invalid_argument(position, "must be a BigInt that is not NULL"))
+            .downcast_ref::<BooleanArray>()
+            .map(|column| column.iter().next().flatten())
+            .ok_or_else(|| invalid_argument(position, "must be a boolean"))
+    }
+
+    /// The constant argument at this position of the call: a column of one value in the type of its parameter, e.g. a
+    /// list or a decimal, which the other functions do not read; an error if it is missing, not a scalar or not known
+    /// yet.
+    pub fn constant_argument(&self, position: usize) -> Result<ArrayRef, Error> {
+        self.constant(position)
     }
 
     /// The column of the scalar argument at this position in the one row of the constants.

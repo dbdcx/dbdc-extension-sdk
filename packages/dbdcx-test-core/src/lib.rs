@@ -8,12 +8,14 @@
 //! - [`ExternalSourceTable`]: the host side of `dbdcx:runtime/external-sources`, on files in memory.
 //! - [`Imports`]: these tables, what the extension logged, and who runs on each instance. `dbdcx:runtime/scheduler` is
 //!   up to the engine, which knows its instances.
+//! - [`binding`]: calls bound to the signatures of the manifest, as hosts bind them.
 //! - [`scheduler`]: runs a call as one coroutine: one task of the executor after the other, with workers on every
 //!   instance. It runs HTTP requests concurrently as futures, and resumes what waited on its instance.
 //!
 //! Native hosts run it on wasmtime and tokio; the browser host module compiles it to wasm32-unknown-unknown and runs
 //! it on the JavaScript event loop.
 
+pub mod binding;
 mod engine;
 mod error;
 pub mod execution;
