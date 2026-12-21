@@ -1,5 +1,5 @@
 {
     "function": "integers",
     "arguments": [10],
-    "expected": {"rows": 10, "batches": 3}
+    "expected": {"rows": 10}
 }

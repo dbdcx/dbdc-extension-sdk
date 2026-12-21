@@ -1,0 +1,15 @@
+load("//bazel:defs.bzl", "dbdcx_rust")
+load("//bazel:lint.bzl", "rustfmt_test")
+
+dbdcx_rust(
+    name = "http",
+    srcs = ["src/lib.rs"],
+    crate_name = "dbdcx_http",
+    visibility = ["//packages/dbdcx-driver:__pkg__"],
+    deps = [
+        "//packages/dbdcx-test-extensions/common",
+        "@crates//:futures",
+    ],
+)
+
+rustfmt_test()

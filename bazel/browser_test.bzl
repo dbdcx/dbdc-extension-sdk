@@ -45,6 +45,10 @@ _BROWSERS = {
     ),
 }
 
+def browser_runtime(browser):
+    """The Playwright files, executable and environment shared by the SDK and Hyper hosts."""
+    return _BROWSERS[browser]
+
 def browser_test(name, browser, site, paths = {}, env = {}, data = [], tags = []):
     """A test that opens a site in a browser; its page runs Mocha (packages/dbdcx-test-web/src/mocha.ts).
 
@@ -57,7 +61,7 @@ def browser_test(name, browser, site, paths = {}, env = {}, data = [], tags = []
         data: More files of the driver
         tags: The tags of the test, the browser is one too (`--test_tag_filters=-webkit`)
     """
-    spec = _BROWSERS[browser]
+    spec = browser_runtime(browser)
     all_paths = dict(
         paths,
         DBDCX_DRIVER = "$(rootpath {})".format(_DRIVER),

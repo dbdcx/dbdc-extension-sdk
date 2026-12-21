@@ -1,0 +1,12 @@
+name: http
+title: "Test: HTTP"
+description: Fetches from a test server supplied by the caller.
+version: 0.1.0
+
+functions:
+  - name: fetch_pair
+    kind: table
+    description: Fetch two pages concurrently and return their contents in request order.
+    parameters:
+      - name: origin
+        type: varchar
