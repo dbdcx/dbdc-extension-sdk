@@ -67,6 +67,11 @@ Compare column names and row values across hosts. SQL may change row order and b
 Hyper controls its own Wasm instances. `parallelism` sets its query thread limits.
 Output callbacks see result batches after the query finishes. An error stops delivery of further batches.
 
+On Hyper builds that support extension diagnostics, a failure explicitly returned by the extension appears
+in the SQL error's `DETAIL` field. The primary message identifies the phase that failed. The driver reports
+both, including any staged file paths in the extension's message. A trap has a generic message.
+Older Hyper builds can omit the extension's message entirely.
+
 Use Wasmtime for LLDB, sequential-only files, changing files between planning and execution, and exact batch sizes.
 On Hyper, progress, source byte counts and live handles stay zero, and guest logs stay empty.
 

@@ -1,5 +1,5 @@
 {
-  "checksum": "09a807479dff8bab4305ddde0861646d7740c64c415e2b7dba86a9385025864a",
+  "checksum": "1f777f14f7ad7bcbac59a428b7d70fd9fd9843bf22c9b0277b560db3b4574171",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -4279,6 +4279,12 @@
       "package_url": "https://github.com/tableau/hyper-api-rust",
       "repository": {
         "Http": {
+          "patch_args": [
+            "-p1"
+          ],
+          "patches": [
+            "@@//bazel/patches:hyperdb_api_diagnostics.patch"
+          ],
           "sha256": "04b25897103230586b52a66a9021b7be3ace4a2a57c5d378d66f15437692c6f8",
           "url": "https://static.crates.io/crates/hyperdb-api-core/1.0.0-rc.7/download"
         }
