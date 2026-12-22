@@ -1,11 +1,4 @@
 # Optional native clients for dbdcx-driver. Isolate their features from the crates linked into Wasm.
-hyper_lock = use_repo_rule("//bazel:hyper_lock.bzl", "hyper_lock")
-hyper_lock(
-    name = "hyper_lock",
-    lockfile = "//bazel/crates:lock/hyper/cargo-bazel-lock.json",
-    patch = "//bazel/patches:hyperdb_api_diagnostics.patch",
-)
-
 hapi = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
 hapi.spec(
     package = "hyperdb-api",
@@ -21,14 +14,11 @@ hapi.annotation(
     build_script_tools = ["@dbdcx//bazel:protoc"],
     crate = "hyperdb-api-core",
     label_injections = {"@dbdcx//bazel:protoc": "@dbdcx"},
-    # rc.7 has structured server errors but skips the wire protocol's DETAIL and HINT fields.
-    patch_args = ["-p1"],
-    patches = ["@dbdcx//bazel/patches:hyperdb_api_diagnostics.patch"],
 )
 hapi.from_specs(
     name = "hyper_crates",
     cargo_lockfile = "//bazel/crates:lock/hyper/Cargo.lock",
-    lockfile = "@hyper_lock//:cargo-bazel-lock.json",
+    lockfile = "//bazel/crates:lock/hyper/cargo-bazel-lock.json",
     supported_platform_triples = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",

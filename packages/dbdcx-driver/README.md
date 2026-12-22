@@ -19,9 +19,9 @@ engine only when a target needs it.
 
 For native Hyper, Rust and the CLI use [Hyper API for Rust](https://github.com/tableau/hyper-api-rust).
 The C++ binding uses the [C++ Hyper API](https://tableau.github.io/hyper-db/docs/releases/).
-Both default to the server bundled with the C++ package. The pinned public release (0.0.27579) lacks Wasm UDFs.
-For now, set `HYPERD_PATH` to a build with `LANGUAGE wasm`, its matching `wasm_udf_compiler` and the SDK's
-0.2.0 contract. Keep the helper beside `hyperd` or in its Bazel output tree.
+Both use the server bundled with the C++ package by default. To use a different installation, set
+`HYPERD_PATH` to its `hyperd` executable. Keep the matching `wasm_udf_compiler` beside `hyperd` or in its
+Bazel output tree.
 
 Hyper Wasm runs the experimental [hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package
 in the SDK's Playwright browsers. With `--//packages/dbdcx-driver:hyper_wasm`, choose `DBDCX_BROWSER=chromium`
@@ -67,10 +67,8 @@ Compare column names and row values across hosts. SQL may change row order and b
 Hyper controls its own Wasm instances. `parallelism` sets its query thread limits.
 Output callbacks see result batches after the query finishes. An error stops delivery of further batches.
 
-On Hyper builds that support extension diagnostics, a failure explicitly returned by the extension appears
-in the SQL error's `DETAIL` field. The primary message identifies the phase that failed. The driver reports
-both, including any staged file paths in the extension's message. A trap has a generic message.
-Older Hyper builds can omit the extension's message entirely.
+When an extension returns an error, Hyper puts the extension's message in the SQL error's `DETAIL` field.
+The primary message identifies the phase that failed. A Wasm trap produces a generic error.
 
 Use Wasmtime for LLDB, sequential-only files, changing files between planning and execution, and exact batch sizes.
 On Hyper, progress, source byte counts and live handles stay zero, and guest logs stay empty.
