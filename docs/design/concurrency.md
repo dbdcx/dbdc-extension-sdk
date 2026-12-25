@@ -2,7 +2,7 @@
 
 How an extension runs on any number of threads: coroutines and instances, what workers share, why every instance has a
 memory of its own, how calls, waiting and preemption fit together, and what that means for hosts, browsers and
-isolation. The normative rules are in the [runtime contract](../contract/runtime/v0.2.0.md) (Execution Model, Tasks,
+isolation. The normative rules are in the [runtime contract](../contract/runtime/v0.3.0.md) (Execution Model, Tasks,
 Scheduling); this document explains them.
 
 ## Coroutines, Instances And Threads

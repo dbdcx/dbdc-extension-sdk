@@ -1,9 +1,9 @@
 /// Scalar and table functions: an interface for each kind.
-package dbdcx:functions@0.3.0-draft;
+package dbdcx:functions@0.3.0;
 
 /// The types that the other interfaces share.
 interface types {
-    use dbdcx:runtime/types@0.3.0-draft.{wait};
+    use dbdcx:runtime/types@0.3.0.{wait};
 
     /// The code and the state of a `work-execution.morsel-generator`.
     record morsel-generator {
@@ -154,13 +154,13 @@ interface execution {
 
 /// An extension with functions: what it imports from the host and exports to it.
 world extension {
-    import dbdcx:runtime/work@0.3.0-draft;
-    import dbdcx:runtime/scheduler@0.3.0-draft;
-    import dbdcx:runtime/logging@0.3.0-draft;
-    import dbdcx:runtime/http@0.3.0-draft;
-    import dbdcx:runtime/external-sources@0.3.0-draft;
+    import dbdcx:runtime/work@0.3.0;
+    import dbdcx:runtime/scheduler@0.3.0;
+    import dbdcx:runtime/logging@0.3.0;
+    import dbdcx:runtime/http@0.3.0;
+    import dbdcx:runtime/external-sources@0.3.0;
     import execution;
-    export dbdcx:runtime/work-execution@0.3.0-draft;
+    export dbdcx:runtime/work-execution@0.3.0;
     export scalar-function;
     export table-function;
 }

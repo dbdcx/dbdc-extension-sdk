@@ -10,7 +10,7 @@
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
 /// What only asks for a state, e.g. `http.get-response`, has no `...-resume`: it is called again.
-package dbdcx:runtime@0.3.0-draft;
+package dbdcx:runtime@0.3.0;
 
 /// The types that the other interfaces share.
 interface types {

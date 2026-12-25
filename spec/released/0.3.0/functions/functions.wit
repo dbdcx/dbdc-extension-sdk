@@ -1,0 +1,166 @@
+/// Scalar and table functions: an interface for each kind.
+package dbdcx:functions@0.3.0;
+
+/// The types that the other interfaces share.
+interface types {
+    use dbdcx:runtime/types@0.3.0.{wait};
+
+    /// The code and the state of a `work-execution.morsel-generator`.
+    record morsel-generator {
+        /// What tells the extension which function it is. It means nothing to the host.
+        body: u32,
+        /// What the generator gets, e.g. the URLs of the files that it downloads.
+        state: list<u8>,
+    }
+    /// Where workers get their morsels; `work.produce-morsel` gives each morsel to one worker.
+    variant morsel-source {
+        /// No morsels: this work has one worker.
+        once,
+        /// The morsels come from this generator.
+        morsels(morsel-generator),
+        /// The morsels are the batches of this table input, each an Arrow stream. If the description says that the input
+        /// is serial, there is one worker. A submission reads the input to its end, so no other submission reads it.
+        input(u32),
+    }
+    /// Work for any number of workers (`work-execution`), which the host chooses and can change at any time. Work is
+    /// finished when its morsels are used up and every worker is done.
+    record work {
+        /// What tells the extension which function it is. It means nothing to the host.
+        body: u32,
+        /// For every worker, on whatever instance.
+        state: list<u8>,
+        /// Where workers get their morsels.
+        morsel-source: morsel-source,
+        /// Whether the workers produce output, with `worker-result.output`; no others do. The host runs this work only
+        /// once every breaking input has ended.
+        produces-output: bool,
+        /// 0 for any number.
+        max-workers: u32,
+    }
+    /// What `run` of an executor returns.
+    variant run-result {
+        /// Work for the host, which resumes the call when the work is finished.
+        work(work),
+        /// The call is done: there is no more work.
+        done,
+        /// The executor waits for one of these. The host calls `run-resume` when one of them is gone.
+        waiting(list<wait>),
+        /// The call failed with this message, which is for users.
+        failed(string),
+    }
+    /// What `describe` of a planner returns.
+    variant described {
+        /// A `Description` FlatBuffer.
+        done(list<u8>),
+        /// The planner waits for one of these. The host calls `describe-resume` when one of them is gone.
+        waiting(list<wait>),
+        /// The call cannot be planned, with this message, which is for users.
+        failed(string),
+    }
+
+    /// A value of a metric of the description.
+    record metric {
+        /// The id of the metric in the description.
+        id: u32,
+        /// Summed for counters; the latest for gauges; the largest for maxima.
+        value: u64,
+    }
+    /// What the executor or a worker reports, at any time.
+    record report {
+        /// The work done since the last report of the same executor or worker, in the unit of the description.
+        progress: u64,
+        /// The total work of the call; none if it is unchanged.
+        estimated-total: option<u64>,
+        /// Values of the metrics.
+        metrics: list<metric>,
+        /// The latest status line, e.g. the phase of the function; none if it is unchanged.
+        status: option<string>,
+    }
+}
+
+/// Scalar functions: one value per row. The host evaluates the scalar expression inside the query pipeline.
+/// Input 0 is the pipeline's batches of argument columns.
+///
+/// A worker answers a morsel of input 0 before it waits for the next one: with one `output`, of one column with as many
+/// rows. Every batch is answered before the call site is done.
+interface scalar-function {
+    use types.{described, run-result};
+
+    /// Plans one call of a function. Only the plan data of its description get to the executor.
+    resource planner {
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
+
+        /// Returns the output schema, how the inputs are consumed, the metrics and the plan data. May wait, e.g. to
+        /// infer the schema from a remote file.
+        describe: func() -> described;
+        /// Continues `describe` after it waited.
+        describe-resume: func() -> described;
+    }
+
+    /// Executes one call site, while the query runs.
+    resource executor {
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
+
+        /// Runs call-level setup and returns one work record for evaluating input 0. It may wait during setup.
+        /// The host drives the workers as argument batches arrive in the query pipeline. Called once.
+        run: func() -> run-result;
+        /// Continues `run` after it waited, or when the work is finished. Then the results of the workers are ready for
+        /// `work.take-result`.
+        run-resume: func() -> run-result;
+    }
+}
+
+/// Table functions: any number of table inputs.
+interface table-function {
+    use types.{described, run-result};
+
+    /// Plans one call of a function. Only the plan data of its description get to the executor.
+    resource planner {
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
+
+        /// Returns the output schema, how the inputs are consumed, the metrics and the plan data. May wait, e.g. to
+        /// infer the schema from a remote file.
+        describe: func() -> described;
+        /// Continues `describe` after it waited.
+        describe-resume: func() -> described;
+    }
+
+    /// Executes one call site, while the query runs.
+    resource executor {
+        /// A `Metadata` FlatBuffer.
+        constructor(metadata: list<u8>);
+
+        /// Runs the call until it has work for the host, waits or is done. The extension decides what comes next, and
+        /// the host how the work runs. The executor neither reads inputs nor gives output: that is for workers.
+        /// Called once.
+        run: func() -> run-result;
+        /// Continues `run` after it waited, or when the work is finished. Then the results of the workers are ready for
+        /// `work.take-result`.
+        run-resume: func() -> run-result;
+    }
+}
+
+/// Implemented by the host: the reports of the executor, the workers and the morsel generators. The names say what the host
+/// does.
+interface execution {
+    use types.{report};
+
+    /// Adds to the metrics and the progress of the call, and replaces its status text if it has one.
+    report-metrics: func(report: report);
+}
+
+/// An extension with functions: what it imports from the host and exports to it.
+world extension {
+    import dbdcx:runtime/work@0.3.0;
+    import dbdcx:runtime/scheduler@0.3.0;
+    import dbdcx:runtime/logging@0.3.0;
+    import dbdcx:runtime/http@0.3.0;
+    import dbdcx:runtime/external-sources@0.3.0;
+    import execution;
+    export dbdcx:runtime/work-execution@0.3.0;
+    export scalar-function;
+    export table-function;
+}

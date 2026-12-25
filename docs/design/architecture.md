@@ -1,8 +1,8 @@
 # dbdcx SDK Architecture
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine. The contracts are normative:
-[runtime](../contract/runtime/v0.2.0.md) (the component and its instances, calls that wait, work, HTTP, external
-sources) and [functions](../contract/functions/v0.2.0.md) (scalar and table functions that submit work). This
+[runtime](../contract/runtime/v0.3.0.md) (the component and its instances, calls that wait, work, HTTP, external
+sources) and [functions](../contract/functions/v0.3.0.md) (scalar and table functions that submit work). This
 document is the map of the SDK that implements them for Rust, C++ and later Go.
 
 ## Layers
@@ -145,7 +145,7 @@ Each SDK implements the guest side of the contracts:
 
 ## Authoring APIs
 
-The `0.3.0-draft` component contract describes each submission with the shared `work` record. Its `morsel-source`
+The `0.3.0` component contract describes each submission with the shared `work` record. Its `morsel-source`
 chooses between running once, generating morsels, and reading an input. The guest imports `dbdcx:runtime/work` from
 the host and exports `dbdcx:runtime/work-execution`. The host `scheduler` interface still answers `should-yield`.
 Released versions use their original names.

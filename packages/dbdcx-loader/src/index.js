@@ -93,7 +93,7 @@ function codeModuleStream({ size, head }, reader) {
 }
 
 /// The version of the contract in the names of a code module's imports and exports of dbdcx interfaces, e.g.
-/// `dbdcx:runtime/work-execution@0.3.0-draft#[constructor]worker`.
+/// `dbdcx:runtime/work-execution@0.3.0#[constructor]worker`.
 export function contractOf(module) {
     const names = [
         ...WebAssembly.Module.imports(module).map(entry => entry.module),

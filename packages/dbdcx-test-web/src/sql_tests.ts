@@ -90,9 +90,12 @@ interface HyperError {
     message: string;
     sqlState?: string;
     errorSource?: string;
+    /// The message of the extension, if it failed
+    detail?: string;
 }
 
-const describeError = ({ sqlState, errorSource, message }: HyperError) => `${sqlState} ${errorSource}: ${message}`;
+const describeError = ({ sqlState, errorSource, message, detail }: HyperError) =>
+    `${sqlState} ${errorSource}: ${message}${detail ? `\nDETAIL: ${detail}` : ''}`;
 
 /// Runs a test; rejects with what was different.
 export async function runSqlTest({ sql, expect }: SqlTest, query: (sql: string) => Promise<Value[][]>): Promise<void> {

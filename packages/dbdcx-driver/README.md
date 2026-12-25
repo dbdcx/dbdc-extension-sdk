@@ -21,8 +21,7 @@ For native Hyper, Rust and the CLI use [Hyper API for Rust](https://github.com/t
 The C++ binding uses the [C++ Hyper API](https://tableau.github.io/hyper-db/docs/releases/).
 Both default to the server bundled with the C++ package. The pinned public release (0.0.27579) lacks Wasm UDFs.
 For now, set `HYPERD_PATH` to a build with `LANGUAGE wasm`, its matching `wasm_udf_compiler` and the SDK's
-0.2.0 contract. Keep the helper beside `hyperd` or in its Bazel output tree. Components built from the SDK's
-`0.3.0-draft` WIT need a host that implements the draft, such as the in-process Wasmtime backend.
+contract 0.3.0. Keep the helper beside `hyperd` or in its Bazel output tree.
 
 Hyper Wasm runs the experimental [hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package
 in the SDK's Playwright browsers. With `--//packages/dbdcx-driver:hyper_wasm`, choose `DBDCX_BROWSER=chromium`
@@ -115,8 +114,8 @@ SELECT hello(word) FROM words('R2D2')
 - NULL is `NULL` and an empty text `(empty)`. Cast dates, numerics and lists to text.
 - `statement ok` only has to run. `statement error <SQLSTATE> <source>` has to fail like that. Both are optional, but
   without the SQLSTATE the test also passes if the SQL has a mistake. Hyper fails with `22000 user` if a scalar function
-  fails, and with `42P13 user` if a table function fails before it has its columns. It leaves out the messages of
-  extensions, so test those on the other hosts.
+  fails, and with `42P13 user` if a table function fails before it has its columns. The message of the extension is
+  the detail of the error: a test that fails prints it, but none can check it, so test those on the other hosts.
 - `${files}` is the folder of the files in `data`, for external sources. `${server}` is the URL of the `server`, the
   only origin that the extension can send requests to, and `${server_port}` its port.
 - All statements of a target share one connection, in the order of `srcs`.
