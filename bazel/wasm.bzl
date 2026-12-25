@@ -154,7 +154,10 @@ cc_extension = rule(
 
 def _logos(logos):
     if logos == None:
-        return native.glob(["logo*.svg", "logo*.png"], allow_empty = True)
+        return native.glob(
+            ["logo/*.svg", "logo/*.png", "logo*.svg", "logo*.png"],
+            allow_empty = True,
+        )
     return logos
 
 def dbdcx_rust(
@@ -174,7 +177,8 @@ def dbdcx_rust(
         name: The name of the extension; the library is `<name>_library`
         srcs: The Rust sources
         manifest: The manifest of the extension, written into its file; its functions are those of `dbdcx::export!`
-        logos: The files of the logo that the manifest names, by default `logo*.svg` and `logo*.png` of the package
+        logos: The files of the logo that the manifest names, by default the `.svg` and `.png` files in `logo/`
+            and those of the package whose names start with `logo`
         deps: Rust dependencies besides dbdcx
         crate_name: The crate name, by default the name with `_` for `-`
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
@@ -218,7 +222,8 @@ def dbdcx_cc(
         srcs: The C++ sources
         manifest: The manifest of the extension, written into its file; its functions are those of `DBDCX_SCALAR` and
             `DBDCX_TABLE`
-        logos: The files of the logo that the manifest names, by default `logo*.svg` and `logo*.png` of the package
+        logos: The files of the logo that the manifest names, by default the `.svg` and `.png` files in `logo/`
+            and those of the package whose names start with `logo`
         deps: C++ dependencies besides dbdcx. They are built with wasi-sdk
         max_memory_bytes: The explicit maximum of the memory of every instance, a multiple of 64 KiB
         visibility: The visibility of the extension
