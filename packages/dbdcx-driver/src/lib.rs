@@ -233,6 +233,11 @@ impl Output {
         self.run.reports.iter().map(|report| report.progress).sum()
     }
 
+    /// Peak number of calls waiting on HTTP at once.
+    pub fn max_waiting(&self) -> usize {
+        self.run.max_waiting
+    }
+
     /// Count rows without keeping every decoded batch in memory.
     pub fn row_count(&self) -> Result<usize> {
         self.outputs().iter().map(|stream| rows(stream)).sum()
