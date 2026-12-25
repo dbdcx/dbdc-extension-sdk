@@ -13,7 +13,7 @@ component with scalar and table functions, which native engines and browsers run
 still change.
 
 ```sh
-bazel test //...                                     # natively, and in Chromium, Firefox and WebKit
+bazel test //...                                     # natively, in Chromium, Firefox and WebKit, and in Hyper
 bazel build //packages/dbdcx-test-extensions/simple  # an extension, a component in a .wasm file
 bazel run //packages/dbdcx-driver:run_integers_cpp   # call a function with the native driver
 bazel run //packages/dbdcx-driver:run_integers_cpp.hyper_wasm_chrome  # the same call on Hyper in Chromium

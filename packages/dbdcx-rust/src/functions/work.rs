@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use arrow_buffer::Buffer;
 
+use super::scalar::join;
 use super::{Extension, Reporter, Worker};
 use crate::bindings::dbdcx::functions::types as wit;
 use crate::bindings::dbdcx::runtime::types::Wait;
@@ -102,6 +103,12 @@ impl TableWork {
     pub fn max_workers(mut self, workers: u32) -> Self {
         self.max_workers = workers;
         self
+    }
+
+    /// Appends to the state what the SDK's own workers need, which `scalar::split` takes off again.
+    pub(super) fn join_state(mut self, tail: &[u8]) -> Result<Self, Error> {
+        self.state = join(self.state, tail)?;
+        Ok(self)
     }
 
     /// The work for the host.

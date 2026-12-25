@@ -71,6 +71,32 @@ Output callbacks see result batches after the query finishes. An error stops del
 Use Wasmtime for LLDB, sequential-only files, changing files between planning and execution, and exact batch sizes.
 On Hyper, progress, source byte counts and live handles stay zero, and guest logs stay empty.
 
+## Test SQL in Hyper
+
+An extension's own repository should also test how SQL uses it, with `dbdcx_hyper_test`. It installs the extension in
+the pinned Hyper Wasm with `installExtension`, as an application does, and runs the statements of a JavaScript module.
+The targets, one per browser and Chromium by default, are part of `bazel test //...`.
+
+```starlark
+dbdcx_hyper_test(
+    name = "hyper_test",
+    srcs = ["tests/hyper.mjs"],
+    extension = ":greetings",
+)
+```
+
+```js
+export default ({ sql, assertEqual }) => {
+    it('greets', async () => {
+        const { rows } = await sql("SELECT hello(word) FROM words('Ada Grace') ORDER BY word");
+        assertEqual(rows, [['Hello, Ada!'], ['Hello, Grace!']], 'the greetings');
+    });
+};
+```
+
+[HyperTestContext](../dbdcx-test-web/src/hyper_tests.ts) also mounts files and names the `server` of the test. Errors
+of Hyper do not have the message of the extension, so test messages on the other hosts.
+
 ## Test against an HTTP server
 
 The default host denies HTTP. To use the same test server on all three backends, pass its URL to the extension

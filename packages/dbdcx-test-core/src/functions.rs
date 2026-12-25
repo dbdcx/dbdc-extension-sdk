@@ -208,6 +208,14 @@ pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u
     Ok(encode_metadata(&metadata))
 }
 
+/// The metadata for the executor of a scalar function: also the schema of its result, whose field has the metadata of
+/// types such as JSON.
+pub(crate) fn with_result_schema(metadata: &[u8], schema: &Schema) -> Result<Vec<u8>> {
+    let mut metadata = decode_metadata(metadata)?;
+    metadata.result_schema = Some(stream(schema, None)?);
+    Ok(encode_metadata(&metadata))
+}
+
 /// The scalar arguments of a function with one BigInt argument that is a column: its type, and no value.
 fn null_argument() -> Result<Vec<u8>> {
     let schema = Schema::new(vec![Field::new("argument", DataType::Int64, true)]);

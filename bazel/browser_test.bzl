@@ -7,6 +7,9 @@ load(":playwright.bzl", "FIREFOX_EXECUTABLES", "WEBKIT_EXECUTABLE")
 _TEST = Label("//bazel:browser_test.sh")
 _DRIVER = Label("//packages/dbdcx-test-web:driver")
 _EXTENSION_TESTS = Label("//packages/dbdcx-test-web:extension_tests")
+_HYPER_TESTS = Label("//packages/dbdcx-test-web:hyper_tests")
+_HYPER = Label("@hyperdb_wasm//:dist/browser.js")
+_HYPER_RUNTIME = Label("@hyperdb_wasm//:runtime")
 _CHROMIUM = Label("@playwright_chromium//:chromium")
 _CHROMIUM_RUNTIME = Label("@playwright_chromium//:runtime")
 _FIREFOX = Label("//bazel:playwright_firefox")
@@ -99,8 +102,36 @@ def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromi
         tags: The tags of the tests
     """
 
-    # The component of the extension, which the page runs with @dbdcx/loader
-    paths = {
+    _extension_test(name, extension, srcs, server, browsers, tags, _EXTENSION_TESTS, "extension_tests.html")
+
+def dbdcx_hyper_test(name, extension, srcs, server = None, browsers = ["chromium"], tags = []):
+    """SQL tests of an extension in Hyper, with the hyperdb-wasm of the SDK, one test `<name>_<browser>` per browser.
+
+    Args:
+        name: The prefix of the names of the tests
+        extension: The extension, e.g. of `dbdcx_rust`
+        srcs: The tests: JavaScript modules whose default export gets the `HyperTestContext` of
+            packages/dbdcx-test-web/src/hyper_tests.ts and defines tests with Mocha
+        server: An executable that the extension sends requests to, as for `dbdcx_browser_test`
+        browsers: The browsers: chromium, firefox, webkit
+        tags: The tags of the tests
+    """
+    _extension_test(
+        name,
+        extension,
+        srcs,
+        server,
+        browsers,
+        tags,
+        _HYPER_TESTS,
+        "hyper_tests.html",
+        paths = {"DBDCX_HYPER": "$(rootpath {})".format(_HYPER)},
+        data = [_HYPER, _HYPER_RUNTIME],
+    )
+
+def _extension_test(name, extension, srcs, server, browsers, tags, site, page, paths = {}, data = []):
+    # The component of the extension, which the page loads
+    paths = paths | {
         "DBDCX_EXTENSION": "$(rootpath {})".format(extension),
         "DBDCX_TESTS": " ".join(["$(rootpath {})".format(src) for src in srcs]),
     }
@@ -110,9 +141,9 @@ def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromi
         browser_test(
             name = name + "_" + browser,
             browser = browser,
-            site = _EXTENSION_TESTS,
+            site = site,
             paths = paths,
-            env = {"DBDCX_PAGE": "extension_tests.html"},
-            data = [extension] + srcs + ([server] if server else []),
+            env = {"DBDCX_PAGE": page},
+            data = [extension] + srcs + data + ([server] if server else []),
             tags = tags,
         )

@@ -4,9 +4,9 @@
 // For the tests of an extension (bazel/browser_test.bzl) it also serves the extension and the test modules, and runs the
 // server that they talk to: an executable that prints its port and ends when its stdin is closed.
 import { spawn } from 'node:child_process';
-import { createReadStream, realpathSync, statSync } from 'node:fs';
+import { createReadStream, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { basename, extname, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as playwright from 'playwright-core';
 
@@ -32,6 +32,12 @@ if (process.env.DBDCX_EXTENSION) files.set('extension.wasm', process.env.DBDCX_E
 // Instead of those in the bundle, e.g. the same extensions in another language
 for (const extension of (process.env.DBDCX_EXTENSIONS ?? '').split(' ').filter(Boolean)) {
     files.set(`extensions/${basename(extension)}`, extension);
+}
+
+// The package hyperdb-wasm, for the tests of an extension in Hyper
+const hyper = process.env.DBDCX_HYPER ? dirname(process.env.DBDCX_HYPER) : null;
+if (hyper) {
+    for (const name of readdirSync(hyper, { recursive: true })) files.set(`hyper/${name}`, join(hyper, name));
 }
 
 /// The file of a path in the site that is outside the bundle; undefined if it is in the bundle.
@@ -71,7 +77,8 @@ const server = createServer((request, response) => {
     try {
         if (!statSync(file).isFile()) throw new Error('Not a file');
         response.writeHead(200, {
-            'Content-Type': mimeTypes[extname(file)] ?? 'application/octet-stream',
+            'Content-Type': mimeTypes[extname(file.replace(/\.br$/, ''))] ?? 'application/octet-stream',
+            ...(file.endsWith('.br') ? { 'Content-Encoding': 'br' } : {}),
             ...isolation,
         });
         createReadStream(file).pipe(response);

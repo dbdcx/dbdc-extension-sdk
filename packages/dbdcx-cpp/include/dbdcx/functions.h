@@ -179,7 +179,11 @@ namespace detail {
 /// The generator of `TableWork::consumes_morsels` with a list: each morsel with its length before it.
 Future<void> each_of_list(const Buffer& list, MorselGenerator& generator);
 Buffer list_of_morsels(const std::vector<Buffer>& morsels);
-Result<Array> one_column(const Array& results, int64_t rows);
+Result<Array> one_column(const Array& results, int64_t rows, const ArrowSchema* result);
+/// The state, which stays aligned, then the tail, then where that begins.
+Buffer join_state(const Buffer& state, const Buffer& tail);
+/// The state and the tail.
+Result<std::pair<Buffer, Buffer>> split_state(const Buffer& joined);
 struct Registration;
 }  // namespace detail
 
@@ -236,6 +240,7 @@ class TableWork {
 
    private:
     friend class RunContext;
+    friend class ScalarRunContext;
     friend struct WorkLowering;
     enum class MorselSource { Once, Morsels, Input };
 
@@ -275,15 +280,17 @@ class ScalarWorker : public Reporter {
         while (auto batch = co_await worker_.next_input()) {
             auto column = co_await evaluate(*batch, *this);
             report();
-            co_await worker_.emit_rows(co_await detail::one_column(column, batch->length()));
+            co_await worker_.emit_rows(co_await detail::one_column(column, batch->length(), result_.get()));
         }
         drained_ = true;
     }
 
    private:
     friend class ScalarWork;
-    explicit ScalarWorker(Worker& worker) : worker_(worker) {}
+    ScalarWorker(Worker& worker, nanoarrow::UniqueSchema result) : worker_(worker), result_(std::move(result)) {}
     Worker& worker_;
+    /// The schema of the result, if the host gives it. Its field has the metadata of types such as JSON
+    nanoarrow::UniqueSchema result_;
     bool drained_ = false;
 };
 
@@ -317,8 +324,11 @@ class ScalarWork {
     explicit ScalarWork(TableWork::Body body) : work_(TableWork(body).consumes_input(0).produces_output()) {}
 
     template <auto Body> static Future<Buffer> worker(const Buffer& state, Worker& worker) {
-        ScalarWorker cx(worker);
-        auto result = co_await Body(state, cx);
+        auto [own, schema] = co_await detail::split_state(state);
+        nanoarrow::UniqueSchema type;
+        if (!schema.empty()) type = co_await read_schema(schema);
+        ScalarWorker cx(worker, std::move(type));
+        auto result = co_await Body(own, cx);
         if (!cx.drained_) co_await fail("a scalar worker must read input to its end");
         cx.report();
         co_return result;
@@ -341,8 +351,10 @@ class ScalarRunContext : public Reporter {
 
    private:
     friend struct detail::Registration;
-    explicit ScalarRunContext(RunContext& cx) : cx_(cx) {}
+    ScalarRunContext(RunContext& cx, Buffer result) : cx_(cx), result_(std::move(result)) {}
     RunContext& cx_;
+    /// The schema of the result, empty if the host does not give it
+    Buffer result_;
     bool submitted_ = false;
     bool finished_ = false;
 };
@@ -429,11 +441,9 @@ concept ScalarFunction = requires(const Metadata& metadata, const HostContext& h
 
 namespace detail {
 
-/// What was prepared, which stays aligned, then the metadata, then where they begin.
-Buffer join_state(const Buffer& prepared, const Metadata& metadata);
-Result<std::pair<Buffer, Metadata>> split_state(const Buffer& state);
 template <ScalarEvaluatorType S> Future<Buffer> evaluate(const Buffer& state, ScalarWorker& worker) {
-    auto [prepared, metadata] = co_await split_state(state);
+    auto [prepared, bytes] = co_await split_state(state);
+    auto metadata = co_await Metadata::parse(bytes);
     S evaluator = co_await S::prepare_evaluator(metadata, prepared, worker);
     co_await worker.map_batches([&](const Array& batch, Reporter& cx) { return evaluator.evaluate(batch, cx); });
     co_await evaluator.finish_evaluator(worker);
@@ -452,13 +462,13 @@ struct Registration {
     static const Registration*& first();
 
     template <typename S> static WorkGenerator run_scalar(const Metadata& metadata, RunContext& run) {
-        ScalarRunContext cx(run);
+        ScalarRunContext cx(run, metadata.result_schema().value_or(Buffer()));
         if constexpr (ScalarFunction<S>) {
             co_await S::run(metadata, cx);
         } else {
             Buffer prepared = co_await S::prepare_call(metadata, cx);
             co_await cx.yield_work(
-                ScalarWork::from_worker<evaluate<S>>().constant_state(join_state(prepared, metadata)));
+                ScalarWork::from_worker<evaluate<S>>().constant_state(join_state(prepared, metadata.bytes())));
         }
         if (!cx.finished_) co_await fail("a scalar function must evaluate its input to completion");
         cx.report();

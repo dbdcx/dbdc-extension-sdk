@@ -30,16 +30,17 @@ use_repo(hapi, "hyper_crates")
 
 archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-# Only Hyper browser targets need the engine. The raw client returns Arrow IPC without apache-arrow JS.
+# Only Hyper browser targets and dbdcx_hyper_test need the engine. The raw client, which the driver uses, returns Arrow
+# IPC without apache-arrow JS. A version runs the extensions of one contract version, so update it with the contract.
 archive(
     name = "hyperdb_wasm",
     build_file_content = """
-exports_files(["dist/raw.browser.js"])
+exports_files(["dist/browser.js", "dist/raw.browser.js"])
 filegroup(name = "runtime", srcs = glob(["dist/**"], exclude = ["dist/*.node.js", "dist/node*.js", "dist/*.cjs", "dist/*.d.ts"]), visibility = ["//visibility:public"])
 """,
-    sha256 = "9a428da76d8404ab305d65143d5b1ec7cc494913bba46f8052808516aa0afacd",
+    sha256 = "12732212162aadf8fb971996f592e1fe8363c6fb05beac793011819c48bccd64",
     strip_prefix = "package",
-    urls = ["https://registry.npmjs.org/hyperdb-wasm/-/hyperdb-wasm-0.0.27827-dev.wasm.g925e3c39.tgz"],
+    urls = ["https://registry.npmjs.org/hyperdb-wasm/-/hyperdb-wasm-0.0.27836-dev.wasm.g261929b4.tgz"],
 )
 
 # hyperdb-api-core generates its gRPC client with protoc, which finds the standard imports under ../include.

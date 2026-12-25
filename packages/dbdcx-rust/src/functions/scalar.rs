@@ -5,7 +5,8 @@ use std::ops::{Deref, DerefMut};
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_buffer::Buffer;
-use arrow_schema::{Field, Schema};
+use arrow_ipc::reader::StreamReader;
+use arrow_schema::{Field, Metadata as FieldMetadata, Schema};
 use std::sync::Arc;
 
 use super::model::{Description, Metadata, RESULT};
@@ -64,11 +65,7 @@ impl<S: ScalarEvaluator> ScalarFunction for S {
     }
 
     async fn run(metadata: &Metadata, cx: &mut ScalarRunContext<'_>) -> Result<(), Error> {
-        // What was prepared stays aligned, then the metadata, then where they begin.
-        let mut state = S::prepare_call(metadata, cx).await?;
-        let prepared = u32::try_from(state.len()).map_err(|_| "what was prepared exceeds 4 GiB")?;
-        state.extend(metadata.bytes());
-        state.extend(prepared.to_le_bytes());
+        let state = join(S::prepare_call(metadata, cx).await?, metadata.bytes())?;
         cx.yield_work(ScalarWork::new(evaluate::<S>).constant_state(state))
             .await?;
         Ok(())
@@ -77,7 +74,7 @@ impl<S: ScalarEvaluator> ScalarFunction for S {
 
 async fn evaluate<S: ScalarEvaluator>(state: &Buffer, worker: &mut ScalarWorker<'_>) -> Result<Vec<u8>, Error> {
     let (metadata, prepared) = split(state).ok_or("the state of an evaluator is invalid")?;
-    let mut evaluator = S::prepare_evaluator(&Metadata::parse(metadata)?, &prepared, worker).await?;
+    let mut evaluator = S::prepare_evaluator(&Metadata::parse(metadata.to_vec())?, &prepared, worker).await?;
     worker
         .map_batches(async |batch, cx| evaluator.evaluate(batch, cx).await)
         .await?;
@@ -123,8 +120,13 @@ async fn scalar_worker<F>(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>
 where
     F: AsyncFn(&Buffer, &mut ScalarWorker<'_>) -> Result<Vec<u8>, Error> + Copy + 'static,
 {
-    let mut cx = ScalarWorker { worker, drained: false };
-    let result = function::<F>()(state, &mut cx).await?;
+    let (result, state) = split(state).ok_or("the state of a scalar worker is invalid")?;
+    let mut cx = ScalarWorker {
+        worker,
+        result: field_metadata(result)?,
+        drained: false,
+    };
+    let result = function::<F>()(&state, &mut cx).await?;
     if !cx.drained {
         return Err("a scalar worker must read input to its end".into());
     }
@@ -134,6 +136,8 @@ where
 /// The scalar function's call context. The host drives one evaluation in the query pipeline.
 pub struct ScalarRunContext<'a> {
     cx: &'a mut RunContext,
+    /// The schema of the result, if the host gives it
+    result: &'a [u8],
     submitted: bool,
     finished: bool,
 }
@@ -141,6 +145,7 @@ pub struct ScalarRunContext<'a> {
 pub(super) async fn run<S: ScalarFunction>(metadata: &Metadata, cx: &mut RunContext) -> Result<(), Error> {
     let mut cx = ScalarRunContext {
         cx,
+        result: metadata.result_schema().unwrap_or_default(),
         submitted: false,
         finished: false,
     };
@@ -158,7 +163,7 @@ impl ScalarRunContext<'_> {
         if std::mem::replace(&mut self.submitted, true) {
             return Err("a scalar function can evaluate its input only once".into());
         }
-        let results = self.cx.yield_work(work.0).await?;
+        let results = self.cx.yield_work(work.0.join_state(self.result)?).await?;
         self.finished = true;
         Ok(results)
     }
@@ -181,6 +186,8 @@ impl DerefMut for ScalarRunContext<'_> {
 /// A scalar worker can report and answer batches; it cannot read or emit them independently.
 pub struct ScalarWorker<'a> {
     worker: &'a mut Worker,
+    /// The metadata of the field of the result, e.g. for JSON, whose Arrow type is that of text
+    result: FieldMetadata,
     drained: bool,
 }
 
@@ -193,7 +200,9 @@ impl ScalarWorker<'_> {
         if !self.drained {
             while let Some(batch) = self.worker.next_input().await? {
                 let column = evaluate(&batch, self.worker).await?;
-                self.worker.emit_rows(&one_column(column, batch.num_rows())?).await?;
+                self.worker
+                    .emit_rows(&one_column(column, batch.num_rows(), &self.result)?)
+                    .await?;
             }
             self.drained = true;
         }
@@ -215,22 +224,45 @@ impl DerefMut for ScalarWorker<'_> {
     }
 }
 
-/// The metadata and what was prepared, packed by the evaluator adapter.
-fn split(state: &Buffer) -> Option<(Vec<u8>, Buffer)> {
-    let (rest, prepared) = state.split_last_chunk()?;
-    let prepared = u32::from_le_bytes(*prepared) as usize;
-    Some((rest.get(prepared..)?.to_vec(), state.slice_with_length(0, prepared)))
+/// The state, which stays aligned, then the tail, then where that begins.
+pub(super) fn join(mut state: Vec<u8>, tail: &[u8]) -> Result<Vec<u8>, Error> {
+    let begin = u32::try_from(state.len()).map_err(|_| "the state exceeds 4 GiB")?;
+    state.extend(tail);
+    state.extend(begin.to_le_bytes());
+    Ok(state)
+}
+
+/// The tail and the state, packed by [`join`].
+fn split(state: &Buffer) -> Option<(&[u8], Buffer)> {
+    let (rest, begin) = state.split_last_chunk()?;
+    let begin = u32::from_le_bytes(*begin) as usize;
+    Some((rest.get(begin..)?, state.slice_with_length(0, begin)))
+}
+
+/// The metadata of the only field of the schema of the result, none without a schema.
+fn field_metadata(schema: &[u8]) -> Result<FieldMetadata, Error> {
+    if schema.is_empty() {
+        return Ok(FieldMetadata::default());
+    }
+    let reader =
+        StreamReader::try_new(schema, None).map_err(|e| Error::new(format!("invalid schema of the result: {e}")))?;
+    let schema = reader.schema();
+    Ok(schema
+        .fields()
+        .first()
+        .map(|field| field.metadata().clone())
+        .unwrap_or_default())
 }
 
 /// The results for a batch of this many rows.
-fn one_column(column: ArrayRef, rows: usize) -> Result<RecordBatch, Error> {
+fn one_column(column: ArrayRef, rows: usize, metadata: &FieldMetadata) -> Result<RecordBatch, Error> {
     if column.len() != rows {
         return Err(Error::new(format!(
             "the function returned {} results for {rows} rows",
             column.len()
         )));
     }
-    let field = Field::new(RESULT, column.data_type().clone(), true);
+    let field = Field::new(RESULT, column.data_type().clone(), true).with_metadata(metadata.clone());
     let options = RecordBatchOptions::new().with_row_count(Some(rows));
     RecordBatch::try_new_with_options(Arc::new(Schema::new(vec![field])), vec![column], &options)
         .map_err(|e| Error::new(format!("invalid results: {e}")))

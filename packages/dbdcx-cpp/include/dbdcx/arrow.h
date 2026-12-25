@@ -27,6 +27,8 @@ struct Field {
 
 /// A schema with these fields.
 Result<nanoarrow::UniqueSchema> make_schema(const std::vector<Field>& fields);
+/// The schema of an Arrow IPC stream, which need not have batches.
+Result<nanoarrow::UniqueSchema> read_schema(const Buffer& stream);
 
 /// An Arrow array with its type, which does not change anymore. Copies share it. A record batch is an array of a
 /// struct, whose children are the columns.
@@ -52,8 +54,8 @@ class Array {
 
     /// The record batch as an Arrow IPC stream.
     Result<Buffer> to_stream() const;
-    /// A record batch with this array as its only column, of this name.
-    Result<Array> as_column(const std::string& name) const;
+    /// A record batch with this array as its only column, of this name and with this metadata of its field, if any.
+    Result<Array> as_column(const std::string& name, const char* metadata = nullptr) const;
 
    private:
     struct Data {

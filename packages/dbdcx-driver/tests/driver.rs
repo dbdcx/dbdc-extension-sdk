@@ -116,6 +116,22 @@ fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
     Ok(())
 }
 
+// The Arrow type of JSON is that of text, so the host needs the type in the metadata of the field.
+#[test]
+fn a_scalar_function_returns_json() -> Result<()> {
+    let extension = load("SIMPLE");
+    let mut call = Call::new(Kind::Scalar, "number_json");
+    call.arguments.push(Argument::Input(batch(&[3, 11])?));
+    let result = extension.run(&call, &())?;
+    let expected = [3, 11].map(|number| Some(format!(r#"{{"number": {number}}}"#)));
+    assert_eq!(string_output(&result.outputs()[0])?, expected);
+    // What the extension emitted, which Hyper converts
+    let emitted = wasmtime("SIMPLE").run(&call, &())?.batches()?;
+    let field = emitted[0].schema().field(0).clone();
+    assert_eq!(field.metadata().get("dbdcx:type").map(String::as_str), Some("JSON"));
+    Ok(())
+}
+
 #[test]
 fn scalar_input_and_early_stop() -> Result<()> {
     let extension = load("SIMPLE");

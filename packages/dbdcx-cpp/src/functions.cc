@@ -137,7 +137,8 @@ Future<std::vector<Buffer>> RunContext::yield_work(TableWork work) {
 Future<std::vector<Buffer>> ScalarRunContext::yield_work(ScalarWork work) {
     if (std::exchange(submitted_, true)) co_await fail("a scalar function can evaluate its input only once");
     report();
-    auto results = co_await cx_.yield_work(std::move(work.work_));
+    auto results =
+        co_await cx_.yield_work(std::move(work.work_).constant_state(detail::join_state(work.work_.state_, result_)));
     finished_ = true;
     co_return results;
 }
@@ -145,34 +146,34 @@ Future<std::vector<Buffer>> ScalarRunContext::yield_work(ScalarWork work) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Scalar functions
 
-Buffer detail::join_state(const Buffer& prepared, const Metadata& metadata) {
-    auto begin = static_cast<uint32_t>(prepared.size());
-    std::vector<uint8_t> state(prepared.size() + metadata.bytes().size() + sizeof(begin));
-    // The metadata need not be aligned here, see split_state
-    auto* end = std::copy_n(prepared.data(), prepared.size(), state.data());
-    end = std::copy_n(metadata.bytes().data(), metadata.bytes().size(), end);
+Buffer detail::join_state(const Buffer& state, const Buffer& tail) {
+    auto begin = static_cast<uint32_t>(state.size());
+    std::vector<uint8_t> joined(state.size() + tail.size() + sizeof(begin));
+    // The tail need not be aligned here, see split_state
+    auto* end = std::copy_n(state.data(), state.size(), joined.data());
+    end = std::copy_n(tail.data(), tail.size(), end);
     std::memcpy(end, &begin, sizeof(begin));
-    return state;
+    return joined;
 }
 
-Result<std::pair<Buffer, Metadata>> detail::split_state(const Buffer& state) {
+Result<std::pair<Buffer, Buffer>> detail::split_state(const Buffer& joined) {
     uint32_t begin = 0;
-    if (state.size() < sizeof(begin)) return fail("the state of an evaluator is invalid");
-    size_t end = state.size() - sizeof(begin);
-    std::memcpy(&begin, state.data() + end, sizeof(begin));
-    if (begin > end) return fail("the state of an evaluator is invalid");
-    std::vector<uint8_t> bytes(state.data() + begin, state.data() + end);
-    return Metadata::parse(std::move(bytes)).transform([&](Metadata metadata) {
-        return std::pair(state.slice(0, begin), std::move(metadata));
-    });
+    if (joined.size() < sizeof(begin)) return fail("the state of a scalar worker is invalid");
+    size_t end = joined.size() - sizeof(begin);
+    std::memcpy(&begin, joined.data() + end, sizeof(begin));
+    if (begin > end) return fail("the state of a scalar worker is invalid");
+    // Copied, so that it is aligned like the state
+    std::vector<uint8_t> tail(joined.data() + begin, joined.data() + end);
+    return std::pair(joined.slice(0, begin), Buffer(std::move(tail)));
 }
 
-Result<Array> detail::one_column(const Array& results, int64_t rows) {
+Result<Array> detail::one_column(const Array& results, int64_t rows, const ArrowSchema* result) {
     if (results.length() != rows) {
         return fail("the function returned " + std::to_string(results.length()) + " results for " +
                     std::to_string(rows) + " rows");
     }
-    return results.as_column(RESULT);
+    const bool typed = result->release && result->n_children == 1;
+    return results.as_column(RESULT, typed ? result->children[0]->metadata : nullptr);
 }
 
 const detail::Registration*& detail::Registration::first() {

@@ -317,8 +317,11 @@ pub async fn run_with_plan(
             description.inputs.len()
         )));
     }
-    let metadata = functions::with_plan_data(metadata, description.plan_data.as_deref())?;
+    let mut metadata = functions::with_plan_data(metadata, description.plan_data.as_deref())?;
     let scalar = options.kind == Kind::Scalar;
+    if scalar {
+        metadata = functions::with_result_schema(&metadata, &description.schema)?;
+    }
     let inputs = description.inputs.iter().copied().zip(options.inputs.iter().cloned());
     host.imports.execution()?.begin(Phase::Running {
         scalar,

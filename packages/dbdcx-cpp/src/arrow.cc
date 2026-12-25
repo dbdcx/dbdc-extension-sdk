@@ -82,6 +82,20 @@ Result<nanoarrow::UniqueSchema> make_schema(const std::vector<Field>& fields) {
     return schema;
 }
 
+Result<nanoarrow::UniqueSchema> read_schema(const Buffer& stream) {
+    const char* what = "invalid schema";
+    ArrowError error{};
+    nanoarrow::ipc::UniqueDecoder decoder;
+    nanoarrow::UniqueSchema schema;
+    ArrowBufferView bytes{{stream.data()}, static_cast<int64_t>(stream.size())};
+    if (auto code = ArrowIpcDecoderInit(decoder.get())) return failed(what, code, error);
+    if (auto code = ArrowIpcDecoderVerifyHeader(decoder.get(), bytes, &error)) return failed(what, code, error);
+    if (auto code = ArrowIpcDecoderDecodeHeader(decoder.get(), bytes, &error)) return failed(what, code, error);
+    if (decoder->message_type != NANOARROW_IPC_MESSAGE_TYPE_SCHEMA) return fail("the Arrow stream has no schema");
+    if (auto code = ArrowIpcDecoderDecodeSchema(decoder.get(), schema.get(), &error)) return failed(what, code, error);
+    return schema;
+}
+
 Result<Array> Array::make(nanoarrow::UniqueSchema schema, nanoarrow::UniqueArray array) {
     const char* what = "invalid Arrow array";
     ArrowError error{};
@@ -149,7 +163,7 @@ const ArrowArrayView* Array::find_column(std::string_view name) const {
 
 Result<Buffer> Array::to_stream() const { return encode(schema(), view()); }
 
-Result<Array> Array::as_column(const std::string& name) const {
+Result<Array> Array::as_column(const std::string& name, const char* metadata) const {
     const char* what = "invalid column";
     ArrowError error{};
     nanoarrow::UniqueSchema schema;
@@ -159,6 +173,9 @@ Result<Array> Array::as_column(const std::string& name) const {
     ArrowSchemaRelease(schema->children[0]);
     if (auto code = ArrowSchemaDeepCopy(this->schema(), schema->children[0])) return failed(what, code, error);
     if (auto code = ArrowSchemaSetName(schema->children[0], name.c_str())) return failed(what, code, error);
+    if (metadata) {
+        if (auto code = ArrowSchemaSetMetadata(schema->children[0], metadata)) return failed(what, code, error);
+    }
     if (auto code = ArrowArrayInitFromType(batch.get(), NANOARROW_TYPE_STRUCT)) return failed(what, code, error);
     if (auto code = ArrowArrayAllocateChildren(batch.get(), 1)) return failed(what, code, error);
     // Shares the array, which this one still owns

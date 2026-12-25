@@ -4,7 +4,7 @@ load("@aspect_bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@npm//:typescript/package_json.bzl", typescript_bin = "bin")
 load("@npm//:vite/package_json.bzl", vite_bin = "bin")
-load("//bazel:browser_test.bzl", "browser_test")
+load("//bazel:browser_test.bzl", "browser_test", "dbdcx_hyper_test")
 
 # The browser test host: TypeScript (src/) around the host module (host/), with Mocha tests (test/) in a Vite site. The
 # host worker loads the extensions with @dbdcx/loader, as npm has it, and the instance workers run them
@@ -18,6 +18,7 @@ copy_to_bin(
         "test/**/*.ts",
     ]) + [
         "extension_tests.html",
+        "hyper_tests.html",
         "index.html",
         "tsconfig.json",
         "vite.config.mjs",
@@ -77,6 +78,7 @@ typescript_bin.tsc_test(
         ":wasm",
         LOADER,
         "//:node_modules/@types/mocha",
+        "//:node_modules/apache-arrow",
         "//:node_modules/typescript",
         "//:node_modules/vite",
     ],
@@ -129,6 +131,28 @@ vite_bin.vite(
     visibility = ["//visibility:public"],
 )
 
+# The page of dbdcx_hyper_test, which installs the extension in Hyper. It has no copy of hyperdb-wasm
+vite_bin.vite(
+    name = "hyper_tests",
+    srcs = [
+        ":srcs",
+        "//:node_modules/apache-arrow",
+        "//:node_modules/mocha",
+        "//:node_modules/vite",
+    ],
+    args = [
+        "build",
+        "--config",
+        "vite.config.mjs",
+        "--outDir",
+        "hyper_tests",
+    ],
+    chdir = package_name(),
+    env = {"DBDCX_PAGE": "hyper_tests.html"},
+    out_dirs = ["hyper_tests"],
+    visibility = ["//visibility:public"],
+)
+
 # Opens a site in a browser; a program of its own, so that other repositories run it without npm
 js_binary(
     name = "driver",
@@ -165,5 +189,27 @@ CPP_EXTENSIONS = ["//packages/dbdcx-test-extensions/cpp:" + extension for extens
         "chromium",
         "firefox",
         "webkit",
+    ]
+]
+
+# The extensions in Hyper, in Rust and in C++
+[
+    dbdcx_hyper_test(
+        name = "hyper_%s_%s_test" % (extension, language),
+        srcs = ["test/hyper_%s.mjs" % extension],
+        browsers = [
+            "chromium",
+            "firefox",
+            "webkit",
+        ],
+        extension = package + extension,
+    )
+    for extension in [
+        "external_sources",
+        "simple",
+    ]
+    for language, package in [
+        ("rust", "//packages/dbdcx-test-extensions/"),
+        ("cpp", "//packages/dbdcx-test-extensions/cpp:"),
     ]
 ]
