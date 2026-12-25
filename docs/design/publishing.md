@@ -2,8 +2,8 @@
 
 How a build of an extension gets from its repository to hosts: the repository builds the file, GitHub signs it, and
 the [registry](https://github.com/dbdcx/dbdc-extension-registry) publishes it once a pull request that adds it is
-merged. Hosts use `https://extensions.dbdcx.dev/` to install extensions and can browse them through the
-[registry index](https://extensions.dbdcx.dev/dbdcx-extensions.parquet). A build is of a channel: `release`, of a tag
+merged. Hosts use `https://get.dbdcx.dev/` to install extensions and can browse them through the
+[registry index](https://get.dbdcx.dev/dbdcx-extensions.parquet). A build is of a channel: `release`, of a tag
 `v<version>`, or `main`, of a commit of the branch main.
 
 ```
