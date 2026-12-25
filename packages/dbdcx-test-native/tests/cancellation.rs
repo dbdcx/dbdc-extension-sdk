@@ -20,7 +20,7 @@ fn an_executor_is_canceled_wherever_it_waits() {
     let mut owner = runtime.instance().unwrap();
 
     // For a request that never gets an answer
-    let pages = metadata("fetch_around_task", &[]);
+    let pages = metadata("fetch_around_work", &[]);
     let (call, started) = runtime.begin(&mut owner, &pages, vec![]).unwrap();
     assert!(matches!(started.wait(), Some(Wait::Http(_))), "{started:?}");
     assert_eq!(live_requests(&runtime), 1);
@@ -37,7 +37,7 @@ fn an_executor_is_canceled_wherever_it_waits() {
     drop(setter);
     owner.drop(call).unwrap();
 
-    // While its task runs
+    // While its work runs
     let tree = metadata("walk_tree", &[1]);
     let (call, started) = runtime.begin(&mut owner, &tree, vec![]).unwrap();
     assert!(matches!(started, Status::Scheduled(_)), "{started:?}");

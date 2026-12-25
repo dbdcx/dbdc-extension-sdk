@@ -1,11 +1,11 @@
 //! Runs a call as one coroutine, for any engine and any HTTP transport.
 //!
-//! The executor is on instance 0. It returns one task after the other. While a task has work that nobody took, every
+//! The executor is on instance 0. It submits work one submission at a time. While there are morsels left, every
 //! instance that is idle starts another worker, also instance 0, because the executor does nothing meanwhile. There are
-//! at most `parallelism` workers at a time. The morsel generator of a task starts first, on instance 0 like the executor,
+//! at most `parallelism` workers at a time. The morsel generator starts first, on instance 0 like the executor,
 //! and keeps `parallelism` morsels ahead of the workers that wait, so that it need not wait for its instance while a
 //! worker runs there. Workers take the morsels that the host set aside for them, and give output when they return. When
-//! the task is finished, the executor gets their results. Calls on different instances run at the same time, each
+//! the work is finished, the executor gets their results. Calls on different instances run at the same time, each
 //! instance runs one call at a time.
 //!
 //! What waits holds no instance: other workers run meanwhile, or begin. So more workers than instances are useful if they
@@ -22,7 +22,7 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use futures::stream::FuturesUnordered;
 
-use crate::execution::{Caller, MAIN, NewWorker, Phase, Task};
+use crate::execution::{Caller, MAIN, NewWorker, Phase, Work};
 use crate::functions::{self, Description, Input, Kind, Status};
 use crate::types::{Report, Wait};
 use crate::{Create, Engine, Error, Handle, HttpRequest, HttpResponse, Imports, Result};
@@ -65,8 +65,8 @@ pub struct Run {
     pub description: Description,
     pub outputs: Vec<Vec<u8>>,
     pub reports: Vec<Report>,
-    pub tasks: usize,
-    /// The workers of all tasks
+    pub work_submissions: usize,
+    /// The workers of all work
     pub workers: usize,
     pub http_waits: usize,
     /// Waits for external sources
@@ -100,8 +100,8 @@ enum Next {
 /// How a call returned.
 enum Outcome {
     Waiting(Routine),
-    /// The executor, until the task is finished
-    Scheduled(Routine, Task),
+    /// The executor, until the work is finished
+    Scheduled(Routine, Work),
     /// A worker, with its output and what it waits for then
     Output(Routine, Vec<u8>),
     /// The morsel generator, until the host wants another morsel
@@ -191,7 +191,7 @@ impl Host<'_> {
                 routine.waits = vec![];
                 Outcome::Morsel(routine, morsel)
             }
-            Status::Scheduled(task) => Outcome::Scheduled(routine, task),
+            Status::Scheduled(work) => Outcome::Scheduled(routine, work),
             Status::Done(result) => {
                 self.engine.drop(instance, resource).await?;
                 Outcome::Ended(result)
@@ -267,7 +267,7 @@ pub enum ExecutionEvent<'a> {
     Describe,
     Run,
     Resume(usize),
-    Task,
+    Work,
     Worker(usize),
     Generator,
     Waiting(usize, &'a [Wait]),
@@ -354,7 +354,7 @@ fn check_rows(outputs: &[Vec<u8>], inputs: &[Vec<Vec<u8>>]) -> Result<()> {
     }
 }
 
-/// Runs the first call on instance 0, and all tasks that it returns; returns its result.
+/// Runs the first call on instance 0, and all work that it returns; returns its result.
 async fn execute(
     host: Host<'_>,
     options: &Options,
@@ -365,7 +365,7 @@ async fn execute(
     let instances = host.engine.instances();
     let most_workers = options.parallelism.max(1);
     let mut first = Some(first);
-    // The executor while its task runs
+    // The executor while its work runs
     let mut paused: Option<Routine> = None;
     // The morsel generator until the host wants another morsel
     let mut generator: Option<Routine> = None;
@@ -447,7 +447,7 @@ async fn execute(
                     Outcome::Waiting(routine) => {
                         observer.event(ExecutionEvent::Waiting(returned.instance, &routine.waits))?
                     }
-                    Outcome::Scheduled(..) => observer.event(ExecutionEvent::Task)?,
+                    Outcome::Scheduled(..) => observer.event(ExecutionEvent::Work)?,
                     _ => {}
                 }
                 let mut execution = host.imports.execution()?;
@@ -472,12 +472,12 @@ async fn execute(
                         execution.generated(routine.caller, morsel)?;
                         generator = Some(routine);
                     }
-                    Outcome::Scheduled(routine, task) => {
-                        run.tasks += 1;
-                        execution.schedule(task)?;
+                    Outcome::Scheduled(routine, work) => {
+                        run.work_submissions += 1;
+                        execution.schedule(work)?;
                         paused = Some(routine);
                     }
-                    // Its tasks are finished, so nobody else is there
+                    // Its work is finished, so nobody else is there
                     Outcome::Ended(result) if returned.caller == MAIN => return Ok(result),
                     Outcome::Ended(result) => {
                         // The generator is no worker
@@ -485,7 +485,7 @@ async fn execute(
                             workers -= 1;
                         }
                         execution.leave(returned.caller, result)?;
-                        if execution.finish_task() {
+                        if execution.finish_work() {
                             first = paused.take().map(Next::Resume);
                         }
                     }

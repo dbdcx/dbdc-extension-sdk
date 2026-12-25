@@ -13,7 +13,7 @@
 namespace dbdcx {
 
 /// Bytes that do not change anymore. Copies share them. What the extension and the host exchange is a `Buffer`: the
-/// state of tasks, morsels, results, plan data and outputs. The format is up to the extension.
+/// shared state for workers, morsels, results, plan data and outputs. The format is up to the extension.
 ///
 /// Those of the host are aligned to 16 bytes, so flat formats can be read in place, e.g. with `values`.
 class Buffer {

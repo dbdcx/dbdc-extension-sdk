@@ -23,10 +23,10 @@ struct Log {
         co_return co_await text_column();
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto text = co_await metadata.string_argument(0);
         log::warning("running", std::format(R"({{"text":"{}"}})", text));
-        co_yield Task(work).constant_state(std::move(text));
+        co_yield TableWork(work).constant_state(std::move(text));
     }
 };
 

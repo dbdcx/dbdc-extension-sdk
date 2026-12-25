@@ -10,7 +10,7 @@ import { loadStreaming } from '@dbdcx/loader';
 const extension = await loadStreaming(fetch('extension.wasm'));
 console.log(extension.contract); // e.g. 0.1.0
 const instance = await extension.instantiate({
-    'dbdcx:runtime/tasks': { produceMorsel, takeResult },
+    'dbdcx:runtime/tasks': { produceMorsel, takeResult }, // Released contracts through 0.2.0
     'dbdcx:runtime/scheduler': { shouldYield },
     'dbdcx:runtime/logging': { log },
     'dbdcx:runtime/http': { start, getResponse, readBody, close },

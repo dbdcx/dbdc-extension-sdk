@@ -1,4 +1,4 @@
-// The documents of the functions capability of dbdcx 0.2.0: `Metadata`, which the host writes, and `Description`, which
+// The documents of the functions capability of dbdcx 0.3.0-draft: `Metadata`, which the host writes, and `Description`, which
 // the extension writes. Their functions pass them as buffers (functions.wit). Types and values are Arrow.
 // Normative description: docs/contract/functions/v0.2.0.md
 
@@ -189,7 +189,7 @@ enum InputMode : ubyte {
 table InputDescriptor {
     /// Whether the function breaks the input's pipeline.
     mode: InputMode;
-    /// Whether only `run` or one task reads the input. Otherwise several may, at the same time.
+    /// Whether only `run` or one work submission reads the input. Otherwise several may, at the same time.
     serial: bool;
 }
 

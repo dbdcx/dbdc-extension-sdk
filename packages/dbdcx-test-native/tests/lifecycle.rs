@@ -1,4 +1,4 @@
-//! Planning and the life of a call (functions contract): inferred schemas, plan data, one task after the other, and waits
+//! Planning and the life of a call (functions contract): inferred schemas, plan data, successive submissions and waits
 //! around them.
 
 mod common;
@@ -13,7 +13,7 @@ use dbdcx_test_native::{RuntimeOptions, Status, Wait};
 use common::{GatedPages, load, run, texts};
 
 #[test]
-fn a_task_begins_when_the_one_before_is_finished() {
+fn a_submission_begins_after_the_previous_one_finishes() {
     let runtime = load("lifecycle", RuntimeOptions::default());
     let pool = Pool::new(&runtime, 2).unwrap();
     let run = run(&pool, &GatedPages::new(0), &metadata("phases", &[3]), 2);
@@ -22,11 +22,11 @@ fn a_task_begins_when_the_one_before_is_finished() {
 }
 
 #[test]
-fn run_waits_before_and_after_its_tasks() {
+fn run_waits_before_and_after_its_work() {
     for attached in [0, 1] {
         let runtime = load("lifecycle", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
-        let run = run(&pool, &GatedPages::new(0), &metadata("fetch_around_task", &[]), 1);
+        let run = run(&pool, &GatedPages::new(0), &metadata("fetch_around_work", &[]), 1);
         assert_eq!(texts(&run), ["page 0, page 1, page 2"]);
         assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
     }
@@ -68,7 +68,7 @@ fn a_call_infers_its_schema_and_hands_plan_data_to_the_execution() {
 fn an_executor_is_called_in_order() {
     let runtime = load("lifecycle", RuntimeOptions::default());
     let mut owner = runtime.instance().unwrap();
-    let pages = metadata("fetch_around_task", &[]);
+    let pages = metadata("fetch_around_work", &[]);
     let unused = owner.create(Create::Executor(Kind::Table, pages.clone())).unwrap();
     assert!(owner.resume(unused).is_err(), "nothing to resume");
     owner.drop(unused).unwrap();
@@ -89,11 +89,11 @@ fn an_executor_is_called_in_order() {
     runtime.http().lock().unwrap().complete(request, response);
     let status = owner.resume(call).unwrap();
     assert!(matches!(status, Status::Scheduled(_)), "{status:?}");
-    // Nobody works on the task, but the executor does not know of it
+    // The work has stopped, but the executor has not been resumed
     let error = owner.start(call).unwrap_err().to_string();
     assert!(error.contains("called already"), "{error}");
     let status = owner.resume(call).unwrap();
-    assert_eq!(status.wait(), Some(Wait::Turn), "it goes on after the task");
+    assert_eq!(status.wait(), Some(Wait::Turn), "it goes on after the work finishes");
     owner.drop(call).unwrap();
     let error = owner.start(call).unwrap_err().to_string();
     assert!(error.contains("there is no resource"), "{error}");

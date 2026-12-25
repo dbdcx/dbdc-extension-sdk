@@ -7,8 +7,8 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{
-    Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter,
-    ScalarFunction, Scheduler, Task, Unit, Worker,
+    Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter, RunContext,
+    ScalarFunction, ScalarRunContext, ScalarWork, ScalarWorker, TableWork, Unit, Worker,
 };
 use dbdcx_test_extension_common::{fetch_page, from_bytes, number, to_bytes};
 
@@ -28,15 +28,16 @@ impl ScalarFunction for Double {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_evaluator(_: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self)
+    async fn run(_: &Metadata, cx: &mut ScalarRunContext<'_>) -> Result<(), Error> {
+        cx.yield_work(ScalarWork::map(double_batch)).await?;
+        Ok(())
     }
+}
 
-    async fn evaluate(&mut self, batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef, Error> {
-        let values = argument(batch)?.iter().filter(|value| value.is_none_or(|v| v >= 0));
-        let results = values.map(|value| value.map(|v| 2 * v));
-        Ok(Arc::new(results.collect::<Int64Array>()))
-    }
+async fn double_batch(batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef, Error> {
+    let values = argument(batch)?.iter().filter(|value| value.is_none_or(|v| v >= 0));
+    let results = values.map(|value| value.map(|v| 2 * v));
+    Ok(Arc::new(results.collect::<Int64Array>()))
 }
 
 /// The length of `http://mock/pages/<argument>`.
@@ -47,25 +48,23 @@ impl ScalarFunction for PageLength {
         Description::scalar(DataType::Int64)
     }
 
-    async fn prepare_evaluator(_: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self)
-    }
-
-    async fn evaluate(&mut self, batch: &RecordBatch, cx: &mut Reporter) -> Result<ArrayRef, Error> {
-        let mut lengths = Vec::with_capacity(batch.num_rows());
-        for page in argument(batch)?.values() {
-            let page = u32::try_from(*page).map_err(|_| Error::new(format!("there is no page {page}")))?;
-            lengths.push(fetch_page(cx, page).await?.len() as i64);
-        }
-        Ok(Arc::new(Int64Array::from(lengths)))
+    async fn run(_: &Metadata, cx: &mut ScalarRunContext<'_>) -> Result<(), Error> {
+        cx.yield_work(ScalarWork::map(page_lengths)).await?;
+        Ok(())
     }
 }
 
-/// The number of the batch among those of its evaluator, for every row: an evaluator counts from 0. The function is
-/// serial, so one evaluator counts every batch.
-pub struct BatchNumber {
-    next: i64,
+async fn page_lengths(batch: &RecordBatch, cx: &mut Reporter) -> Result<ArrayRef, Error> {
+    let mut lengths = Vec::with_capacity(batch.num_rows());
+    for page in argument(batch)?.values() {
+        let page = u32::try_from(*page).map_err(|_| Error::new(format!("there is no page {page}")))?;
+        lengths.push(fetch_page(cx, page).await?.len() as i64);
+    }
+    Ok(Arc::new(Int64Array::from(lengths)))
 }
+
+/// The number of the batch, starting from 0, for every row. The function is serial, so one worker counts every batch.
+pub struct BatchNumber;
 
 impl ScalarFunction for BatchNumber {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
@@ -75,27 +74,30 @@ impl ScalarFunction for BatchNumber {
         })
     }
 
-    async fn prepare_evaluator(_: &Metadata, _: &Buffer, _: &HostContext) -> Result<Self, Error> {
-        Ok(Self { next: 0 })
-    }
-
-    async fn evaluate(&mut self, batch: &RecordBatch, _: &mut Reporter) -> Result<ArrayRef, Error> {
-        let number = self.next;
-        self.next += 1;
-        Ok(Arc::new(Int64Array::from(vec![number; batch.num_rows()])))
+    async fn run(_: &Metadata, cx: &mut ScalarRunContext<'_>) -> Result<(), Error> {
+        cx.yield_work(ScalarWork::new(number_batches)).await?;
+        Ok(())
     }
 }
 
-/// Metric of number_json: the rows, reported at the end of an evaluator.
+async fn number_batches(_: &Buffer, worker: &mut ScalarWorker<'_>) -> Result<Vec<u8>, Error> {
+    let mut next = 0_i64;
+    worker
+        .map_batches(async |batch, _| {
+            let numbers = Int64Array::from(vec![next; batch.num_rows()]);
+            next += 1;
+            Ok(Arc::new(numbers) as ArrayRef)
+        })
+        .await?;
+    Ok(Vec::new())
+}
+
+/// Metric of number_json: the rows, reported at the end of a worker.
 const ROWS: u32 = 1;
 
 /// The argument as JSON, `{"<key>": <argument>}`. The type of the result needs field metadata. Planning chooses the key
-/// and leaves it to the execution as plan data, from which the evaluators get it.
-pub struct NumberJson {
-    key: String,
-    /// The rows of this evaluator
-    rows: u64,
-}
+/// and leaves it as plan data for `run` to send to the workers.
+pub struct NumberJson;
 
 impl ScalarFunction for NumberJson {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
@@ -113,27 +115,28 @@ impl ScalarFunction for NumberJson {
         })
     }
 
-    async fn prepare_call(metadata: &Metadata, _: &HostContext) -> Result<Vec<u8>, Error> {
-        Ok(metadata.plan_data().ok_or("the plan data is missing")?.to_vec())
-    }
-
-    async fn prepare_evaluator(_: &Metadata, prepared: &Buffer, _: &HostContext) -> Result<Self, Error> {
-        let key = String::from_utf8_lossy(prepared).into_owned();
-        Ok(Self { key, rows: 0 })
-    }
-
-    async fn evaluate(&mut self, batch: &RecordBatch, cx: &mut Reporter) -> Result<ArrayRef, Error> {
-        self.rows += batch.num_rows() as u64;
-        cx.progress(batch.num_rows() as u64);
-        let json = |value| format!(r#"{{"{}": {value}}}"#, self.key);
-        let results = argument(batch)?.iter().map(|value| value.map(json));
-        Ok(Arc::new(results.collect::<StringArray>()))
-    }
-
-    async fn finish_evaluator(&mut self, cx: &mut Reporter) -> Result<(), Error> {
-        cx.add_metric(ROWS, self.rows);
+    async fn run(metadata: &Metadata, cx: &mut ScalarRunContext<'_>) -> Result<(), Error> {
+        let key = metadata.plan_data().ok_or("the plan data is missing")?;
+        cx.yield_work(ScalarWork::new(number_json).constant_state(key)).await?;
         Ok(())
     }
+}
+
+async fn number_json(state: &Buffer, worker: &mut ScalarWorker<'_>) -> Result<Vec<u8>, Error> {
+    let key = String::from_utf8_lossy(state);
+    let mut rows = 0;
+    worker
+        .map_batches(async |batch, cx| {
+            let count = batch.num_rows() as u64;
+            rows += count;
+            cx.progress(count);
+            let json = |value| format!(r#"{{"{key}": {value}}}"#);
+            let results = argument(batch)?.iter().map(|value| value.map(json));
+            Ok(Arc::new(results.collect::<StringArray>()) as ArrayRef)
+        })
+        .await?;
+    worker.add_metric(ROWS, rows);
+    Ok(Vec::new())
 }
 
 /// The first `count` integers from 0, in batches of 4, each a morsel.
@@ -155,14 +158,17 @@ impl Function for Integers {
         })
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let count = number(metadata, 0)?;
-        scheduler.estimate(count);
+        run.estimate(count);
         let ranges = (0..count).step_by(Self::BATCH);
         let ranges = ranges.map(|first| to_bytes([first, count.min(first + Self::BATCH as u64)]));
-        scheduler
-            .schedule_task(Task::new(emit_integers).produces_output().consumes_morsel_list(ranges))
-            .await?;
+        run.yield_work(
+            TableWork::new(emit_integers)
+                .produces_output()
+                .consumes_morsel_list(ranges),
+        )
+        .await?;
         Ok(())
     }
 }

@@ -23,6 +23,7 @@ let lastHandle = 0;
 
 /// The functions of the host by interface, as jco calls them, and their names in the WIT.
 const HOST_FUNCTIONS: Record<string, Record<string, string>> = {
+    'dbdcx:runtime/work': { produceMorsel: 'produce-morsel', takeResult: 'take-result' },
     'dbdcx:runtime/tasks': { produceMorsel: 'produce-morsel', takeResult: 'take-result' },
     'dbdcx:runtime/http': { start: 'start', getResponse: 'get-response', readBody: 'read-body', close: 'close' },
     'dbdcx:runtime/logging': { log: 'log' },
@@ -108,7 +109,8 @@ function create(message: Extract<ToInstance, { type: 'create' }>): number {
         resource = new kind[create.resource === 'planner' ? 'Planner' : 'Executor'](create.bytes);
     } else {
         const name = create.resource === 'worker' ? 'Worker' : 'MorselGenerator';
-        resource = new exports.taskExecution[name](create.body, create.bytes);
+        const execution = exports.workExecution ?? exports.taskExecution;
+        resource = new execution[name](create.body, create.bytes);
     }
     resources.set(++lastHandle, resource);
     return lastHandle;

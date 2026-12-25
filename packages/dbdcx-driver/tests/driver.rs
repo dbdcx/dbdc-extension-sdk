@@ -47,7 +47,7 @@ impl Host for Mock {
 #[test]
 fn planner_executor_and_workers_use_the_supplied_host() -> Result<()> {
     let extension = wasmtime("LIFECYCLE");
-    let mut call = Call::new(Kind::Table, "fetch_around_task");
+    let mut call = Call::new(Kind::Table, "fetch_around_work");
     let err = extension.run(&call, &()).unwrap_err();
     assert!(err.0.contains("unhandled HTTP"), "{err}");
     let host = Mock(Cell::new(0));
@@ -213,10 +213,10 @@ fn scalar_calls_get_constants_after_their_columns_and_null_for_those_left_out() 
         call.arguments.extend(constants);
         extension.run(&call, &())
     };
-    let both = call(vec![Argument::Text("<".into()), Argument::Text(">".into())])?;
+    let both = call(vec![Argument::Text("«".into()), Argument::Text("»".into())])?;
     assert_eq!(
         string_output(&both.outputs()[0])?,
-        [Some("<a>".into()), None, Some("<b>".into())]
+        [Some("«a»".into()), None, Some("«b»".into())]
     );
     let prefix = call(vec![Argument::Text("<".into())])?;
     assert_eq!(

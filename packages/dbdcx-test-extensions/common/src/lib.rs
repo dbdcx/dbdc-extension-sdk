@@ -1,4 +1,4 @@
-//! Shared by the test extensions: numbers as arguments, output of one text, the bytes that tasks and workers exchange,
+//! Shared by the test extensions: numbers as arguments, output of one text, bytes exchanged within a submission,
 //! pages of the mock server and spinning.
 
 use std::hint::spin_loop;
@@ -40,7 +40,7 @@ pub fn small_number(metadata: &Metadata, position: usize) -> Result<u32, Error> 
         .map_err(|_| Error::new(format!("argument {} is too large", position + 1)))
 }
 
-/// For the only worker of a task: emits the state of the task, which is text.
+/// For a single worker: emits its state, which is text.
 pub async fn emit_state(state: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let text = str::from_utf8(state).map_err(|_| Error::new("the state is not UTF-8"))?;
     emit_text(worker, text).await?;

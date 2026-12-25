@@ -1,7 +1,7 @@
 /** The versions of the contract that this package runs extensions of, e.g. `0.1.0`. */
 export declare const contracts: readonly string[];
 
-/** The functions of the host, or the exports of an instance, by interface, e.g. `dbdcx:runtime/tasks`. */
+/** The functions of the host, or the exports of an instance, by interface, e.g. `dbdcx:runtime/work`. */
 export type DBDCInterfaces = Record<string, Record<string, unknown>>;
 
 export interface DBDCInstanceOptions {
@@ -16,8 +16,8 @@ export declare class DBDCExtension {
     /** The code module of the extension */
     readonly module: WebAssembly.Module;
     /**
-     * An instance: its exports by interface, e.g. `taskExecution`. `imports` are the functions of the host by
-     * interface, without version, e.g. `dbdcx:runtime/tasks`; WASI comes from this package and cannot be replaced.
+     * An instance: its exports by interface, e.g. `workExecution`. `imports` are the functions of the host by
+     * interface, without version, e.g. `dbdcx:runtime/work`; WASI comes from this package and cannot be replaced.
      */
     instantiate(imports: DBDCInterfaces, options?: DBDCInstanceOptions): Promise<DBDCInterfaces>;
 }

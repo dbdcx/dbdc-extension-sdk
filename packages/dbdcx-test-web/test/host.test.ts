@@ -88,7 +88,7 @@ describe('the host module', () => {
                 gateRequests: parallelism,
             });
             assertEqual([...run.outputs].sort(), expected, `every page is emitted once, on ${instances} instances`);
-            assertEqual([run.progress, run.tasks, run.workers], [pages, 1, parallelism], 'the reports count every page');
+            assertEqual([run.progress, run.workSubmissions, run.workers], [pages, 1, parallelism], 'the reports count every page');
             assert(run.gateOpened, `all ${parallelism} requests were in flight at once`);
             assert(run.maxRunning <= instances, `one call per instance: ${run.maxRunning}`);
             assertEqual(run.liveRequests, 0, 'the extension dropped every request');
@@ -115,7 +115,7 @@ describe('the host module', () => {
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
-    it('runs the workers of a task at the same time in different instance workers', async () => {
+    it('runs a submission on multiple instances at the same time', async () => {
         // They spin until the host wants its threads back, and it does only when both run at once
         const run = await host.run<RunSummary>('runCallSite', {
             extension: extension('scheduler'),
@@ -144,7 +144,7 @@ describe('the host module', () => {
         assertEqual([run.yields, run.metrics['1']], [1, 1], 'it yielded once');
     });
 
-    it('runs a task for what the one before found', async () => {
+    it('submits work based on the previous worker results', async () => {
         for (const instances of [1, 3]) {
             const run = await host.run<RunSummary>('runCallSite', {
                 extension: extension('scheduler'),
@@ -154,12 +154,12 @@ describe('the host module', () => {
                 arguments: [3],
                 parallelism: 4,
             });
-            assertEqual([run.tasks, run.outputs.length], [5, 16], 'a task for every level of the tree, and one for the end');
-            assertEqual(run.outputs.at(-1), 'done', 'the last task began after all others');
+            assertEqual([run.workSubmissions, run.outputs.length], [5, 16], 'one submission for each level and one for the end');
+            assertEqual(run.outputs.at(-1), 'done', 'the last submission began after all others');
         }
     });
 
-    it('gives the state of a task to its workers, and their results to the executor', async () => {
+    it('gives shared state to the workers and their results to the executor', async () => {
         for (const instances of [1, 3]) {
             const run = await host.run<RunSummary>('runCallSite', {
                 extension: extension('scheduler'),
@@ -280,7 +280,7 @@ describe('the host module', () => {
             assert(String(missing).includes('argument 2 of affix, prefix, is missing'), `no prefix: ${missing}`);
     });
 
-    it('begins a task when the one before is finished', async () => {
+    it('begins the next submission after the previous one finishes', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension: extension('lifecycle'),
             base,
@@ -306,12 +306,12 @@ describe('the host module', () => {
         assertEqual(run.liveRequests, 0, 'the extension dropped every request');
     });
 
-    it('waits on HTTP before, in and after a task', async () => {
+    it('waits on HTTP before, during and after work', async () => {
         const run = await host.run<RunSummary>('runCallSite', {
             extension: extension('lifecycle'),
             base,
             instances: 2,
-            name: 'fetch_around_task',
+            name: 'fetch_around_work',
             parallelism: 1,
         });
         assertEqual(run.outputs, ['page 0, page 1, page 2'], 'in this order');

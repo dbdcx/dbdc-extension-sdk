@@ -1,12 +1,12 @@
 //! The functions capability: scalar and table functions (functions contract).
 //!
 //! Authors implement [`ScalarFunction`] or [`Function`] and register the type with [`export!`](crate::export). A table
-//! function is one coroutine, [`Function::run`], which schedules one task after the other. A task is work that any number
-//! of workers share. The host decides how many there are, and can change that while they work.
+//! function submits [`TableWork`] from [`Function::run`], waiting for each submission to finish. The host decides how
+//! many workers run it, and can change that while they work.
 //!
 //! ```
 //! # use dbdcx::{Error, arrow_buffer::Buffer, arrow_schema::DataType};
-//! # use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
+//! # use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Worker};
 //! /// Emits the batches of its input unchanged.
 //! struct Echo;
 //!
@@ -14,8 +14,8 @@
 //! #     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
 //! #         Description::scalar(DataType::Int64)
 //! #     }
-//!     async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-//!         scheduler.schedule_task(Task::new(echo).consumes_input(0).produces_output()).await?;
+//!     async fn run(_: &Metadata, cx: &mut RunContext) -> Result<(), Error> {
+//!         cx.yield_work(TableWork::new(echo).consumes_input(0).produces_output()).await?;
 //!         Ok(())
 //!     }
 //! }
@@ -28,16 +28,16 @@
 //! }
 //! ```
 //!
-//! # Tasks
+//! # Work
 //!
-//! The workers of a task share an [input](Task::consumes_input) or [morsels](Task::consumes_morsels), and work until
-//! there is nothing left. Only those of a task that [produces output](Task::produces_output) emit. Each returns a result, and `run` goes on with the
-//! [results](Scheduler::schedule_task) of all of them. They may be on other instances, so the [state](Task::constant_state) that they get, the
-//! morsels and the results are bytes, in whatever format the extension chooses:
+//! Workers share an [input](TableWork::consumes_input) or [morsels](TableWork::consumes_morsels) until none are left.
+//! Only workers whose work [produces output](TableWork::produces_output) can emit. Each worker returns a result, and
+//! `run` goes on with [all their results](RunContext::yield_work). Workers may run on other instances, so their
+//! [state](TableWork::constant_state), morsels and results are bytes, in whatever format the extension chooses:
 //!
 //! ```
 //! # use dbdcx::{Error, arrow_buffer::Buffer};
-//! # use dbdcx::functions::{Scheduler, Task, Worker};
+//! # use dbdcx::functions::{RunContext, TableWork, Worker};
 //! /// Adds up how often the bytes that it gets as morsels are in the text.
 //! async fn count(text: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 //!     let mut count = 0u64;
@@ -47,10 +47,10 @@
 //!     Ok(count.to_le_bytes().to_vec())
 //! }
 //!
-//! async fn count_vowels(text: &str, scheduler: &mut Scheduler) -> Result<u64, Error> {
-//!     let vowels = Task::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
+//! async fn count_vowels(text: &str, cx: &mut RunContext) -> Result<u64, Error> {
+//!     let vowels = TableWork::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
 //!     let mut total = 0;
-//!     for count in scheduler.schedule_task(vowels).await? {
+//!     for count in cx.yield_work(vowels).await? {
 //!         total += u64::from_le_bytes(count.as_slice().try_into().map_err(|_| "a worker returned no count")?);
 //!     }
 //!     Ok(total)
@@ -61,11 +61,11 @@
 //!
 //! ```compile_fail
 //! # use dbdcx::{Error, arrow_buffer::Buffer};
-//! # use dbdcx::functions::{Task, Worker};
-//! fn task(captured: i64) -> Task {
-//!     Task::new(async move |_: &Buffer, _: &mut Worker| Ok(captured.to_le_bytes().to_vec()))
+//! # use dbdcx::functions::{TableWork, Worker};
+//! fn work(captured: i64) -> TableWork {
+//!     TableWork::new(async move |_: &Buffer, _: &mut Worker| Ok(captured.to_le_bytes().to_vec()))
 //! }
-//! # let _ = task as fn(i64) -> Task;
+//! # let _ = work as fn(i64) -> TableWork;
 //! ```
 //!
 //! # Waiting
@@ -92,7 +92,7 @@
 mod interfaces;
 mod model;
 mod scalar;
-mod tasks;
+mod work;
 
 use std::future::Future;
 use std::mem;
@@ -106,13 +106,13 @@ pub use model::{
     Description, FederationDescription, FederationMetadata, InputDescriptor, InputMode, Metadata, MetricDescriptor,
     MetricKind, NATIVE_TYPE, QualifiedName, Unit, read_batch,
 };
-pub use scalar::ScalarFunction;
-pub use tasks::{MorselGenerator, Scheduler, Task};
+pub use scalar::{ScalarEvaluator, ScalarFunction, ScalarRunContext, ScalarWork, ScalarWorker};
+pub use work::{MorselGenerator, RunContext, TableWork};
 
 use crate::bindings::dbdcx::functions::execution;
 use crate::bindings::dbdcx::functions::types as wit;
-use crate::bindings::dbdcx::runtime::tasks::{self as host_tasks, MorselState};
 use crate::bindings::dbdcx::runtime::types::Wait;
+use crate::bindings::dbdcx::runtime::work::{self as host_work, MorselState};
 use crate::runtime::Error;
 use crate::runtime::external_sources::{self, ExternalSource, ExternalSourceReader, ExternalSourceStream};
 use crate::runtime::http::{self, Request, Response, ResponseStream};
@@ -125,12 +125,12 @@ pub trait Function: 'static {
     /// or over HTTP.
     fn describe_call(metadata: &Metadata, cx: &HostContext) -> impl Future<Output = Result<Description, Error>>;
 
-    /// Executes one call: schedules its tasks, one after the other. [`Metadata::plan_data`] is what `describe_call` left for
+    /// Executes one call: submits work and awaits its results. [`Metadata::plan_data`] is what `describe_call` left for
     /// the execution. For federation, the host may instead combine several sources into one SQL argument
     /// and supply a fresh result schema without source plan data.
     ///
-    /// Breaking inputs come first: each is read to its end before a task reads a pipelined one or emits.
-    fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> impl Future<Output = Result<(), Error>>;
+    /// Breaking inputs come first: each is read to its end before any worker reads a pipelined input or emits.
+    fn run(metadata: &Metadata, cx: &mut RunContext) -> impl Future<Output = Result<(), Error>>;
 }
 
 /// What every operation can ask of the host: HTTP, external sources and yielding. `describe_call` gets only this: it
@@ -179,7 +179,7 @@ impl HostContext {
 }
 
 /// What the execution reports, and the rest through [`HostContext`]. The host gets the reports with the next morsel, batch or
-/// task, or with [`report`](Self::report).
+/// work, or with [`report`](Self::report).
 #[derive(Debug, Default)]
 pub struct Reporter {
     host: HostContext,
@@ -227,7 +227,7 @@ impl Reporter {
         self.status = Some(status.into());
     }
 
-    /// Sends what was reported. For long computations: otherwise it goes with the next morsel, batch or task.
+    /// Sends what was reported. For long computations: otherwise it goes with the next morsel, batch or work.
     pub fn report(&mut self) {
         if let Some(report) = self.take() {
             execution::report_metrics(&report);
@@ -262,7 +262,7 @@ impl Deref for Reporter {
     }
 }
 
-/// What the workers of a task can do besides a [`Reporter`]: take morsels, which the host produces, and emit rows, which it
+/// What workers can do besides a [`Reporter`]: take morsels, which the host produces, and emit rows, which it
 /// takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
@@ -270,24 +270,24 @@ impl Deref for Reporter {
 #[derive(Debug)]
 pub struct Worker {
     reporter: Reporter,
-    exchange: Rc<tasks::Exchange>,
+    exchange: Rc<work::Exchange>,
 }
 
 impl Worker {
-    fn new(exchange: Rc<tasks::Exchange>) -> Self {
+    fn new(exchange: Rc<work::Exchange>) -> Self {
         Self {
             reporter: Reporter::default(),
             exchange,
         }
     }
 
-    /// The next morsel of the task: one of [`Task::consumes_morsels`], or the Arrow stream of a batch of
-    /// [`Task::consumes_input`]. None if there are no more for this worker. It has to work until then, because others
+    /// The next morsel of the work: one of [`TableWork::consumes_morsels`], or the Arrow stream of a batch of
+    /// [`TableWork::consumes_input`]. None if there are no more for this worker. It has to work until then, because others
     /// may have left already.
     pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.report();
         loop {
-            match host_tasks::produce_morsel() {
+            match host_work::produce_morsel() {
                 MorselState::Pending => task::wait(vec![Wait::Morsel]).await,
                 MorselState::Ready(morsel) => return Ok(Some(Buffer::from_vec(morsel))),
                 MorselState::End => return Ok(None),
@@ -295,7 +295,7 @@ impl Worker {
         }
     }
 
-    /// The next batch of the input that the task reads, [`Task::consumes_input`]. None if there are no more for this
+    /// The next batch of the input that the work reads, [`TableWork::consumes_input`]. None if there are no more for this
     /// worker. It has to work until then, because others may have left already.
     pub async fn next_input(&mut self) -> Result<Option<RecordBatch>, Error> {
         match self.next_morsel().await? {
@@ -304,8 +304,8 @@ impl Worker {
         }
     }
 
-    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in a task that
-    /// [produces output](Task::produces_output). The host takes it when the call returns, so this returns at once,
+    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only for work that
+    /// [produces output](TableWork::produces_output). The host takes it when the call returns, so this returns at once,
     /// unless the last batch is not taken yet.
     pub async fn emit_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {
@@ -343,7 +343,7 @@ pub struct Registration {
     /// Which of the interfaces it has
     scalar: bool,
     describe_call: fn(Metadata) -> Operation<Description>,
-    run: fn(Metadata, Scheduler) -> Operation<()>,
+    run: fn(Metadata, RunContext) -> Operation<()>,
 }
 
 impl Registration {
@@ -355,10 +355,10 @@ impl Registration {
             describe_call: |metadata| {
                 Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
             },
-            run: |metadata, mut scheduler| {
+            run: |metadata, mut cx| {
                 Box::pin(async move {
-                    F::run(&metadata, &mut scheduler).await?;
-                    scheduler.report();
+                    F::run(&metadata, &mut cx).await?;
+                    cx.report();
                     Ok(())
                 })
             },
@@ -373,10 +373,10 @@ impl Registration {
             describe_call: |metadata| {
                 Box::pin(async move { S::describe_call(&metadata, &HostContext::default()).await })
             },
-            run: |metadata, mut scheduler| {
+            run: |metadata, mut cx| {
                 Box::pin(async move {
-                    scalar::run::<S>(&metadata, &mut scheduler).await?;
-                    scheduler.report();
+                    scalar::run::<S>(&metadata, &mut cx).await?;
+                    cx.report();
                     Ok(())
                 })
             },

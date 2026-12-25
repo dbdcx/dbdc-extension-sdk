@@ -11,7 +11,7 @@ Three numbers that are independent of each other:
 
 | | What it is | Bounded by |
 | --- | --- | --- |
-| Coroutines | The executor of a call and the workers of its task, running or waiting | The host, which creates as many workers as it wants; memory |
+| Coroutines | The executor of a call and the workers doing its work, running or waiting | The host, which creates as many workers as it wants; memory |
 | Instances | Instances of the component, each with a memory of its own; each runs one call at a time | The calls that run at the same time |
 | Host threads | The threads that call into instances | The host's thread pool |
 
@@ -22,32 +22,31 @@ instance runs others meanwhile.
 
 That makes the number of threads a decision of the host, which it can change at any time:
 
-- **One thread.** One instance runs everything: the executor returns a task, one worker does all of its work, and the
+- **One thread.** One instance runs everything: the executor submits work, one worker does it all, and the
   executor goes on. If the worker waits for HTTP, another one can join and use the time.
-- **Several threads.** Each has an instance with a worker. They share the work of the task through the host, morsel by
+- **Several threads.** Each has an instance with a worker. They share the submitted work through the host, morsel by
   morsel, so a slow one gets less of it.
-- **More during a call.** Another instance gets a worker, also in the middle of a task.
+- **More during a call.** Another instance can get a worker while the submitted work is still running.
 - **Fewer during a call.** The host answers `end` to a worker, which returns its result. Or a thread serves several
   instances in turn.
 
-The executor is a generator: it returns a task, and goes on when the task is finished. So there is one task at a time
-that the host has to divide its threads for, like a pipeline of the query. If an extension could start any number of
-tasks at any time instead, it would have to guess how many are worth it before it knows the threads, and the host would
-see many small things instead of one that more threads can join. The price is a barrier after every task: the next one
-begins when the slowest worker is done. Small morsels help.
+The executor submits work and goes on when it is finished. The host can divide its threads across one active
+submission at a time, as it does for a query pipeline. If the extension could start several submissions at once,
+it would have to guess how much to split up before it knew how many threads were available. The next submission
+begins when the slowest worker of the previous one is done. Small morsels help.
 
 A coroutine can also wait for several things at once and go on with the first that is ready. In Rust these are the usual
 combinators of futures, e.g. `buffer_unordered` for requests that are sent ahead. Its futures run one after the other,
 on its instance: they overlap waits, while workers run computations in parallel.
 
-A coroutine stays on its instance, because what it keeps is in that memory. So does the morsel generator of a task: it
-runs on the instance of the executor, which has nothing else to do while its task runs.
+A coroutine stays on its instance, because what it keeps is in that memory. A morsel generator runs on the instance
+of the executor, which has nothing else to do while the work runs.
 
 ## What Workers Share
 
-The state of a task, its morsels and the results of its workers are bytes, which go through the host. So nothing depends
+The submitted state, the morsels and the worker results are bytes, which go through the host. So nothing depends
 on where a worker runs, and every instance can have a memory of its own. A result is copied to the host, then to the
-executor, and again to every instance if it is part of the state of the next task. So large data should be emitted, not
+executor, and again to every instance if it is part of the state of the next submission. So large data should be emitted, not
 returned, and a morsel should have what only one worker needs.
 
 The alternative was to share the whole memory of the executor with the workers, as a copy or a copy-on-write mapping for
@@ -125,11 +124,11 @@ shared memory, so it has no precise clock of its own either: a timing side chann
 ## Where It Is Tested
 
 - `dbdcx-test-native/tests/scheduler.rs` and the browser tests: the same calls on one and on several instances, workers
-  that run at the same time (they spin until enough of them do), limits of the host and of the task, workers that leave
-  and join while a task runs, state and results, waiting workers that hold no instance, workers that consume downloads
+  that run at the same time (they spin until enough of them do), worker limits of the host and of the submission,
+  workers that leave and join while work runs, state and results, waiting workers that hold no instance, workers that consume downloads
   while a morsel generator downloads.
-- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: one task after the other, and waits before, in and after
-  a task.
+- `dbdcx-test-native/tests/lifecycle.rs` and the browser tests: successive submissions, and waits before, during and after
+  work.
 - `dbdcx-test-native/tests/inputs.rs` and the browser tests: breaking inputs before pipelined ones, parallel and serial
   readers, and readers that wait on HTTP while they have a batch.
 - `dbdcx-test-native/tests/cancellation.rs`: dropping an executor, a worker and a planner while they wait.

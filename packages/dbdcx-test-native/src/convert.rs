@@ -1,11 +1,11 @@
 //! The types of the bindings of wasmtime as those of the host core, and back.
 
-use dbdcx_test_core::execution::{MorselGenerator, Task, Work};
+use dbdcx_test_core::execution::{MorselGenerator, MorselSource, Work};
 use dbdcx_test_core::{Error, Status, types};
 
 use crate::bindings::dbdcx::functions::types as functions;
 use crate::bindings::dbdcx::runtime::types::Wait;
-use crate::bindings::exports::dbdcx::runtime::task_execution::{MorselGeneratorResult, WorkerResult};
+use crate::bindings::exports::dbdcx::runtime::work_execution::{MorselGeneratorResult, WorkerResult};
 
 pub(crate) fn wait(wait: Wait) -> types::Wait {
     match wait {
@@ -34,20 +34,20 @@ pub(crate) fn report(report: functions::Report) -> types::Report {
     }
 }
 
-fn task(task: functions::Task) -> Task {
-    Task {
-        body: task.body,
-        state: task.state,
-        work: match task.work {
-            functions::Work::Once => Work::Once,
-            functions::Work::Morsels(generator) => Work::Morsels(MorselGenerator {
+fn work(work: functions::Work) -> Work {
+    Work {
+        body: work.body,
+        state: work.state,
+        morsel_source: match work.morsel_source {
+            functions::MorselSource::Once => MorselSource::Once,
+            functions::MorselSource::Morsels(generator) => MorselSource::Morsels(MorselGenerator {
                 body: generator.body,
                 state: generator.state,
             }),
-            functions::Work::Input(input) => Work::Input(input),
+            functions::MorselSource::Input(input) => MorselSource::Input(input),
         },
-        produces_output: task.produces_output,
-        max_workers: task.max_workers,
+        produces_output: work.produces_output,
+        max_workers: work.max_workers,
     }
 }
 
@@ -61,7 +61,7 @@ pub(crate) fn described(described: functions::Described) -> Result<Status, Error
 
 pub(crate) fn run_result(result: functions::RunResult) -> Result<Status, Error> {
     match result {
-        functions::RunResult::Task(scheduled) => Ok(Status::Scheduled(task(scheduled))),
+        functions::RunResult::Work(scheduled) => Ok(Status::Scheduled(work(scheduled))),
         functions::RunResult::Done => Ok(Status::Done(None)),
         functions::RunResult::Waiting(list) => Ok(Status::Waiting(waits(list))),
         functions::RunResult::Failed(message) => Err(Error(message)),

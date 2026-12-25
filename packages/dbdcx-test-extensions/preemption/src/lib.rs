@@ -2,7 +2,7 @@
 
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Worker};
 use dbdcx_test_extension_common::{emit_text, spin_until_yield_requested, text_column};
 
 /// Ignores cooperation: it spins until the host wants its thread back, without ever suspending, then emits `released`.
@@ -14,8 +14,8 @@ impl Function for SpinUntilFlag {
         text_column()
     }
 
-    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        scheduler.schedule_task(Task::new(spin).produces_output()).await?;
+    async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
+        run.yield_work(TableWork::new(spin).produces_output()).await?;
         Ok(())
     }
 }

@@ -2,7 +2,7 @@
 //! case, an enum as its case, a record as an object with its fields in camel case, an option as the value or
 //! `undefined`, a `list<u8>` as a `Uint8Array` and 64 bits as a bigint.
 
-use dbdcx_test_core::execution::{MorselGenerator, Task, Work};
+use dbdcx_test_core::execution::{MorselGenerator, MorselSource, Work};
 use dbdcx_test_core::types::{self, Metric, Report, Wait};
 use dbdcx_test_core::{Error, Result, Status};
 use js_sys::{Array, Object, Reflect, Uint8Array};
@@ -99,22 +99,26 @@ pub(crate) fn report(value: &JsValue) -> Result<Report> {
     })
 }
 
-fn task(value: &JsValue) -> Result<Task> {
-    let work = get(value, "work")?;
-    Ok(Task {
+fn work(value: &JsValue) -> Result<Work> {
+    let mut morsel_source = get(value, "morselSource")?;
+    if morsel_source.is_undefined() {
+        // Released contracts through 0.2.0 called the morsel source `work`.
+        morsel_source = get(value, "work")?;
+    }
+    Ok(Work {
         body: u32(&get(value, "body")?)?,
         state: bytes(&get(value, "state")?)?,
-        work: match tag(&work)?.as_str() {
-            "once" => Work::Once,
+        morsel_source: match tag(&morsel_source)?.as_str() {
+            "once" => MorselSource::Once,
             "morsels" => {
-                let generator = val(&work)?;
-                Work::Morsels(MorselGenerator {
+                let generator = val(&morsel_source)?;
+                MorselSource::Morsels(MorselGenerator {
                     body: u32(&get(&generator, "body")?)?,
                     state: bytes(&get(&generator, "state")?)?,
                 })
             }
-            "input" => Work::Input(u32(&val(&work)?)?),
-            other => return Err(Error::new(format!("unknown work {other}"))),
+            "input" => MorselSource::Input(u32(&val(&morsel_source)?)?),
+            other => return Err(Error::new(format!("unknown morsel source {other}"))),
         },
         produces_output: get(value, "producesOutput")?.is_truthy(),
         max_workers: u32(&get(value, "maxWorkers")?)?,
@@ -126,7 +130,7 @@ pub(crate) fn status(value: &JsValue) -> Result<Status> {
     let payload = val(value)?;
     Ok(match tag(value)?.as_str() {
         "done" => Status::Done(option(&payload, bytes)?),
-        "task" => Status::Scheduled(task(&payload)?),
+        "work" | "task" => Status::Scheduled(work(&payload)?),
         "waiting" => Status::Waiting(list(&payload, wait)?),
         "output" => Status::Output(bytes(&payload)?),
         "output-needs-morsel" => Status::OutputNeedsMorsel(bytes(&payload)?),

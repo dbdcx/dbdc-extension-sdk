@@ -256,7 +256,7 @@ fn summarize(engine: &WebEngine, run: &Run) -> Object {
         set(&metrics, &id.to_string(), total as f64);
     }
     set(&summary, "metrics", metrics);
-    set(&summary, "tasks", run.tasks as u32);
+    set(&summary, "workSubmissions", run.work_submissions as u32);
     set(&summary, "workers", run.workers as u32);
     set(&summary, "httpWaits", run.http_waits as u32);
     set(&summary, "externalSourceWaits", run.external_source_waits as u32);
@@ -617,7 +617,7 @@ pub fn cancel_http_wait(js: JsEngine) -> Promise {
                 scalar: false,
                 inputs: vec![],
             });
-            let metadata = functions::metadata("fetch_around_task", &[]);
+            let metadata = functions::metadata("fetch_around_work", &[]);
             let call = engine.create(0, Create::Executor(Kind::Table, metadata)).await?;
             let status = engine.start(0, call).await?;
             let Some(Wait::Http(_)) = status.wait() else {

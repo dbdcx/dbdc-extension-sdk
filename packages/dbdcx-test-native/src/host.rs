@@ -15,7 +15,7 @@ use crate::bindings::dbdcx::runtime::external_sources::{
 };
 use crate::bindings::dbdcx::runtime::http::{self, BodyState, Request, Response, ResponseState, StartError};
 use crate::bindings::dbdcx::runtime::logging::{self, Level};
-use crate::bindings::dbdcx::runtime::{scheduler, tasks, types as runtime};
+use crate::bindings::dbdcx::runtime::{scheduler, types as runtime, work};
 use crate::convert;
 
 /// The errors of the host core as traps.
@@ -27,13 +27,13 @@ impl runtime::Host for State {}
 
 impl functions::Host for State {}
 
-impl tasks::Host for State {
-    fn produce_morsel(&mut self) -> Result<tasks::MorselState> {
+impl work::Host for State {
+    fn produce_morsel(&mut self) -> Result<work::MorselState> {
         let caller = trap(self.imports.caller(self.index))?;
         Ok(match trap(trap(self.imports.execution())?.produce_morsel(caller))? {
-            types::MorselState::Pending => tasks::MorselState::Pending,
-            types::MorselState::Ready(morsel) => tasks::MorselState::Ready(morsel),
-            types::MorselState::End => tasks::MorselState::End,
+            types::MorselState::Pending => work::MorselState::Pending,
+            types::MorselState::Ready(morsel) => work::MorselState::Ready(morsel),
+            types::MorselState::End => work::MorselState::End,
         })
     }
 

@@ -1,12 +1,14 @@
-//! Functions whose workers wait on HTTP and for a yield request, and tasks that depend on the results of others.
+//! Functions whose workers wait on HTTP and for a yield request, and work that depends on previous results.
 //!
 //! None of them depends on timing: every function waits for a condition that the host establishes (a response, a yield
-//! request, the end of a task), so a correct host makes it finish and a broken one makes it hang, which the test timeout
+//! request, the completion of work), so a correct host makes it finish and a broken one makes it hang, which the test timeout
 //! reports.
 
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, Scheduler, Task, Unit, Worker};
+use dbdcx::functions::{
+    Description, Function, HostContext, Metadata, MorselGenerator, RunContext, TableWork, Unit, Worker,
+};
 use dbdcx_test_extension_common::{
     emit_state, emit_text, fetch_page, from_bytes, number, small_number, spin_until_yield_requested, text_column,
     to_bytes,
@@ -28,14 +30,14 @@ impl Function for FetchPages {
         })
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let pages = number(metadata, 0)?;
-        scheduler.estimate(pages);
-        let task = Task::new(emit_pages)
+        run.estimate(pages);
+        let work = TableWork::new(emit_pages)
             .produces_output()
             .consumes_morsel_list((0..pages).map(|page| to_bytes([page])))
             .max_workers(small_number(metadata, 1)?);
-        scheduler.schedule_task(task).await?;
+        run.yield_work(work).await?;
         Ok(())
     }
 }
@@ -59,11 +61,14 @@ impl Function for PrefetchPages {
         text_column()
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let arguments = to_bytes([number(metadata, 0)?, number(metadata, 1)?]);
-        scheduler
-            .schedule_task(Task::new(prefetch_pages).produces_output().constant_state(arguments))
-            .await?;
+        run.yield_work(
+            TableWork::new(prefetch_pages)
+                .produces_output()
+                .constant_state(arguments),
+        )
+        .await?;
         Ok(())
     }
 }
@@ -92,12 +97,12 @@ impl Function for DownloadPages {
         })
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let arguments = to_bytes([number(metadata, 0)?, number(metadata, 1)?]);
-        let task = Task::new(emit_morsels)
+        let work = TableWork::new(emit_morsels)
             .consumes_morsels(download_pages, arguments)
             .produces_output();
-        scheduler.schedule_task(task).await?;
+        run.yield_work(work).await?;
         Ok(())
     }
 }
@@ -130,25 +135,23 @@ impl Function for WaitForYieldRequest {
         text_column()
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let morsels = number(metadata, 0)?;
         if morsels == 0 {
-            spin_until_yield_requested(scheduler);
-            scheduler.add_metric(YIELDS, 1);
-            scheduler.yield_now().await;
-            scheduler
-                .schedule_task(Task::new(emit_state).produces_output().constant_state("yielded"))
+            spin_until_yield_requested(run);
+            run.add_metric(YIELDS, 1);
+            run.yield_now().await;
+            run.yield_work(TableWork::new(emit_state).produces_output().constant_state("yielded"))
                 .await?;
             return Ok(());
         }
         let morsels = (0..morsels).map(|morsel| to_bytes([morsel]));
-        scheduler
-            .schedule_task(
-                Task::new(wait_for_yield_request)
-                    .produces_output()
-                    .consumes_morsel_list(morsels),
-            )
-            .await?;
+        run.yield_work(
+            TableWork::new(wait_for_yield_request)
+                .produces_output()
+                .consumes_morsel_list(morsels),
+        )
+        .await?;
         Ok(())
     }
 }
@@ -164,7 +167,7 @@ async fn wait_for_yield_request(_: &Buffer, worker: &mut Worker) -> Result<Vec<u
 }
 
 /// Work that is found while working: a binary tree whose nodes emit their path, e.g. `0/1`, and return their children.
-/// Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Argument: `depth`.
+/// Each level is a separate submission, so `run` need not know how many there are. Emits `done` at the end. Argument: `depth`.
 pub struct WalkTree;
 
 impl Function for WalkTree {
@@ -172,20 +175,19 @@ impl Function for WalkTree {
         text_column()
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let depth = to_bytes([number(metadata, 0)?]);
         let mut level = vec![b"0".to_vec()];
         while !level.is_empty() {
-            let visits = Task::new(visit)
+            let visits = TableWork::new(visit)
                 .produces_output()
                 .constant_state(depth.clone())
                 .consumes_morsel_list(level);
-            let results = scheduler.schedule_task(visits).await?;
+            let results = run.yield_work(visits).await?;
             let children = results.iter().flat_map(|children| children.split(|byte| *byte == b' '));
             level = children.filter(|child| !child.is_empty()).map(<[u8]>::to_vec).collect();
         }
-        scheduler
-            .schedule_task(Task::new(emit_state).produces_output().constant_state("done"))
+        run.yield_work(TableWork::new(emit_state).produces_output().constant_state("done"))
             .await?;
         Ok(())
     }
@@ -204,7 +206,7 @@ async fn visit(depth: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     Ok(children)
 }
 
-/// Adds up the numbers from 0, which are the state of the task. A morsel is a part of them. Emits the sum of the results.
+/// Adds up the numbers from 0, which are the shared state. A morsel is a part of them. Emits the sum of the results.
 /// Arguments: `numbers`, `parts`.
 pub struct SumState;
 
@@ -213,19 +215,22 @@ impl Function for SumState {
         text_column()
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let (numbers, parts) = (number(metadata, 0)?, number(metadata, 1)?);
-        let sums = Task::new(sum_parts)
+        let sums = TableWork::new(sum_parts)
             .constant_state((0..numbers).flat_map(u64::to_le_bytes).collect::<Vec<_>>())
             .consumes_morsel_list((0..parts).map(|part| to_bytes([part, parts])));
         let mut sum = 0;
-        for part in &scheduler.schedule_task(sums).await? {
+        for part in &run.yield_work(sums).await? {
             let [part] = from_bytes(part)?;
             sum += part;
         }
-        scheduler
-            .schedule_task(Task::new(emit_state).produces_output().constant_state(sum.to_string()))
-            .await?;
+        run.yield_work(
+            TableWork::new(emit_state)
+                .produces_output()
+                .constant_state(sum.to_string()),
+        )
+        .await?;
         Ok(())
     }
 }
@@ -248,10 +253,9 @@ impl Function for FailInTask {
         text_column()
     }
 
-    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let morsels = (0..3).map(|morsel| to_bytes([morsel]));
-        scheduler
-            .schedule_task(Task::new(fail_third).consumes_morsel_list(morsels))
+        run.yield_work(TableWork::new(fail_third).consumes_morsel_list(morsels))
             .await?;
         Ok(())
     }
@@ -276,9 +280,9 @@ impl Function for LeaveEarly {
         text_column()
     }
 
-    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let task = Task::new(take_one).consumes_morsel_list(["first", "second"]);
-        scheduler.schedule_task(task).await?;
+    async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
+        let work = TableWork::new(take_one).consumes_morsel_list(["first", "second"]);
+        run.yield_work(work).await?;
         Ok(())
     }
 }

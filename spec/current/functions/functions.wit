@@ -1,37 +1,37 @@
 /// Scalar and table functions: an interface for each kind.
-package dbdcx:functions@0.2.0;
+package dbdcx:functions@0.3.0-draft;
 
 /// The types that the other interfaces share.
 interface types {
-    use dbdcx:runtime/types@0.2.0.{wait};
+    use dbdcx:runtime/types@0.3.0-draft.{wait};
 
-    /// The code and the state of a `task-execution.morsel-generator`.
+    /// The code and the state of a `work-execution.morsel-generator`.
     record morsel-generator {
         /// What tells the extension which function it is. It means nothing to the host.
         body: u32,
         /// What the generator gets, e.g. the URLs of the files that it downloads.
         state: list<u8>,
     }
-    /// What the workers of a task share among them: `tasks.produce-morsel` gives each morsel to one worker.
-    variant work {
-        /// Nothing: the task has one worker.
+    /// Where workers get their morsels; `work.produce-morsel` gives each morsel to one worker.
+    variant morsel-source {
+        /// No morsels: this work has one worker.
         once,
         /// The morsels come from this generator.
         morsels(morsel-generator),
         /// The morsels are the batches of this table input, each an Arrow stream. If the description says that the input
-        /// is serial, the task has one worker. A task reads an input to its end, so no other task reads it.
+        /// is serial, there is one worker. A submission reads the input to its end, so no other submission reads it.
         input(u32),
     }
-    /// Work for any number of workers (`task-execution`), which the host chooses and can change at any time. The task is
-    /// finished when its work is used up and every worker is done.
-    record task {
+    /// Work for any number of workers (`work-execution`), which the host chooses and can change at any time. Work is
+    /// finished when its morsels are used up and every worker is done.
+    record work {
         /// What tells the extension which function it is. It means nothing to the host.
         body: u32,
         /// For every worker, on whatever instance.
         state: list<u8>,
-        /// What the workers share.
-        work: work,
-        /// Whether the workers produce output, with `worker-result.output`; no others do. The host runs such a task only
+        /// Where workers get their morsels.
+        morsel-source: morsel-source,
+        /// Whether the workers produce output, with `worker-result.output`; no others do. The host runs this work only
         /// once every breaking input has ended.
         produces-output: bool,
         /// 0 for any number.
@@ -39,9 +39,9 @@ interface types {
     }
     /// What `run` of an executor returns.
     variant run-result {
-        /// A task for the host, which resumes the call when the task is finished.
-        task(task),
-        /// The call is done: there are no more tasks.
+        /// Work for the host, which resumes the call when the work is finished.
+        work(work),
+        /// The call is done: there is no more work.
         done,
         /// The executor waits for one of these. The host calls `run-resume` when one of them is gone.
         waiting(list<wait>),
@@ -78,7 +78,8 @@ interface types {
     }
 }
 
-/// Scalar functions: one value per row. Input 0 are the batches of the arguments.
+/// Scalar functions: one value per row. The host evaluates the scalar expression inside the query pipeline.
+/// Input 0 is the pipeline's batches of argument columns.
 ///
 /// A worker answers a morsel of input 0 before it waits for the next one: with one `output`, of one column with as many
 /// rows. Every batch is answered before the call site is done.
@@ -102,11 +103,11 @@ interface scalar-function {
         /// A `Metadata` FlatBuffer.
         constructor(metadata: list<u8>);
 
-        /// Runs the call until it has a task for the host, waits or is done. So the extension decides what comes next,
-        /// and the host how a task runs. It neither reads inputs nor gives output: that is for workers. Called once.
+        /// Runs call-level setup and returns one work record for evaluating input 0. It may wait during setup.
+        /// The host drives the workers as argument batches arrive in the query pipeline. Called once.
         run: func() -> run-result;
-        /// Continues `run` after it waited, or when its task is finished. Then the results of the workers are ready for
-        /// `tasks.take-result`.
+        /// Continues `run` after it waited, or when the work is finished. Then the results of the workers are ready for
+        /// `work.take-result`.
         run-resume: func() -> run-result;
     }
 }
@@ -132,11 +133,12 @@ interface table-function {
         /// A `Metadata` FlatBuffer.
         constructor(metadata: list<u8>);
 
-        /// Runs the call until it has a task for the host, waits or is done. So the extension decides what comes next,
-        /// and the host how a task runs. It neither reads inputs nor gives output: that is for workers. Called once.
+        /// Runs the call until it has work for the host, waits or is done. The extension decides what comes next, and
+        /// the host how the work runs. The executor neither reads inputs nor gives output: that is for workers.
+        /// Called once.
         run: func() -> run-result;
-        /// Continues `run` after it waited, or when its task is finished. Then the results of the workers are ready for
-        /// `tasks.take-result`.
+        /// Continues `run` after it waited, or when the work is finished. Then the results of the workers are ready for
+        /// `work.take-result`.
         run-resume: func() -> run-result;
     }
 }
@@ -152,13 +154,13 @@ interface execution {
 
 /// An extension with functions: what it imports from the host and exports to it.
 world extension {
-    import dbdcx:runtime/tasks@0.2.0;
-    import dbdcx:runtime/scheduler@0.2.0;
-    import dbdcx:runtime/logging@0.2.0;
-    import dbdcx:runtime/http@0.2.0;
-    import dbdcx:runtime/external-sources@0.2.0;
+    import dbdcx:runtime/work@0.3.0-draft;
+    import dbdcx:runtime/scheduler@0.3.0-draft;
+    import dbdcx:runtime/logging@0.3.0-draft;
+    import dbdcx:runtime/http@0.3.0-draft;
+    import dbdcx:runtime/external-sources@0.3.0-draft;
     import execution;
-    export dbdcx:runtime/task-execution@0.2.0;
+    export dbdcx:runtime/work-execution@0.3.0-draft;
     export scalar-function;
     export table-function;
 }

@@ -12,8 +12,8 @@ An extension is one file for all hosts: a WebAssembly component of the world `db
 xlsx.wasm                         a component: the extension
 ├── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, functions with
 │                                 their kind and description, examples
-├── imports                       dbdcx:runtime/tasks, http, …, dbdcx:functions/execution, and WASI 0.2
-├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function
+├── imports                       dbdcx:runtime/work, http, …, dbdcx:functions/execution, and WASI 0.2
+├── exports                       dbdcx:runtime/work-execution, dbdcx:functions/scalar-function, table-function
 └── core modules                  the module that the language built, and those of the WASI adapter
 ```
 

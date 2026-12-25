@@ -1,5 +1,5 @@
 {
-    "function": "fetch_around_task",
+    "function": "fetch_around_work",
     "http": [
         {"method": "GET", "url": "http://mock/pages/0", "status": 200, "body": "first"},
         {"method": "GET", "url": "http://mock/pages/1", "status": 200, "body": "second", "delay_ms": 5},

@@ -22,7 +22,7 @@ const stubs = new Proxy(
 );
 const imports = Object.fromEntries(
     [
-        'dbdcx:runtime/tasks',
+        'dbdcx:runtime/work',
         'dbdcx:runtime/scheduler',
         'dbdcx:runtime/logging',
         'dbdcx:runtime/http',
@@ -53,7 +53,7 @@ async function check(path, extension) {
     assert.ok(contracts.includes(extension.contract), `${path}: contract ${extension.contract}`);
     for (let instance = 0; instance < 2; instance++) {
         const exports = await extension.instantiate(imports);
-        for (const name of ['taskExecution', 'scalarFunction', 'tableFunction']) {
+        for (const name of ['workExecution', 'scalarFunction', 'tableFunction']) {
             assert.equal(typeof exports[name], 'object', `${path}: ${name}`);
         }
         assert.equal(typeof exports.tableFunction.Planner, 'function', `${path}: tableFunction.Planner`);

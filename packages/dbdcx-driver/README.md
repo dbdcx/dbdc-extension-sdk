@@ -2,7 +2,7 @@
 
 By default, `dbdcx-driver` embeds Wasmtime and uses the SDK's native host and task scheduler.
 Give it a WebAssembly component and a call.
-It calls `describe_call`, passes the plan data to `run`, and drives tasks, morsel generators, workers and
+It calls `describe_call`, passes the plan data to `run`, and drives submitted work, morsel generators, workers and
 resumptions until the call finishes.
 You can debug the same component you ship if you retain its DWARF information.
 
@@ -21,7 +21,8 @@ For native Hyper, Rust and the CLI use [Hyper API for Rust](https://github.com/t
 The C++ binding uses the [C++ Hyper API](https://tableau.github.io/hyper-db/docs/releases/).
 Both default to the server bundled with the C++ package. The pinned public release (0.0.27579) lacks Wasm UDFs.
 For now, set `HYPERD_PATH` to a build with `LANGUAGE wasm`, its matching `wasm_udf_compiler` and the SDK's
-0.2.0 contract. Keep the helper beside `hyperd` or in its Bazel output tree.
+0.2.0 contract. Keep the helper beside `hyperd` or in its Bazel output tree. Components built from the SDK's
+`0.3.0-draft` WIT need a host that implements the draft, such as the in-process Wasmtime backend.
 
 Hyper Wasm runs the experimental [hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package
 in the SDK's Playwright browsers. With `--//packages/dbdcx-driver:hyper_wasm`, choose `DBDCX_BROWSER=chromium`
@@ -235,7 +236,7 @@ dbdcx-driver run "$cpp/lifecycle.wasm" --case packages/dbdcx-driver/examples/htt
 dbdcx-driver run "$cpp/external_sources.wasm" --case packages/dbdcx-driver/examples/sources.json
 ```
 
-The [HTTP case](examples/http.json) serves the three requests issued before, during and after a task.
+The [HTTP case](examples/http.json) serves the three requests issued before, during and after a work submission.
 The [source case](examples/sources.json) reads four bytes from a local file starting at offset two.
 All fixture paths are relative to the case file.
 

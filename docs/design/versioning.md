@@ -75,6 +75,10 @@ extension.contract; // e.g. '0.1.0'
 const instance = await extension.instantiate({ 'dbdcx:runtime/tasks': { produceMorsel, takeResult }, … });
 ```
 
+The example uses the released `0.1.0` contract. In `0.3.0-draft` the work interface is `dbdcx:runtime/work` and the
+guest exports `workExecution`. An embedding that runs components from both versions supplies the import name for
+each version.
+
 `load` takes the code module out of the component, compiles it and reads its version. `loadStreaming` does the same with
 a response while it downloads: it reads the component's own sections before the code module, about 3.5 KB in 40
 sections, which takes microseconds, passes the code module to `WebAssembly.compileStreaming` as it arrives, and stops

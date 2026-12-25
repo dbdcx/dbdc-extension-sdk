@@ -11,7 +11,7 @@ use dbdcx_schemas::functions as fb;
 use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
 
-use crate::execution::Task;
+use crate::execution::Work;
 use crate::types::Wait;
 use crate::{Error, ExternalSourceFile, Result};
 
@@ -20,8 +20,8 @@ use crate::{Error, ExternalSourceFile, Result};
 pub enum Status {
     /// With a copy of the description, or of the result of a worker if it has one.
     Done(Option<Vec<u8>>),
-    /// The executor returned a task, copied.
-    Scheduled(Task),
+    /// The executor returned a work, copied.
+    Scheduled(Work),
     /// For one of these.
     Waiting(Vec<Wait>),
     /// A worker gave a batch of output, copied. It goes on at once.

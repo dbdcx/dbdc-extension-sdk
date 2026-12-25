@@ -78,10 +78,10 @@ struct ReadExternalSources {
         co_return description;
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
+    static WorkGenerator run(const Metadata& metadata, RunContext& run) {
         auto sources = (co_await metadata.external_sources(0)).size();
-        scheduler.estimate(sources);
-        co_yield Task(read_sources)
+        run.estimate(sources);
+        co_yield TableWork(read_sources)
             .produces_output()
             .constant_state(metadata.bytes())
             .consumes_morsels(number_morsels(sources));
@@ -122,8 +122,8 @@ struct ReadExternalRange {
         co_return co_await Description::from_fields({{"range", NANOARROW_TYPE_STRING, false}});
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        co_yield Task(read_range).produces_output().constant_state(metadata.bytes());
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
+        co_yield TableWork(read_range).produces_output().constant_state(metadata.bytes());
     }
 };
 

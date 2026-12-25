@@ -1,7 +1,7 @@
 name: lifecycle
 title: "Test: lifecycle"
 description: >
-  Functions that show the life of a call: one task after the other, HTTP waits while it is planned and run, what
+  Functions that show the life of a call: successive submissions, HTTP waits while it is planned and run, what
   planning
 version: 0.1.0
 
@@ -9,15 +9,15 @@ functions:
   - name: phases
     kind: table
     description: >
-      Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument:
+      Submits work for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument:
       `phases`.
     parameters:
       - name: phases
         type: bigint
 
-  - name: fetch_around_task
+  - name: fetch_around_work
     kind: table
-    description: Waits on HTTP before a task, in the task and after it, and emits the pages in this order.
+    description: Waits on HTTP before, during and after a work submission, and emits the pages in this order.
     parameters: []
 
   - name: infer_schema

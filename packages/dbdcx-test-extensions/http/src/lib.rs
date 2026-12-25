@@ -1,7 +1,7 @@
 //! The test server waits for both requests before sending either response.
 
 use dbdcx::Error;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork};
 use dbdcx::runtime::http::Request;
 use dbdcx_test_extension_common::{emit_state, text_column};
 
@@ -12,11 +12,11 @@ impl Function for FetchPair {
         text_column()
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let origin = metadata.string_argument(0)?;
         let (first, second) = futures::future::try_join(
-            scheduler.http(Request::get(format!("{origin}/first"))),
-            scheduler.http(Request::get(format!("{origin}/second"))),
+            run.http(Request::get(format!("{origin}/first"))),
+            run.http(Request::get(format!("{origin}/second"))),
         )
         .await?;
         if first.status != 200 || second.status != 200 {
@@ -24,8 +24,7 @@ impl Function for FetchPair {
         }
         let mut text = first.body;
         text.extend(second.body);
-        scheduler
-            .schedule_task(Task::new(emit_state).produces_output().constant_state(text))
+        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(text))
             .await?;
         Ok(())
     }

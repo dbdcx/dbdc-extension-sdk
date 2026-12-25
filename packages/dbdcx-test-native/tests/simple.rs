@@ -145,7 +145,7 @@ fn a_scalar_function_runs_on_any_number_of_instances() {
             "{parallelism} on {} instances",
             attached + 1
         );
-        assert_eq!(run.tasks, 1);
+        assert_eq!(run.work_submissions, 1);
         assert!((1..=parallelism).contains(&run.workers), "{run:?}");
     }
 }

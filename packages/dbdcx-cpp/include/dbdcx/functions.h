@@ -24,8 +24,8 @@
 ///
 ///     struct Echo {
 ///         static Future<Description> describe_call(const Metadata& metadata, const HostContext& cx);
-///         static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
-///             co_yield Task(echo).consumes_input(0).produces_output();
+///         static WorkGenerator run(const Metadata& metadata, RunContext& cx) {
+///             co_yield TableWork(echo).consumes_input(0).produces_output();
 ///         }
 ///     };
 ///     Future<Buffer> echo(const Buffer& state, Worker& worker) {
@@ -34,9 +34,9 @@
 ///     }
 ///     DBDCX_TABLE("echo", Echo)
 ///
-/// `run` yields one task after the other, and goes on when a task is finished. A task is work that any number of
+/// `run` yields one work after the other, and goes on when a work is finished. A work is work that any number of
 /// workers share: the batches of an input, or morsels that a `MorselGenerator` produces. The host decides how many
-/// workers there are, and can change that while they work. Only those of a task that produces output emit. They may be
+/// workers there are, and can change that while they work. Only those of a work that produces output emit. They may be
 /// on other instances, so the state that they get, the morsels and the results are bytes.
 namespace dbdcx {
 
@@ -69,7 +69,7 @@ class HostContext {
     }
 };
 
-/// What the execution reports. The host gets the reports with the next morsel, batch or task, or with `report`.
+/// What the execution reports. The host gets the reports with the next morsel, batch or work, or with `report`.
 class Reporter : public HostContext {
    public:
     Reporter() = default;
@@ -87,7 +87,7 @@ class Reporter : public HostContext {
     /// Says what the function does now, for the user.
     void status(std::string status) { next_.status = std::move(status); }
 
-    /// Sends what was reported. For long computations: otherwise it goes with the next morsel, batch or task.
+    /// Sends what was reported. For long computations: otherwise it goes with the next morsel, batch or work.
     void report();
 
    private:
@@ -129,7 +129,7 @@ class Exchange {
 
 }  // namespace detail
 
-/// What the workers of a task can do besides a `Reporter`: take morsels, which the host produces, and emit rows, which
+/// What workers can do besides a `Reporter`: take morsels, which the host produces, and emit rows, which
 /// it takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So destroying such a
@@ -138,15 +138,15 @@ class Worker : public Reporter {
    public:
     explicit Worker(detail::Exchange& exchange) : exchange_(exchange) {}
 
-    /// The next morsel of the task, aligned to 16 bytes: one of `Task::consumes_morsels`, or the Arrow stream of a
-    /// batch of `Task::consumes_input`. None if there are no more for this worker. It has to work until then, because
-    /// others may have left already.
+    /// The next morsel of the work, aligned to 16 bytes: one of `TableWork::consumes_morsels`, or the Arrow stream of a
+    /// batch of `TableWork::consumes_input`. None if there are no more for this worker. It has to work until then,
+    /// because others may have left already.
     Future<std::optional<Buffer>> next_morsel();
-    /// The next batch of the input that the task reads, `Task::consumes_input`. None if there are no more for this
+    /// The next batch of the input that the work reads, `TableWork::consumes_input`. None if there are no more for this
     /// worker. It has to work until then, because others may have left already.
     Future<std::optional<Array>> next_input();
     /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in an output
-    /// task. The host takes it when the call returns, so this returns at once, unless the last batch is not taken yet.
+    /// work. The host takes it when the call returns, so this returns at once, unless the last batch is not taken yet.
     Future<void> emit_stream(Buffer stream);
     /// Emits a record batch, like `emit_stream`.
     Future<void> emit_rows(Array batch);
@@ -155,7 +155,7 @@ class Worker : public Reporter {
     detail::Exchange& exchange_;
 };
 
-/// What the morsel generator of a task has: it hands the morsels over, one after the other, and can report and use HTTP
+/// What a morsel generator has: it hands morsels over one after the other, and can report and use HTTP
 /// through the `Reporter`. What it keeps between morsels, e.g. downloads in flight, stays in its coroutine: the host
 /// calls it again for the next one.
 ///
@@ -176,24 +176,26 @@ class MorselGenerator : public Reporter {
 };
 
 namespace detail {
-/// The generator of `Task::consumes_morsels` with a list: each morsel with its length before it.
+/// The generator of `TableWork::consumes_morsels` with a list: each morsel with its length before it.
 Future<void> each_of_list(const Buffer& list, MorselGenerator& generator);
 Buffer list_of_morsels(const std::vector<Buffer>& morsels);
+Result<Array> one_column(const Array& results, int64_t rows);
+struct Registration;
 }  // namespace detail
 
-/// Work for any number of workers, which all run the same function. The host decides how many there are, and can change
-/// that while they work. `run` yields it.
-class Task {
+/// Work for a table function. All workers run the same function, and the host chooses how many run at a time.
+/// `run` yields it.
+class TableWork {
    public:
-    /// The code of a worker: gets the state of the task, returns the bytes of its result. A function or a lambda that
+    /// The code of a worker: gets the state of the work, returns the bytes of its result. A function or a lambda that
     /// captures nothing, because workers can be on other instances.
     using Body = Future<Buffer> (*)(const Buffer& state, Worker& worker);
     /// The code of a morsel generator: gets its state, yields the morsels. The same holds as for `Body`.
     using Generate = Future<void> (*)(const Buffer& state, MorselGenerator& generator);
 
-    /// A task with one worker, which runs this function. `consumes_morsels` or `consumes_input` give it work to share,
-    /// and then any number of workers.
-    explicit Task(Body body) : body_(body) {}
+    /// Work with one worker, which runs this function. `consumes_morsels` or `consumes_input` give workers morsels
+    /// to share.
+    explicit TableWork(Body body) : body_(body) {}
 
     /// What every worker gets as its first argument, aligned to 16 bytes. So flat formats like Arrow IPC can be read in
     /// place.
@@ -204,7 +206,7 @@ class Task {
     /// The morsels come from this generator, which gets the state, e.g. the URLs of what it downloads. Each goes to one
     /// worker, from `Worker::next_morsel`, while the generator goes on.
     template <typename Self> Self&& consumes_morsels(this Self&& self, Generate generator, Buffer state) {
-        self.work_ = Work::Morsels;
+        self.morsel_source_ = MorselSource::Morsels;
         self.generator_ = generator;
         self.generator_state_ = std::move(state);
         return std::forward<Self>(self);
@@ -213,14 +215,14 @@ class Task {
     template <typename Self> Self&& consumes_morsels(this Self&& self, const std::vector<Buffer>& morsels) {
         return std::forward<Self>(self).consumes_morsels(detail::each_of_list, detail::list_of_morsels(morsels));
     }
-    /// The morsels are the batches of this table input, numbered from 0: `Worker::next_input`. A task reads it
+    /// The morsels are the batches of this table input, numbered from 0: `Worker::next_input`. Workers read it
     /// to its end. If the description says that the input is serial, there is one worker.
     template <typename Self> Self&& consumes_input(this Self&& self, uint32_t input) {
-        self.work_ = Work::Input;
+        self.morsel_source_ = MorselSource::Input;
         self.input_ = input;
         return std::forward<Self>(self);
     }
-    /// The workers produce output, with `Worker::emit_rows`; those of other tasks do not. The host runs the task once
+    /// Lets the workers produce output with `Worker::emit_rows`. The host runs the work once
     /// every breaking input has ended.
     template <typename Self> Self&& produces_output(this Self&& self) {
         self.output_ = true;
@@ -233,13 +235,13 @@ class Task {
     }
 
    private:
-    friend class Scheduler;
-    friend struct TaskLowering;
-    enum class Work { Once, Morsels, Input };
+    friend class RunContext;
+    friend struct WorkLowering;
+    enum class MorselSource { Once, Morsels, Input };
 
     Body body_;
     Buffer state_;
-    Work work_ = Work::Once;
+    MorselSource morsel_source_ = MorselSource::Once;
     Generate generator_ = nullptr;
     Buffer generator_state_;
     uint32_t input_ = 0;
@@ -247,72 +249,154 @@ class Task {
     uint32_t max_workers_ = 0;
 };
 
-/// What `run` has. It can report and use HTTP through the `Reporter`, but only workers read inputs and emit.
-class Scheduler : public Reporter {
+/// What `run` uses to yield work and get the results. It can report and use HTTP through the `Reporter`. Workers read
+/// inputs and emit rows.
+class RunContext : public Reporter {
+   public:
+    /// Hands work to the host and returns the worker results when it is finished.
+    Future<std::vector<Buffer>> yield_work(TableWork work);
+
    private:
-    friend struct TaskPromise;
-    friend struct TaskLowering;
-
-    /// Hands a task to the host, and returns the results when it is finished.
-    Future<std::vector<Buffer>> schedule(Task task);
-
-    /// The task for the host, until it has the results
-    Task* task_ = nullptr;
+    friend struct WorkLowering;
+    /// The work for the host, until it has the results
+    TableWork* work_ = nullptr;
     /// Whether the host has it
     bool running_ = false;
-    /// What the workers of the task returned, once it is finished
+    /// What the workers of the work returned, once it is finished
     std::optional<std::vector<Buffer>> results_;
 };
 
-struct TaskPromise;
+/// A scalar worker can report and answer batches; it cannot read or emit them independently.
+class ScalarWorker : public Reporter {
+   public:
+    /// Answers each batch before asking for the next one. The callback returns one value per row.
+    template <typename Evaluate> Future<void> map_batches(Evaluate evaluate) {
+        if (drained_) co_return;
+        while (auto batch = co_await worker_.next_input()) {
+            auto column = co_await evaluate(*batch, *this);
+            report();
+            co_await worker_.emit_rows(co_await detail::one_column(column, batch->length()));
+        }
+        drained_ = true;
+    }
 
-/// The coroutine of `run`: `co_yield task` hands a task to the host and goes on when it is finished. Its value is what
+   private:
+    friend class ScalarWork;
+    explicit ScalarWorker(Worker& worker) : worker_(worker) {}
+    Worker& worker_;
+    bool drained_ = false;
+};
+
+/// The evaluator for a scalar call. Its workers answer each argument batch in the database's pipeline.
+class ScalarWork {
+   public:
+    /// Work whose body runs once per worker. Use `ScalarWorker::map_batches` to answer its input batches.
+    template <Future<Buffer> (*Body)(const Buffer&, ScalarWorker&)> static ScalarWork from_worker() {
+        return ScalarWork(worker<Body>);
+    }
+
+    /// Work that evaluates each batch without worker setup.
+    template <Future<Array> (*Evaluate)(const Array&, Reporter&)> static ScalarWork map() {
+        return from_worker<map_worker<Evaluate>>();
+    }
+
+    /// The bytes passed to every worker.
+    template <typename Self> Self&& constant_state(this Self&& self, Buffer state) {
+        self.work_.constant_state(std::move(state));
+        return std::forward<Self>(self);
+    }
+
+    /// The most workers at a time; 0 for any number.
+    template <typename Self> Self&& max_workers(this Self&& self, uint32_t workers) {
+        self.work_.max_workers(workers);
+        return std::forward<Self>(self);
+    }
+
+   private:
+    friend class ScalarRunContext;
+    explicit ScalarWork(TableWork::Body body) : work_(TableWork(body).consumes_input(0).produces_output()) {}
+
+    template <auto Body> static Future<Buffer> worker(const Buffer& state, Worker& worker) {
+        ScalarWorker cx(worker);
+        auto result = co_await Body(state, cx);
+        if (!cx.drained_) co_await fail("a scalar worker must read input to its end");
+        cx.report();
+        co_return result;
+    }
+
+    template <auto Evaluate> static Future<Buffer> map_worker(const Buffer&, ScalarWorker& worker) {
+        co_await worker.map_batches(Evaluate);
+        co_return Buffer();
+    }
+
+    TableWork work_;
+};
+
+/// The scalar function's call context. The host drives one evaluation in the query pipeline.
+class ScalarRunContext : public Reporter {
+   public:
+    /// Gives the host the scalar evaluator for input 0, the argument batches from the query pipeline.
+    /// Resolves when the input ends and all workers have returned their results, in any order.
+    Future<std::vector<Buffer>> yield_work(ScalarWork work);
+
+   private:
+    friend struct detail::Registration;
+    explicit ScalarRunContext(RunContext& cx) : cx_(cx) {}
+    RunContext& cx_;
+    bool submitted_ = false;
+    bool finished_ = false;
+};
+
+struct WorkPromise;
+
+/// The coroutine of `run`: `co_yield work` hands work to the host and goes on when it is finished. Its value is what
 /// the workers returned: a result for each, in any order, and as many as the host had workers. If one of them fails,
 /// the call fails, and the coroutine does not go on.
 ///
-/// Functions that `run` awaits can yield tasks, too: they return a `TaskGenerator` and have the `Scheduler` among their
-/// arguments. Workers cannot.
-class TaskGenerator : public Future<void> {
+/// Functions that `run` awaits can also use `co_yield` if they return a `WorkGenerator` and take the `RunContext`.
+/// They can also await `RunContext::yield_work` directly.
+class WorkGenerator : public Future<void> {
    public:
-    using promise_type = TaskPromise;
+    using promise_type = WorkPromise;
     using Future<void>::Future;
 };
 
-struct TaskPromise : detail::Promise<void> {
+struct WorkPromise : detail::Promise<void> {
     template <typename... Arguments>
-        requires(std::same_as<Arguments, Scheduler&> || ...)
-    explicit TaskPromise(Arguments&&... arguments) : scheduler(std::get<Scheduler&>(std::tie(arguments...))) {}
+        requires(std::same_as<Arguments, RunContext&> || ...)
+    explicit WorkPromise(Arguments&&... arguments) : cx(std::get<RunContext&>(std::tie(arguments...))) {}
 
-    TaskGenerator get_return_object() {
-        handle = std::coroutine_handle<TaskPromise>::from_promise(*this);
-        return TaskGenerator(*this);
+    WorkGenerator get_return_object() {
+        handle = std::coroutine_handle<WorkPromise>::from_promise(*this);
+        return WorkGenerator(*this);
     }
-    Future<std::vector<Buffer>> yield_value(Task task) { return scheduler.schedule(std::move(task)); }
+    Future<std::vector<Buffer>> yield_value(TableWork work) { return cx.yield_work(std::move(work)); }
 
-    Scheduler& scheduler;
+    RunContext& cx;
 };
 
 /// A table function with any number of inputs.
 template <typename F>
-concept TableFunction = requires(const Metadata& metadata, const HostContext& cx, Scheduler& scheduler) {
+concept TableFunction = requires(const Metadata& metadata, const HostContext& host, RunContext& cx) {
     /// Planning one call: the output schema, how each table input is consumed, the metrics, and plan data for the
     /// execution. May infer the schema from the data, e.g. from the header of a file that it reads from an external
     /// source or over HTTP.
-    { F::describe_call(metadata, cx) } -> std::same_as<Future<Description>>;
-    /// Executes one call: yields its tasks, one after the other. `Metadata::plan_data` is what `describe_call` left for
+    { F::describe_call(metadata, host) } -> std::same_as<Future<Description>>;
+    /// Executes one call: yields work and awaits the results. `Metadata::plan_data` is what `describe_call` left for
     /// the execution. For federation, the host may instead combine several sources into one SQL argument
     /// and supply a fresh result schema without source plan data.
     ///
-    /// Breaking inputs come first: each is read to its end before a task reads a pipelined one or emits.
-    { F::run(metadata, scheduler) } -> std::same_as<TaskGenerator>;
+    /// Breaking inputs come first: each is read to its end before any worker reads a pipelined input or emits.
+    { F::run(metadata, cx) } -> std::same_as<WorkGenerator>;
 };
 
-/// The base of scalar functions, one value per row: what they need not define.
+/// Compatibility base for hook-based scalar functions. New functions can implement `ScalarFunction` directly
+/// and yield `ScalarWork`.
 ///
 /// An object is an evaluator, which evaluates one batch at a time and can keep what it needs between them, e.g. a
 /// parser or a scratch buffer. The host chooses how many evaluators there are and their batches, also while the query
 /// runs, so results must not depend on them. A serial function has one.
-struct ScalarFunction {
+struct ScalarEvaluator {
     /// What is expensive and the same for every evaluator, e.g. a model that is downloaded. Called once per call; the
     /// evaluators get the bytes.
     static Future<Buffer> prepare_call(const Metadata&, const HostContext&) { co_return Buffer(); }
@@ -321,9 +405,9 @@ struct ScalarFunction {
 };
 
 template <typename S>
-concept ScalarFunctionType =
-    std::derived_from<S, ScalarFunction> && requires(S& evaluator, const Metadata& metadata, const HostContext& cx,
-                                                     const Buffer& prepared, const Array& batch, Reporter& reporter) {
+concept ScalarEvaluatorType =
+    std::derived_from<S, ScalarEvaluator> && requires(S& evaluator, const Metadata& metadata, const HostContext& cx,
+                                                      const Buffer& prepared, const Array& batch, Reporter& reporter) {
         /// Planning one call: `Description::scalar` with the type of the result. Its `inputs` can have one descriptor,
         /// `InputDescriptor::pipelined().serial()`, to evaluate one batch at a time.
         { S::describe_call(metadata, cx) } -> std::same_as<Future<Description>>;
@@ -336,29 +420,24 @@ concept ScalarFunctionType =
         { evaluator.finish_evaluator(reporter) } -> std::same_as<Future<void>>;
     };
 
+/// A scalar function with its own call body and worker setup.
+template <typename S>
+concept ScalarFunction = requires(const Metadata& metadata, const HostContext& host, ScalarRunContext& cx) {
+    { S::describe_call(metadata, host) } -> std::same_as<Future<Description>>;
+    { S::run(metadata, cx) } -> std::same_as<Future<void>>;
+};
+
 namespace detail {
 
 /// What was prepared, which stays aligned, then the metadata, then where they begin.
 Buffer join_state(const Buffer& prepared, const Metadata& metadata);
 Result<std::pair<Buffer, Metadata>> split_state(const Buffer& state);
-/// The results for a batch of this many rows.
-Result<Array> one_column(const Array& results, int64_t rows);
-
-template <ScalarFunctionType S> Future<Buffer> evaluate(const Buffer& state, Worker& worker) {
+template <ScalarEvaluatorType S> Future<Buffer> evaluate(const Buffer& state, ScalarWorker& worker) {
     auto [prepared, metadata] = co_await split_state(state);
     S evaluator = co_await S::prepare_evaluator(metadata, prepared, worker);
-    while (auto batch = co_await worker.next_input()) {
-        Array results = co_await evaluator.evaluate(*batch, worker);
-        co_await worker.emit_rows(co_await one_column(results, batch->length()));
-    }
+    co_await worker.map_batches([&](const Array& batch, Reporter& cx) { return evaluator.evaluate(batch, cx); });
     co_await evaluator.finish_evaluator(worker);
     co_return Buffer();
-}
-
-/// Runs a scalar function: one task, whose workers are the evaluators.
-template <ScalarFunctionType S> TaskGenerator run_scalar(const Metadata& metadata, Scheduler& scheduler) {
-    Buffer prepared = co_await S::prepare_call(metadata, scheduler);
-    co_yield Task(evaluate<S>).constant_state(join_state(prepared, metadata)).consumes_input(0).produces_output();
 }
 
 /// A function of the extension. Static objects of it are the list of all of them.
@@ -367,16 +446,31 @@ struct Registration {
     /// Which of the interfaces it has
     bool is_scalar;
     Future<Description> (*describe_call)(const Metadata&, const HostContext&);
-    TaskGenerator (*run)(const Metadata&, Scheduler&);
+    WorkGenerator (*run)(const Metadata&, RunContext&);
     const Registration* next = std::exchange(first(), this);
 
     static const Registration*& first();
+
+    template <typename S> static WorkGenerator run_scalar(const Metadata& metadata, RunContext& run) {
+        ScalarRunContext cx(run);
+        if constexpr (ScalarFunction<S>) {
+            co_await S::run(metadata, cx);
+        } else {
+            Buffer prepared = co_await S::prepare_call(metadata, cx);
+            co_await cx.yield_work(
+                ScalarWork::from_worker<evaluate<S>>().constant_state(join_state(prepared, metadata)));
+        }
+        if (!cx.finished_) co_await fail("a scalar function must evaluate its input to completion");
+        cx.report();
+    }
 };
 
 template <TableFunction F> Registration table(const char* name) { return {name, false, F::describe_call, F::run}; }
 
-template <ScalarFunctionType S> Registration scalar(const char* name) {
-    return {name, true, S::describe_call, run_scalar<S>};
+template <typename S>
+    requires(ScalarFunction<S> || ScalarEvaluatorType<S>)
+Registration scalar(const char* name) {
+    return {name, true, S::describe_call, Registration::run_scalar<S>};
 }
 
 #define DBDCX_CONCAT_(a, b) a##b

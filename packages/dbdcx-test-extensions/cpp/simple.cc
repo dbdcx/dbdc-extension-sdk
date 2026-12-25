@@ -21,14 +21,16 @@ std::optional<int64_t> value(const ArrowArrayView* column, int64_t row) {
 }
 
 /// Twice the argument, and no result for a negative one, which the SDK must reject.
-struct Double : ScalarFunction {
+struct Double {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         co_return co_await Description::scalar(NANOARROW_TYPE_INT64);
     }
 
-    static Future<Double> prepare_evaluator(const Metadata&, const Buffer&, const HostContext&) { co_return Double(); }
+    static Future<void> run(const Metadata&, ScalarRunContext& cx) {
+        co_await cx.yield_work(ScalarWork::map<evaluate>());
+    }
 
-    Future<Array> evaluate(const Array& batch, Reporter&) {
+    static Future<Array> evaluate(const Array& batch, Reporter&) {
         const auto* numbers = co_await argument(batch);
         ArrayBuilder results(NANOARROW_TYPE_INT64);
         for (int64_t row = 0; row < batch.length(); row++) {
@@ -41,16 +43,16 @@ struct Double : ScalarFunction {
 };
 
 /// The length of `http://mock/pages/<argument>`.
-struct PageLength : ScalarFunction {
+struct PageLength {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         co_return co_await Description::scalar(NANOARROW_TYPE_INT64);
     }
 
-    static Future<PageLength> prepare_evaluator(const Metadata&, const Buffer&, const HostContext&) {
-        co_return PageLength();
+    static Future<void> run(const Metadata&, ScalarRunContext& cx) {
+        co_await cx.yield_work(ScalarWork::map<evaluate>());
     }
 
-    Future<Array> evaluate(const Array& batch, Reporter& cx) {
+    static Future<Array> evaluate(const Array& batch, Reporter& cx) {
         const auto* pages = co_await argument(batch);
         ArrayBuilder lengths(NANOARROW_TYPE_INT64);
         for (int64_t row = 0; row < batch.length(); row++) {
@@ -61,35 +63,36 @@ struct PageLength : ScalarFunction {
     }
 };
 
-/// The number of the batch among those of its evaluator, for every row: an evaluator counts from 0. The function is
-/// serial, so one evaluator counts every batch.
-struct BatchNumber : ScalarFunction {
+/// The number of the batch, starting from 0, for every row. The function is serial, so one worker counts every batch.
+struct BatchNumber {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         auto description = co_await Description::scalar(NANOARROW_TYPE_INT64);
         description.inputs = {InputDescriptor::pipelined().serial()};
         co_return description;
     }
 
-    static Future<BatchNumber> prepare_evaluator(const Metadata&, const Buffer&, const HostContext&) {
-        co_return BatchNumber();
+    static Future<void> run(const Metadata&, ScalarRunContext& cx) {
+        co_await cx.yield_work(ScalarWork::from_worker<number_batches>());
     }
 
-    Future<Array> evaluate(const Array& batch, Reporter&) {
-        ArrayBuilder numbers(NANOARROW_TYPE_INT64);
-        for (int64_t row = 0; row < batch.length(); row++) numbers.values().append(next);
-        next++;
-        co_return co_await numbers.finish();
+    static Future<Buffer> number_batches(const Buffer&, ScalarWorker& worker) {
+        int64_t next = 0;
+        co_await worker.map_batches([&](const Array& batch, Reporter&) -> Future<Array> {
+            ArrayBuilder numbers(NANOARROW_TYPE_INT64);
+            for (int64_t row = 0; row < batch.length(); row++) numbers.values().append(next);
+            next++;
+            co_return co_await numbers.finish();
+        });
+        co_return Buffer();
     }
-
-    int64_t next = 0;
 };
 
-/// Metric of number_json: the rows, reported at the end of an evaluator.
+/// Metric of number_json: the rows, reported at the end of a worker.
 constexpr uint32_t ROWS = 1;
 
 /// The argument as JSON, `{"<key>": <argument>}`. The type of the result needs field metadata. Planning chooses the key
-/// and leaves it to the execution as plan data, from which the evaluators get it.
-struct NumberJson : ScalarFunction {
+/// and leaves it as plan data for `run` to send to the workers.
+struct NumberJson {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         auto description = co_await Description::from_fields(
             {{.name = "result", .type = NANOARROW_TYPE_STRING, .metadata = {{"dbdcx:type", "JSON"}}}});
@@ -98,39 +101,31 @@ struct NumberJson : ScalarFunction {
         co_return description;
     }
 
-    static Future<Buffer> prepare_call(const Metadata& metadata, const HostContext&) {
+    static Future<void> run(const Metadata& metadata, ScalarRunContext& cx) {
         auto key = metadata.plan_data();
-        if (!key) co_return fail("the plan data is missing");
-        co_return *key;
+        if (!key) co_await fail("the plan data is missing");
+        co_await cx.yield_work(ScalarWork::from_worker<number_json>().constant_state(*key));
     }
 
-    static Future<NumberJson> prepare_evaluator(const Metadata&, const Buffer& prepared, const HostContext&) {
-        NumberJson evaluator;
-        evaluator.key = prepared.text();
-        co_return evaluator;
+    static Future<Buffer> number_json(const Buffer& state, ScalarWorker& worker) {
+        const std::string key(state.text());
+        uint64_t rows = 0;
+        co_await worker.map_batches([&](const Array& batch, Reporter& cx) -> Future<Array> {
+            const auto* numbers = co_await argument(batch);
+            auto count = static_cast<uint64_t>(batch.length());
+            rows += count;
+            cx.progress(count);
+            ArrayBuilder results(NANOARROW_TYPE_STRING);
+            for (int64_t row = 0; row < batch.length(); row++) {
+                results.values().append(value(numbers, row).transform([&](int64_t number) {
+                    return "{\"" + key + "\": " + std::to_string(number) + "}";
+                }));
+            }
+            co_return co_await results.finish();
+        });
+        worker.add_metric(ROWS, rows);
+        co_return Buffer();
     }
-
-    Future<Array> evaluate(const Array& batch, Reporter& cx) {
-        const auto* numbers = co_await argument(batch);
-        rows += static_cast<uint64_t>(batch.length());
-        cx.progress(static_cast<uint64_t>(batch.length()));
-        ArrayBuilder results(NANOARROW_TYPE_STRING);
-        for (int64_t row = 0; row < batch.length(); row++) {
-            results.values().append(value(numbers, row).transform([&](int64_t number) {
-                return "{\"" + key + "\": " + std::to_string(number) + "}";
-            }));
-        }
-        co_return co_await results.finish();
-    }
-
-    Future<void> finish_evaluator(Reporter& cx) {
-        cx.add_metric(ROWS, rows);
-        co_return;
-    }
-
-    std::string key;
-    /// The rows of this evaluator
-    uint64_t rows = 0;
 };
 
 Future<Buffer> emit_integers(const Buffer&, Worker& worker) {
@@ -154,14 +149,14 @@ struct Integers {
         co_return description;
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
+    static WorkGenerator run(const Metadata& metadata, RunContext& run) {
         auto count = co_await number(metadata, 0);
-        scheduler.estimate(count);
+        run.estimate(count);
         std::vector<Buffer> ranges;
         for (uint64_t first = 0; first < count; first += BATCH) {
             ranges.push_back(to_bytes(first, std::min(count, first + BATCH)));
         }
-        co_yield Task(emit_integers).produces_output().consumes_morsels(std::move(ranges));
+        co_await run.yield_work(TableWork(emit_integers).produces_output().consumes_morsels(std::move(ranges)));
     }
 };
 

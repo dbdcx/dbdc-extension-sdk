@@ -15,7 +15,7 @@ int main(int argc, char** argv) try {
     if (argc != 4) return 1;
     // In-process HTTP callbacks require Wasmtime.
     Extension lifecycle(read(argv[1]), Backend::Wasmtime);
-    Call call{"fetch_around_task"};
+    Call call{"fetch_around_work"};
     Host host;
     int requests = 0;
     host.http = [&](const Request& request) {

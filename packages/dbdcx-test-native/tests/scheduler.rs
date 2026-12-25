@@ -1,4 +1,4 @@
-//! The host core's scheduler natively: tasks with any number of workers, on any number of instances, each on a thread of
+//! The host core's scheduler natively: work shared by workers on any number of instances, each on a thread of
 //! its own. The browser tests run the same scheduler with Web Workers.
 
 mod common;
@@ -36,7 +36,7 @@ fn waiting_workers_hold_no_instance() {
         assert_eq!(sorted(&run), pages(PAGES), "{attached} attached instances");
         assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), PAGES as u64);
         assert!(run.reports.iter().any(|r| r.estimated_total == Some(PAGES as u64)));
-        assert_eq!((run.tasks, run.workers), (1, WORKERS));
+        assert_eq!((run.work_submissions, run.workers), (1, WORKERS));
         assert!(gate.opened(), "{WORKERS} requests were in flight at once: {run:?}");
         assert!(run.max_running <= attached + 1, "{run:?}");
         assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
@@ -46,8 +46,8 @@ fn waiting_workers_hold_no_instance() {
 }
 
 #[test]
-fn the_host_and_the_task_limit_the_workers() {
-    // (the limit of the host, the limit of the task, the most requests at a time)
+fn the_host_and_the_submission_limit_the_workers() {
+    // (the host limit, the submission limit, the most requests at a time)
     for (parallelism, max_workers, most) in [(3, 0, 3), (8, 2, 2)] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, 2).unwrap();
@@ -59,7 +59,7 @@ fn the_host_and_the_task_limit_the_workers() {
 }
 
 #[test]
-fn workers_leave_and_join_while_a_task_runs() {
+fn workers_leave_and_join_while_work_runs() {
     const PARTS: usize = 7;
     let call = metadata("sum_state", &[10_000, PARTS as i64]);
     for attached in [0, 2] {
@@ -124,11 +124,11 @@ fn a_morsel_is_consumed_while_the_others_download() {
     let mut owner = runtime.instance().unwrap();
     let call = metadata("download_pages", &[3, 2]);
     let (call, status) = runtime.begin(&mut owner, &call, vec![]).unwrap();
-    let Status::Scheduled(task) = status else {
-        panic!("expected a task: {status:?}");
+    let Status::Scheduled(work) = status else {
+        panic!("expected work: {status:?}");
     };
     let mut execution = runtime.imports().execution().unwrap();
-    execution.schedule(task).unwrap();
+    execution.schedule(work).unwrap();
     let new = execution.start_generator().unwrap();
     drop(execution);
 
@@ -244,14 +244,14 @@ fn the_yield_flag_hands_the_thread_back() {
 }
 
 #[test]
-fn a_task_works_on_what_the_one_before_found() {
+fn the_next_submission_uses_what_the_previous_one_found() {
     const DEPTH: usize = 4;
     for attached in [0, 2] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
         let call = metadata("walk_tree", &[DEPTH as i64]);
         let run = run(&pool, &GatedPages::new(0), &call, 2);
-        assert_eq!(run.tasks, DEPTH + 2, "one for every level, and the end");
+        assert_eq!(run.work_submissions, DEPTH + 2, "one for every level, and the end");
         let texts = texts(&run);
         assert_eq!(texts.last().unwrap(), "done");
         let depths: Vec<_> = texts[..31].iter().map(String::len).collect();
@@ -263,14 +263,14 @@ fn a_task_works_on_what_the_one_before_found() {
 }
 
 #[test]
-fn workers_read_the_state_of_their_task_and_return_results() {
+fn workers_read_shared_state_and_return_results() {
     for attached in [0, 1, 3] {
         let runtime = load("scheduler", RuntimeOptions::default());
         let pool = Pool::new(&runtime, attached).unwrap();
         let call = metadata("sum_state", &[10_000, 7]);
         let run = run(&pool, &GatedPages::new(0), &call, 4);
         assert_eq!(sorted(&run), ["49995000"]);
-        assert_eq!(run.tasks, 2);
+        assert_eq!(run.work_submissions, 2);
     }
 }
 

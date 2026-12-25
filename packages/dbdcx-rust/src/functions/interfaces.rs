@@ -1,13 +1,12 @@
 //! The interfaces `scalar-function` and `table-function` of `spec/current/functions/functions.wit`, for every [`Extension`].
-//! Both have the same shape: a planner, and an executor that returns one task after the other. Dropping a resource cancels
-//! its call.
+//! Both have the same shape: a planner and an executor that submits work. Dropping a resource cancels its call.
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
 use super::model::Metadata;
-use super::tasks::{Scheduler, Slot};
+use super::work::{RunContext, Slot};
 use super::{Extension, Registration};
 use crate::bindings::dbdcx::functions::types::{Described, RunResult};
 use crate::bindings::exports::dbdcx::functions::{scalar_function, table_function};
@@ -86,22 +85,22 @@ impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
     fn start(&self) -> RunResult {
         self.result(self.call.start(|| {
             let (function, metadata) = metadata::<E, SCALAR>(self.metadata.take())?;
-            Ok((function.run)(metadata, Scheduler::new(self.slot.clone())))
+            Ok((function.run)(metadata, RunContext::new(self.slot.clone())))
         }))
     }
 
-    /// `run` goes on, after it waited or because its task is finished.
+    /// `run` goes on, after it waited or because its work is finished.
     fn resume(&self) -> RunResult {
-        self.slot.finish_task();
+        self.slot.finish_work();
         self.result(self.call.resume())
     }
 
     fn result(&self, progress: Progress<()>) -> RunResult {
         match progress {
             Progress::Done(()) => RunResult::Done,
-            // Also if `run` waits for something else at the same time: it looks for that when the task is finished
-            Progress::Waiting(waits) => match self.slot.take_task() {
-                Some(task) => RunResult::Task(task),
+            // Also if `run` waits for something else at the same time: it looks for that when the work is finished
+            Progress::Waiting(waits) => match self.slot.take_work() {
+                Some(work) => RunResult::Work(work),
                 None => RunResult::Waiting(waits),
             },
             Progress::Failed(message) => RunResult::Failed(message),

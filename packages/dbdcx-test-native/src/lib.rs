@@ -260,11 +260,11 @@ impl Instance {
                 },
             ),
             Create::Worker(body, state) => {
-                let workers = extension.dbdcx_runtime_task_execution().worker();
+                let workers = extension.dbdcx_runtime_work_execution().worker();
                 Resource::Worker(workers.call_constructor(store, body, &state).await?)
             }
             Create::MorselGenerator(body, state) => {
-                let generators = extension.dbdcx_runtime_task_execution().morsel_generator();
+                let generators = extension.dbdcx_runtime_work_execution().morsel_generator();
                 Resource::MorselGenerator(generators.call_constructor(store, body, &state).await?)
             }
         };
@@ -309,14 +309,14 @@ impl Instance {
                 (Kind::Table, false) => table.executor().call_run(store, executor).await?,
             }),
             Some(Resource::Worker(worker)) => {
-                let workers = extension.dbdcx_runtime_task_execution().worker();
+                let workers = extension.dbdcx_runtime_work_execution().worker();
                 convert::worker_result(match resume {
                     true => workers.call_run_resume(store, worker).await?,
                     false => workers.call_run(store, worker).await?,
                 })
             }
             Some(Resource::MorselGenerator(generator)) => {
-                let generators = extension.dbdcx_runtime_task_execution().morsel_generator();
+                let generators = extension.dbdcx_runtime_work_execution().morsel_generator();
                 convert::generator_result(match resume {
                     true => generators.call_run_resume(store, generator).await?,
                     false => generators.call_run(store, generator).await?,

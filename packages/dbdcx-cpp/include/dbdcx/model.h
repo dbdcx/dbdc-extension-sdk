@@ -90,12 +90,12 @@ struct Description {
 /// The metadata of a call site: a verified `Metadata` FlatBuffer. Copies share it.
 class Metadata {
    public:
-    /// The metadata with these bytes, e.g. for workers that get them as the state of their task.
+    /// The metadata with these bytes, e.g. for workers that get them as shared state.
     static Result<Metadata> parse(Buffer bytes);
 
     /// The FlatBuffer, for everything the helpers do not cover.
     const functions::Metadata* root() const { return functions::GetMetadata(bytes_.data()); }
-    /// E.g. for the state of a task, see `parse`.
+    /// E.g. for the shared state of workers, see `parse`.
     const Buffer& bytes() const { return bytes_; }
 
     /// Only for the planner describing a remote table. SQL comes from the ordinary arguments.

@@ -1,7 +1,7 @@
 load("//bazel:defs.bzl", "dbdcx_rust")
 load("//bazel:lint.bzl", "rustfmt_test")
 
-# Phases of tasks, HTTP waits around a task and while the call is planned, and plan data
+# Successive submissions, HTTP waits around work and while the call is planned, and plan data
 dbdcx_rust(
     name = "lifecycle",
     srcs = ["src/lib.rs"],

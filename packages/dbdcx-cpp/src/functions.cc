@@ -61,10 +61,10 @@ std::optional<Buffer> detail::Exchange::hand_over() { return std::exchange(offer
 Future<std::optional<Buffer>> Worker::next_morsel() {
     report();
     for (;;) {
-        dbdcx_runtime_tasks_morsel_state_t state;
-        dbdcx_runtime_tasks_produce_morsel(&state);
-        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_END) co_return std::nullopt;
-        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_READY) co_return detail::take(state.val.ready);
+        dbdcx_runtime_work_morsel_state_t state;
+        dbdcx_runtime_work_produce_morsel(&state);
+        if (state.tag == DBDCX_RUNTIME_WORK_MORSEL_STATE_END) co_return std::nullopt;
+        if (state.tag == DBDCX_RUNTIME_WORK_MORSEL_STATE_READY) co_return detail::take(state.val.ready);
         co_await Suspension({{Wait::Morsel}});
     }
 }
@@ -116,21 +116,30 @@ Future<void> detail::each_of_list(const Buffer& list, MorselGenerator& generator
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Tasks
+// Work
 
-Future<std::vector<Buffer>> Scheduler::schedule(Task task) {
+Future<std::vector<Buffer>> RunContext::yield_work(TableWork work) {
+    if (work_) co_await fail("a table function can yield only one work submission at a time");
     report();
-    /// Takes the task back if `run` does not wait for it anymore.
+    /// Takes the work back if `run` does not wait for it anymore.
     struct Scheduled {
-        Scheduler& scheduler;
-        ~Scheduled() { scheduler.task_ = nullptr; }
+        RunContext& cx;
+        ~Scheduled() { cx.work_ = nullptr; }
     };
-    task_ = &task;
+    work_ = &work;
     results_.reset();
     Scheduled scheduled{*this};
-    // Without a reason: the call returns the task
+    // Without a reason: the call returns the work
     while (!results_) co_await Suspension({});
     co_return std::move(*results_);
+}
+
+Future<std::vector<Buffer>> ScalarRunContext::yield_work(ScalarWork work) {
+    if (std::exchange(submitted_, true)) co_await fail("a scalar function can evaluate its input only once");
+    report();
+    auto results = co_await cx_.yield_work(std::move(work.work_));
+    finished_ = true;
+    co_return results;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

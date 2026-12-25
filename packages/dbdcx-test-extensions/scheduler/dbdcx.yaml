@@ -1,7 +1,7 @@
 name: scheduler
 title: "Test: scheduler"
 description: >
-  Functions whose workers wait on HTTP and for a yield request, and tasks that depend on the results of others.
+  Functions whose workers wait on HTTP and for a yield request, and work that depends on previous results.
 version: 0.1.0
 
 functions:
@@ -51,7 +51,7 @@ functions:
     kind: table
     description: >
       Work that is found while working: a binary tree whose nodes emit their path, e.g. `0/1`, and return their
-      children. Every level is a task, so `run` needs not know how many there are. Emits `done` at the end. Argument:
+      children. Each level is a separate submission, so `run` need not know how many there are. Emits `done` at the end. Argument:
       `depth`.
     parameters:
       - name: depth
@@ -60,7 +60,7 @@ functions:
   - name: sum_state
     kind: table
     description: >
-      Adds up the numbers from 0, which are the state of the task. A morsel is a part of them. Emits the sum of the
+      Adds up the numbers from 0, which are the shared state. A morsel is a part of them. Emits the sum of the
       results. Arguments: `numbers`, `parts`.
     parameters:
       - name: numbers

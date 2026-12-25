@@ -10,7 +10,7 @@
 /// If the extension makes a mistake, e.g. resumes what is not pending, the host fails the call.
 ///
 /// What only asks for a state, e.g. `http.get-response`, has no `...-resume`: it is called again.
-package dbdcx:runtime@0.2.0;
+package dbdcx:runtime@0.3.0-draft;
 
 /// The types that the other interfaces share.
 interface types {
@@ -23,22 +23,22 @@ interface types {
         /// Something of the external sources that the call uses, e.g. a read. Handles of resources are those of the
         /// extension, which the host does not know.
         external-source,
-        /// The next morsel of a worker's task: `tasks.produce-morsel`.
+        /// The next morsel for a worker: `work.produce-morsel`.
         morsel,
     }
 }
 
-/// Exported by the extension: works on its tasks. Every resource has a function `run` and its `run-resume`, and the output
-/// of a worker comes back as what it returns.
-interface task-execution {
+/// Exported by the extension: does the work it submitted. Every resource has `run` and `run-resume`, and workers
+/// return their output through those functions.
+interface work-execution {
     use types.{wait};
 
     /// What the functions of a worker return.
     variant worker-result {
-        /// A batch of the output, an Arrow stream with one record batch; only in a task that produces output. The
+        /// A batch of the output, an Arrow stream with one record batch; only for work that produces output. The
         /// worker waits for nothing: once the host has taken the batch, it calls `run-resume`.
         output(list<u8>),
-        /// There is nothing left to do for the worker. Its result is for the one who scheduled the task.
+        /// There is nothing left to do for the worker. Its result is for the executor that submitted the work.
         done(option<list<u8>>),
         /// The worker waits for one of these. The host calls `run-resume` when one of them is gone.
         waiting(list<wait>),
@@ -49,14 +49,14 @@ interface task-execution {
         output-needs-morsel(list<u8>),
     }
 
-    /// One of those who work on a task. The host creates as many as it wants, when it wants, on any instance: at least
-    /// one, and at most as many as the task allows. A worker stays on its instance. Dropping it cancels a call that waits.
+    /// Does the work. The host creates as many workers as it wants, when it wants, on any instance: at least one,
+    /// and at most as many as the work allows. A worker stays on its instance. Dropping it cancels a call that waits.
     resource worker {
-        /// Gets the body and the state of the task.
+        /// Gets the body and the state of the work.
         constructor(body: u32, state: list<u8>);
 
-        /// Works until there is nothing left for this worker: until `tasks.produce-morsel` returned `end`, unless its task
-        /// has no work to share. Called once. If it fails, the call of the function fails.
+        /// Works until `work.produce-morsel` returns `end`, unless there is no morsel source.
+        /// Called once. If it fails, the call of the function fails.
         run: func() -> worker-result;
         /// Continues `run` after it waited or gave output.
         run-resume: func() -> worker-result;
@@ -64,7 +64,7 @@ interface task-execution {
 
     /// What the functions of a morsel generator return.
     variant morsel-generator-result {
-        /// The next morsel of the task. The host calls the generator again when it wants the next one.
+        /// The next morsel. The host calls the generator again when it wants the next one.
         morsel(list<u8>),
         /// There are no more morsels.
         done,
@@ -74,8 +74,8 @@ interface task-execution {
         failed(string),
     }
 
-    /// Produces the morsels of a task, one after the other, while its workers consume them. The host creates one for a
-    /// task whose work is `morsels`, on the instance of the call that returned the task, and calls it whenever it wants
+    /// Produces morsels one after the other while workers consume them. If the morsel source is `morsels`, the host
+    /// creates one generator on the instance of the call that returned the work and calls it whenever it wants
     /// another morsel: when a worker waits for one, or ahead of time. It stays there and keeps its state between calls,
     /// e.g. downloads in flight.
     /// Dropping it cancels a call that waits.
@@ -90,24 +90,24 @@ interface task-execution {
     }
 }
 
-/// Implemented by the host: the morsels of a task for its workers, and their results for the one who scheduled it.
-interface tasks {
+/// Implemented by the host: morsels for the workers, and their results for the executor that submitted the work.
+interface work {
     /// What `produce-morsel` returns.
     variant morsel-state {
         /// The host has no morsel for the worker yet: it waits for `morsel`.
         pending,
-        /// The next morsel of the task. What it is depends on the work of the task, e.g. a batch of an input.
+        /// The next morsel, e.g. a batch of an input.
         ready(list<u8>),
         /// There are no more morsels for this worker, because all are taken or the host wants fewer workers.
         end,
     }
 
-    /// For workers: produces the next morsel of the task for this worker. Every morsel goes to one worker. A worker that
+    /// For workers: produces the next morsel for this worker. Every morsel goes to one worker. A worker that
     /// waits for `morsel` is demand: the host may produce a morsel only then, e.g. with the pipeline of an input, and
     /// resumes the worker when it has it. So a worker that does not ask holds the pipeline up.
     produce-morsel: func() -> morsel-state;
 
-    /// For the one who scheduled the last task: returns the result of one of its workers. Every result is returned once,
+    /// For the executor that submitted the work: returns the result of one worker. Every result is returned once,
     /// in any order, then none.
     take-result: func() -> option<list<u8>>;
 }
