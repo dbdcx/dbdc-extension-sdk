@@ -102,6 +102,9 @@ table Logo {
     light_theme: Image (required);
     /// For a dark theme, on a dark background. Hosts use `light_theme` if it is absent.
     dark_theme: Image;
+    /// An SVG that paints only with `currentColor`, on a transparent background, for hosts that draw the logo in a
+    /// color of their own. They use only its alpha channel. Hosts use the other images if it is absent.
+    monochrome: Image;
 }
 
 /// What the host knows of an extension before it runs it.

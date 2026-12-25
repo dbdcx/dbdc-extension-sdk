@@ -56,6 +56,7 @@ version: 0.3.0
 logo:
   light_theme: logo.svg
   dark_theme: logo-dark.svg
+  monochrome: logo-monochrome.svg
 
 functions:
   - name: read_xlsx
@@ -127,6 +128,14 @@ it, which the manifest carries: an SVG or a PNG of at most 64 KiB, square. A PNG
 An SVG has no scripts, `javascript:` URLs or event attributes such as `onload`, which would run where a link opens the
 file. The rules pass the files `logo*.svg` and `logo*.png` of the package to the manifest tool, or those of `logos`.
 `manifest print` writes them as data URLs.
+
+`monochrome` (from contract 0.3.0) is an optional third image, for hosts that draw the logo in a color of their theme:
+an SVG that paints only with `currentColor`, on a transparent background. Hosts use only its alpha channel, e.g. as a CSS
+mask, so a background would become a filled square. The manifest tool checks that it is an SVG with `currentColor`.
+
+Fields of `dbdcx.yaml` and of `logo` that the manifest tool does not know are warnings, not errors, so a manifest with a
+field of a newer SDK builds with an older one, without the field. Unknown fields of functions, parameters and examples
+are errors.
 
 An example names the `kind` of its function only if a scalar and a table function have its name. Every value is a
 string as written: the manifest tool asks for strings, so `version: 0.10.0` or `title: yes` need no quotes, as they
