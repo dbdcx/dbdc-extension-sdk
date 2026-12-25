@@ -1,0 +1,21 @@
+query tsv NN
+SELECT x, double(x) FROM (VALUES (1), (2), (NULL)) AS t(x) ORDER BY x
+----
+1	2
+2	4
+NULL	NULL
+
+# Fails for negative numbers
+statement error 22000 user
+SELECT double(x) FROM (VALUES (-1)) AS t(x)
+
+# The Arrow type of JSON is that of text
+query N
+SELECT number_json(x) ->> 'number' FROM (VALUES (3)) AS t(x)
+----
+3
+
+query tsv NN
+SELECT count(*), sum(value) FROM integers(1000)
+----
+1000	499500

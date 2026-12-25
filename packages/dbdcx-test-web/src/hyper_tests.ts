@@ -1,8 +1,9 @@
-// The page of `dbdcx_hyper_test`: SQL tests of an extension in Hyper. It installs the extension with the public API of
-// hyperdb-wasm, which declares the functions of the manifest, like an application does.
+// The page of `dbdcx_hyper_test`: SQL tests of an extension in Hyper (sql_tests.ts). It installs the extension with the
+// public API of hyperdb-wasm, which declares the functions of the manifest, like an application does. The statements of
+// all files run on one connection.
 
-import { assert, assertEqual } from './assert';
 import { runMocha } from './mocha';
+import { parseSqlTests, runSqlTest, type SqlTest, substitute, type Value } from './sql_tests';
 
 /// What the page uses of hyperdb-wasm, which is not part of the bundle.
 interface Table {
@@ -27,38 +28,24 @@ interface HyperModule {
     MemoryDirectory: new (options: { files: Record<string, Blob> }) => object;
 }
 
-export interface QueryResult {
-    /// The names of the columns
-    columns: string[];
-    /// The values as text, null for NULL. Without ORDER BY, rows have no order
-    rows: (string | null)[][];
-}
-
-/// What a test module gets: it exports by default a function of this that defines tests with Mocha.
-export interface HyperTestContext {
-    /// Runs a statement in Hyper, where the functions of the extension have the names of the manifest; rejects with the
-    /// error of Hyper, which does not have the message of the extension. Columns are booleans, numbers or text; cast
-    /// others to text in SQL, e.g. dates and numerics.
-    sql(statement: string): Promise<QueryResult>;
-    /// Makes files available to Hyper. Returns their paths in the same order, for parameters that are external sources.
-    files(files: Record<string, Uint8Array | string>): Promise<string[]>;
-    /// The URL of the server of the test, if it has one. The extension may send requests only to it
-    server: string | null;
-    assert: typeof assert;
-    assertEqual: typeof assertEqual;
-}
-
-function text(value: unknown, column: string): string | null {
+/// A value of a result.
+function value(value: unknown, column: string): Value {
     if (value === null || value === undefined) return null;
-    if (['string', 'number', 'bigint', 'boolean'].includes(typeof value)) return String(value);
+    if (['string', 'number', 'bigint', 'boolean'].includes(typeof value)) return value as Value;
     throw new Error(`cast the column ${column} to text`);
 }
 
 const base = new URL('./', location.href).href;
+const load = async (path: string) => {
+    const response = await fetch(new URL(path, base));
+    if (!response.ok) throw new Error(`${path}: ${response.status}`);
+    return response;
+};
+const FILES = '/mnt/external/files';
 
 runMocha(async () => {
-    const { tests, server }: { tests: string[]; server: string | null } = await (
-        await fetch(new URL('tests.json', base))
+    const { tests, files, server }: { tests: string[]; files: string[]; server: string | null } = await (
+        await load('tests.json')
     ).json();
     const hyper: HyperModule = await import(/* @vite-ignore */ new URL('hyper/browser.js', base).href);
     const database = await hyper.HyperDB.create({
@@ -69,7 +56,11 @@ runMocha(async () => {
             http_location_allowlist: server ? [new URL(server).hostname] : [],
         },
     });
-    const bytes = new Uint8Array(await (await fetch(new URL('extension.wasm', base))).arrayBuffer());
+    if (files.length > 0) {
+        const contents = await Promise.all(files.map(async name => [name, await (await load(`files/${name}`)).blob()]));
+        await database.mount(new hyper.MemoryDirectory({ files: Object.fromEntries(contents) }), { path: FILES });
+    }
+    const bytes = new Uint8Array(await (await load('extension.wasm')).arrayBuffer());
     let connection = await database.connect();
     const functions = await connection.installExtension({ bytes });
     if (server) {
@@ -80,27 +71,26 @@ runMocha(async () => {
         await connection.installExtension({ bytes }, { functions: granted });
     }
 
-    const sql = async (statement: string): Promise<QueryResult> => {
-        const table = await connection.query(statement);
-        const columns = table.schema.fields.map(field => field.name);
-        const vectors = columns.map((_, index) => table.getChildAt(index));
-        const rows = Array.from({ length: table.numRows }, (_, row) =>
-            vectors.map((vector, index) => text(vector?.get(row), columns[index])),
+    const query = async (sql: string): Promise<Value[][]> => {
+        const table = await connection.query(sql);
+        const vectors = table.schema.fields.map(({ name }, index) => ({ name, vector: table.getChildAt(index) }));
+        return Array.from({ length: table.numRows }, (_, row) =>
+            vectors.map(({ name, vector }) => value(vector?.get(row), name)),
         );
-        return { columns, rows };
     };
-    let mounts = 0;
-    const files = async (contents: Record<string, Uint8Array | string>): Promise<string[]> => {
-        const path = `/mnt/external/files${mounts++}`;
-        const blobs = Object.entries(contents).map(([name, content]) => [name, new Blob([content as BlobPart])]);
-        await database.mount(new hyper.MemoryDirectory({ files: Object.fromEntries(blobs) }), { path });
-        return Object.keys(contents).map(name => `${path}/${name}`);
-    };
-    const context: HyperTestContext = { sql, files, server, assert, assertEqual };
-    for (const test of tests) {
-        const module: { default(context: HyperTestContext): void } = await import(
-            /* @vite-ignore */ new URL(test, base).href
-        );
-        module.default(context);
+    const variables: Record<string, string> = { files: FILES };
+    if (server) Object.assign(variables, { server, server_port: new URL(server).port });
+    for (const path of tests) {
+        const name = path.replace(/^tests\/\d+\//, '');
+        const text = substitute(await (await load(path)).text(), variables);
+        let records: SqlTest[];
+        try {
+            records = parseSqlTests(text);
+        } catch (error) {
+            throw new Error(`${name}: ${(error as Error).message}`);
+        }
+        for (const record of records) {
+            it(`${name}:${record.line}`, () => runSqlTest(record, query));
+        }
     }
 });

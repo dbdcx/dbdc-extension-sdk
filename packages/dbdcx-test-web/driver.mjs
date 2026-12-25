@@ -43,7 +43,16 @@ if (hyper) {
 /// The file of a path in the site that is outside the bundle; undefined if it is in the bundle.
 const outside = name => files.get(name);
 const tests = (process.env.DBDCX_TESTS ?? '').split(' ').filter(Boolean);
-tests.forEach((test, index) => files.set(`tests/${index}.mjs`, test));
+// With their names, by which SQL tests are reported
+tests.forEach((test, index) => files.set(`tests/${index}/${basename(test)}`, test));
+// What SQL tests read
+const fixtures = new Map();
+for (const file of (process.env.DBDCX_FILES ?? '').split(' ').filter(Boolean)) {
+    const name = basename(file);
+    if (fixtures.has(name)) throw new Error(`two files of the tests are named ${name}`);
+    fixtures.set(name, file);
+    files.set(`files/${name}`, file);
+}
 
 /// Starts the server of the tests: its process and its URL.
 async function startServer(executable) {
@@ -65,7 +74,7 @@ const server = createServer((request, response) => {
     if (name === 'tests.json') {
         response.writeHead(200, { 'Content-Type': 'application/json', ...isolation });
         const modules = [...files.keys()].filter(file => file.startsWith('tests/'));
-        response.end(JSON.stringify({ tests: modules, server: testServer?.url ?? null }));
+        response.end(JSON.stringify({ tests: modules, files: [...fixtures.keys()], server: testServer?.url ?? null }));
         return;
     }
     const external = outside(name);

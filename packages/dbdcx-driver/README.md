@@ -71,31 +71,55 @@ Output callbacks see result batches after the query finishes. An error stops del
 Use Wasmtime for LLDB, sequential-only files, changing files between planning and execution, and exact batch sizes.
 On Hyper, progress, source byte counts and live handles stay zero, and guest logs stay empty.
 
-## Test SQL in Hyper
+## Test SQL In Hyper
 
 An extension's own repository should also test how SQL uses it, with `dbdcx_hyper_test`. It installs the extension in
-the pinned Hyper Wasm with `installExtension`, as an application does, and runs the statements of a JavaScript module.
+the pinned Hyper Wasm with `installExtension`, as an application does, and runs files of SQL with the expected results.
 The targets, one per browser and Chromium by default, are part of `bazel test //...`.
 
 ```starlark
 dbdcx_hyper_test(
     name = "hyper_test",
-    srcs = ["tests/hyper.mjs"],
+    srcs = glob(["tests/hyper/*.test"]),
     extension = ":greetings",
 )
 ```
 
-```js
-export default ({ sql, assertEqual }) => {
-    it('greets', async () => {
-        const { rows } = await sql("SELECT hello(word) FROM words('Ada Grace') ORDER BY word");
-        assertEqual(rows, [['Hello, Ada!'], ['Hello, Grace!']], 'the greetings');
-    });
-};
+The files use a part of the format of Hyper's own `.test` files, so Hyper's test runner reads them the same way.
+An empty line ends a record, and comments go between records.
+
+```text
+# Greets each word
+query N rowsort
+SELECT hello(word) FROM words('Ada Grace')
+----
+Hello, Ada!
+Hello, Grace!
+
+query tsv NN
+SELECT word, length(word) FROM words('Ada') ORDER BY word
+----
+Ada	3
+
+# Words may not have digits
+statement error 22000 user
+SELECT hello(word) FROM words('R2D2')
 ```
 
-[HyperTestContext](../dbdcx-test-web/src/hyper_tests.ts) also mounts files and names the `server` of the test. Errors
-of Hyper do not have the message of the extension, so test messages on the other hosts.
+- `query <signature>` compares the results after `----`, one value per line, row after row. The signature has a letter
+  per column that says how to render its values. It does not check their type:
+  - `N`: as they are. The default choice.
+  - `I`: numbers as the nearest integer, with halves away from zero, for results that are not exact.
+- `query tsv <signature>` has one line per row instead, with tabs between the values. Use it for several columns.
+- `rowsort` after the signature sorts the rows of the query as text, so 10 comes before 9. Write them in that order.
+- NULL is `NULL` and an empty text `(empty)`. Cast dates, numerics and lists to text.
+- `statement ok` only has to run. `statement error <SQLSTATE> <source>` has to fail like that. Both are optional, but
+  without the SQLSTATE the test also passes if the SQL has a mistake. Hyper fails with `22000 user` if a scalar function
+  fails, and with `42P13 user` if a table function fails before it has its columns. It leaves out the messages of
+  extensions, so test those on the other hosts.
+- `${files}` is the folder of the files in `data`, for external sources. `${server}` is the URL of the `server`, the
+  only origin that the extension can send requests to, and `${server_port}` its port.
+- All statements of a target share one connection, in the order of `srcs`.
 
 ## Test against an HTTP server
 

@@ -104,15 +104,15 @@ def dbdcx_browser_test(name, extension, srcs, server = None, browsers = ["chromi
 
     _extension_test(name, extension, srcs, server, browsers, tags, _EXTENSION_TESTS, "extension_tests.html")
 
-def dbdcx_hyper_test(name, extension, srcs, server = None, browsers = ["chromium"], tags = []):
+def dbdcx_hyper_test(name, extension, srcs, data = [], server = None, browsers = ["chromium"], tags = []):
     """SQL tests of an extension in Hyper, with the hyperdb-wasm of the SDK, one test `<name>_<browser>` per browser.
 
     Args:
         name: The prefix of the names of the tests
         extension: The extension, e.g. of `dbdcx_rust`
-        srcs: The tests: JavaScript modules whose default export gets the `HyperTestContext` of
-            packages/dbdcx-test-web/src/hyper_tests.ts and defines tests with Mocha
-        server: An executable that the extension sends requests to, as for `dbdcx_browser_test`
+        srcs: The tests: files with SQL and its results, like those of Hyper (packages/dbdcx-driver/README.md, Test SQL In Hyper)
+        data: Files that the SQL reads as `${files}/<name>`, without their folders
+        server: An executable that the extension sends requests to, as for `dbdcx_browser_test`: `${server}` in the SQL
         browsers: The browsers: chromium, firefox, webkit
         tags: The tags of the tests
     """
@@ -125,8 +125,11 @@ def dbdcx_hyper_test(name, extension, srcs, server = None, browsers = ["chromium
         tags,
         _HYPER_TESTS,
         "hyper_tests.html",
-        paths = {"DBDCX_HYPER": "$(rootpath {})".format(_HYPER)},
-        data = [_HYPER, _HYPER_RUNTIME],
+        paths = {
+            "DBDCX_FILES": " ".join(["$(rootpaths {})".format(file) for file in data]),
+            "DBDCX_HYPER": "$(rootpath {})".format(_HYPER),
+        },
+        data = data + [_HYPER, _HYPER_RUNTIME],
     )
 
 def _extension_test(name, extension, srcs, server, browsers, tags, site, page, paths = {}, data = []):
