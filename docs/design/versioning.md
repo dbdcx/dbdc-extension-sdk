@@ -15,6 +15,11 @@ version, and how JavaScript hosts run every version with `@dbdcx/loader`.
   `//packages/dbdcx-loader-contract:contract_test` fails if `spec/current/` has the version of a release but differs
   from its copy. Doc comments are left out of the comparison, and so are the comments and the spacing of the schemas,
   so fixing docs needs no new version. The failure lists the lines that changed.
+- **The manifest can grow.** The one change that a released version allows is a new optional field at the end of a table
+  of the manifest, e.g. the `description` of a parameter in 0.3.0. Older readers skip it, newer ones take a file without
+  it, and no call depends on it, so a new version would only keep extensions from hosts that could run them. The field
+  goes into `spec/current/` and the contract documents of the version; `spec/released/<version>/` stays as it was
+  released. The test allows nothing else: no required field, none before another one, and none in the metadata of calls.
 - **The next version is a draft.** The first change after a release makes `spec/current/` `<next>-draft`, e.g.
   `0.4.0-draft`, in both packages, and a release removes the suffix. A draft can still change without a new name, so
   nothing that stays depends on one: the registry rejects extensions of drafts (Checking Extensions), and releases of

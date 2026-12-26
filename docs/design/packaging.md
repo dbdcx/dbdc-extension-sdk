@@ -65,9 +65,11 @@ functions:
     parameters:
       - name: source
         kind: external_source
+        description: The file, e.g. 's3://bucket/report.xlsx'.
       - name: sheet
         type: varchar
         optional: true
+        description: The name of the sheet. Without it, the first sheet of the file.
 
   - name: cell_values
     kind: scalar
@@ -96,6 +98,9 @@ A function declares its signature, which the host registers without running the 
   `table_reference` or `external_source`. Table inputs are numbered in their order.
 - A scalar parameter has a `type`. It can be `optional`, after the parameters that are not: a call may leave it out,
   and the function then gets NULL, a constant in the metadata. Defaults are up to the extension.
+- A parameter can have a `description`, which hosts show in completions and the hub on the page of the extension. It says
+  what the name and the type do not: the meaning, the unit or the values that it takes, and for an optional parameter
+  what a call gets that leaves it out.
 - `returns`: the type of the result of a scalar function. A table function has none: its planner describes the output
   of every call.
 

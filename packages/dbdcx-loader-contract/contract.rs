@@ -522,8 +522,8 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A released version is frozen: spec/current/ either is one, without changes but to its docs, or a draft of the
-    /// next.
+    /// A released version is frozen: spec/current/ either is one, without changes but to its docs and new optional
+    /// fields of the manifest, or a draft of the next.
     #[test]
     fn current_is_released_or_a_draft() -> Result<()> {
         let current = current()?;
@@ -531,7 +531,8 @@ mod tests {
         let released = released()?;
         match released.iter().find(|(released, _)| *released == version) {
             Some((_, contract)) => {
-                let (now, frozen) = (current.frozen()?, contract.frozen()?);
+                let frozen = contract.frozen()?;
+                let now = without_new_manifest_fields(&current.frozen()?, &frozen);
                 assert!(
                     now == frozen,
                     "spec/current/ changes contract {version}, which is released: make it {}{DRAFT}\n{}",
@@ -647,6 +648,51 @@ mod tests {
             compatible("dbdcx:runtime/tasks@0.2.0"),
             compatible("dbdcx:runtime/tasks@0.1.0")
         );
+    }
+
+    /// The contract without the fields that it adds at the end of tables of the manifest, which older readers skip. A
+    /// field that is required, or before another one, stays and is a change.
+    fn without_new_manifest_fields(now: &str, frozen: &str) -> String {
+        let mut frozen = frozen.lines().peekable();
+        let mut manifest = false;
+        let mut kept = Vec::new();
+        for line in now.lines() {
+            match line {
+                "namespace dbdcx.runtime;" => manifest = true,
+                "root_type Manifest;" => manifest = false,
+                _ => {}
+            }
+            let optional_field = line.contains(": ") && line.ends_with(';') && !line.contains('(');
+            if manifest && optional_field && frozen.peek() == Some(&"}") {
+                continue;
+            }
+            if frozen.peek() == Some(&line) {
+                frozen.next();
+            }
+            kept.push(line);
+        }
+        kept.join("\n")
+    }
+
+    #[test]
+    fn only_optional_fields_at_the_end_extend_a_released_manifest() {
+        let schema = |parameter: &str, setting: &str| {
+            format!(
+                "namespace dbdcx.runtime;\ntable Parameter {{\nname: string;\n{parameter}}}\nroot_type Manifest;\n\
+                 table Setting {{\nvalue: string;\n{setting}}}"
+            )
+        };
+        let frozen = schema("", "");
+        let extends = |now: &str| without_new_manifest_fields(now, &frozen) == frozen;
+        assert!(extends(&frozen));
+        assert!(extends(&schema("description: string;\nunit: string;\n", "")));
+        assert!(!extends(&schema("description: string (required);\n", "")));
+        assert!(!extends(&schema("", "description: string;\n")));
+        assert!(!extends(
+            &frozen.replace("name: string;", "unit: string;\nname: string;")
+        ));
+        assert!(!extends(&frozen.replace("name: string;", "name: [ubyte];")));
+        assert!(!extends(&frozen.replace("name: string;\n", "")));
     }
 
     /// The lines that only one text has, `-` for the first and `+` for the second.

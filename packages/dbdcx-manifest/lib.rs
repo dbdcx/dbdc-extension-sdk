@@ -262,6 +262,9 @@ impl Function {
             if !names.insert(&parameter.name) {
                 problems.push(format!("{what} is declared twice"));
             }
+            if let Some(description) = &parameter.description {
+                text(problems, &format!("the description of {what}"), description);
+            }
             match (&parameter.kind, &parameter.data_type) {
                 (Argument::Scalar, Some(data_type)) => data_type.check(problems, &format!("the type of {what}")),
                 (Argument::Scalar, None) => problems.push(format!("{what} is scalar, but has no type")),
@@ -304,6 +307,9 @@ pub struct Parameter {
     /// Whether a call may leave it out, and gets NULL: only scalar parameters, after the others
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// What it means, for users
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// What a parameter takes: the kind of its argument in the metadata of a call (functions contract, Metadata).
@@ -643,6 +649,9 @@ impl Manifest {
         manifest.description = tidy(&manifest.description);
         for function in &mut manifest.functions {
             function.description = tidy(&function.description);
+            for parameter in &mut function.parameters {
+                parameter.description = parameter.description.as_deref().map(tidy);
+            }
         }
         for example in &mut manifest.examples {
             example.description = tidy(&example.description);
@@ -794,6 +803,7 @@ impl Manifest {
                     None => None,
                 };
                 table.optional = parameter.optional;
+                table.description = parameter.description.clone();
                 parameters.push(table);
             }
             declaration.parameters = Some(parameters);
@@ -848,6 +858,7 @@ impl Manifest {
                         None => None,
                     },
                     optional: parameter.optional,
+                    description: parameter.description,
                     name: parameter_name,
                 });
             }
@@ -1275,6 +1286,9 @@ functions:
       - name: sheet
         type: varchar
         optional: true
+        description: >
+          The name of the sheet.
+          Without it, the first one.
       - name: range
         type: {name: varchar, length: 20}
         optional: true
@@ -1606,6 +1620,26 @@ examples:
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(Type::decode(&data_type.encode("x")?, "x")?, data_type);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn parameters_have_descriptions() -> Result<()> {
+        let manifest = parse(MANIFEST)?;
+        let parameters = &manifest.functions[0].parameters;
+        let sheet = "The name of the sheet. Without it, the first one.";
+        assert_eq!(parameters[1].description.as_deref(), Some(sheet));
+        assert_eq!(parameters[2].description, None);
+        assert_eq!(Manifest::decode(&manifest.encode("0.3.0")?)?.0, manifest);
+        let printed = serde_json::to_value(&manifest)?;
+        assert_eq!(printed["functions"][0]["parameters"][1]["description"], sheet);
+        assert_eq!(printed["functions"][0]["parameters"][2].get("description"), None);
+        let empty = MANIFEST.replace("type: integer", "type: integer\n        description: ''");
+        let error = format!("{:#}", parse(&empty).unwrap_err());
+        assert!(
+            error.contains("the description of parameter column of scalar function cell is not 1 to 1000"),
+            "{error}"
+        );
         Ok(())
     }
 

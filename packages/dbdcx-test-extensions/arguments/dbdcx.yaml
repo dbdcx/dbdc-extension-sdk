@@ -24,4 +24,5 @@ functions:
       - name: suffix
         type: varchar
         optional: true
+        description: What follows the text. Without it, nothing.
     returns: varchar

@@ -58,6 +58,10 @@ table Parameter {
     /// Whether a call may leave it out; the host then passes NULL, a constant argument with its value in the metadata.
     /// Only scalar parameters, after every parameter that is not optional.
     optional: bool;
+    /// What the parameter means, for users: its unit or the values that it takes, and what a call gets that leaves it
+    /// out. Absent if the extension does not describe it, and in files from before the field, which was added to 0.3.0
+    /// after its release.
+    description: string;
 }
 
 /// A function that the extension implements, which the host registers (functions contract, Declarations).
