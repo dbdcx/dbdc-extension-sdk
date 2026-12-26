@@ -1,8 +1,8 @@
 # Overview
 
 dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar and table functions today, further capabilities
-later. An extension is one WebAssembly component that native engines and browsers run. Its functions return one task
-after the other, and the host decides how many workers each gets, on one thread or on many.
+later. An extension is one WebAssembly component that native engines and browsers run. Its functions submit work,
+and the host decides how many workers run each submission, on one thread or on many.
 
 ## An Extension
 
@@ -43,11 +43,11 @@ struct RemoteQuery {
         co_return co_await Description::from_fields({{"value", NANOARROW_TYPE_INT64, false}});
     }
 
-    /// While the query runs: submits the query, and schedules a task for the parts of its result
-    static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
+    /// While the query runs: submits the query and hands its result parts to workers
+    static WorkGenerator run(const Metadata& metadata, RunContext& cx) {
         auto sql = co_await metadata.string_argument(0);
-        auto urls = co_await scheduler.http({.method = "POST", .url = "https://example.dbdc.dev/queries", .body = sql});
-        co_yield Task(process_parts).consumes_morsels(download_parts, urls.body).produces_output();  // one URL per line
+        auto urls = co_await cx.http({.method = "POST", .url = "https://example.dbdc.dev/queries", .body = sql});
+        co_yield TableWork(process_parts).consumes_morsels(download_parts, urls.body).produces_output();  // one URL per line
     }
 };
 
@@ -60,7 +60,7 @@ The same in Rust:
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::{DataType, Field, Schema};
-use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, Scheduler, Task, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, RunContext, TableWork, Worker};
 use dbdcx::runtime::http::Request;
 use dbdcx::runtime::logging::{Level, log};
 
@@ -73,17 +73,17 @@ impl Function for RemoteQuery {
         Description::from_schema(&Schema::new(vec![Field::new("value", DataType::Int64, false)]))
     }
 
-    /// While the query runs: submits the query, and schedules a task for the parts of its result
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    /// While the query runs: submits the query and hands its result parts to workers
+    async fn run(metadata: &Metadata, cx: &mut RunContext) -> Result<(), Error> {
         let query = Request {
             method: "POST".into(),
             url: "https://example.dbdc.dev/queries".into(),
             body: metadata.string_argument(0)?.into_bytes(),
             ..Request::default()
         };
-        let urls = scheduler.http(query).await?.body; // one URL per line
-        let task = Task::new(process_parts).consumes_morsels(download_parts, urls).produces_output();
-        scheduler.schedule_task(task).await?;
+        let urls = cx.http(query).await?.body; // one URL per line
+        let work = TableWork::new(process_parts).consumes_morsels(download_parts, urls).produces_output();
+        cx.yield_work(work).await?;
         Ok(())
     }
 }
@@ -138,15 +138,15 @@ Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tp
 
 ## How A Table Function Runs
 
-The host calls two functions of the extension: `describe` while it plans the query, and then `run`, which returns one
-task after the other. For an author, that is a generator. A join of two inputs, in pseudocode:
+The host calls two functions of the extension: `describe` while it plans the query, and then `run`, which submits
+work and waits for its results before submitting more. A join of two inputs, in pseudocode:
 
 ```python
 def run(metadata):
-    build = Task(collect, consumes_input=1)
+    build = TableWork(collect, consumes_input=1)
     yield build                                          # any number of workers, until input 1 ends
     table = build_hash_table(build.results)              # alone
-    yield Task(probe, consumes_input=0, constant_state=table, produces_output=True)  # any number again
+    yield TableWork(probe, consumes_input=0, constant_state=table, produces_output=True)  # any number again
 
 async def collect(state, worker):
     rows = []
@@ -161,13 +161,13 @@ async def probe(table, worker):
 
 - **Nothing blocks.** What waits, e.g. for HTTP or a batch, returns to the host, which resumes it later. Until then it
   holds no thread.
-- **The host decides the parallelism.** It can let more workers join a task, or take them back, while the task runs. On
+- **The host decides the parallelism.** It can let more workers join or take them back while the work runs. On
   a single thread, one worker does everything.
 - **Data go in as morsels and come out as results.** A worker asks the host for each batch, and the host takes the
   output from what it returns. A worker in the pipeline of its input works like an operator.
-- **Morsels can be generated.** The morsels of a task can come from a morsel generator, which runs while the workers
+- **Morsels can be generated.** Morsels can come from a morsel generator, which runs while the workers
   do, e.g. starts downloads and hands each over as it begins, while workers decode the ones before.
-- **Scalar functions** have the same shape: one task, whose workers answer each batch of arguments with one column.
+- **Scalar functions** submit one `ScalarWork`, whose workers answer each batch of arguments with one column.
 
 ### Query Federation
 

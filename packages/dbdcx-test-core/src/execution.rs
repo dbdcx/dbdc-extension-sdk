@@ -1,5 +1,5 @@
-//! The host side of `dbdcx:runtime/tasks` and `dbdcx:functions/execution`, for one call at a time: the task that runs, its
-//! work, and what the executor, the workers and the morsel generator returned, until the scheduler does it.
+//! The host side of `dbdcx:runtime/work` and `dbdcx:functions/execution`, for one call at a time: the submitted work,
+//! its morsels, and what the executor, workers and morsel generator returned.
 //!
 //! Everything that a host may have to wait for is pending until the scheduler did it between two calls. So an extension
 //! that does not wait fails here, although the host could answer at once. A mistake of the extension is an error, which
@@ -25,20 +25,20 @@ pub struct MorselGenerator {
     pub state: Vec<u8>,
 }
 
-/// What the workers of a task share, with copies of the bytes.
+/// Where the workers get their morsels.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Work {
+pub enum MorselSource {
     Once,
     Morsels(MorselGenerator),
     Input(u32),
 }
 
-/// A task that the executor returned.
+/// Work that the executor submitted.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Task {
+pub struct Work {
     pub body: u32,
     pub state: Vec<u8>,
-    pub work: Work,
+    pub morsel_source: MorselSource,
     /// Whether the workers produce output
     pub produces_output: bool,
     /// 0 for any number
@@ -56,7 +56,7 @@ pub struct NewWorker {
 /// What the function may do.
 #[derive(Clone, Debug, Default)]
 pub enum Phase {
-    /// There are no tasks
+    /// The executor has not submitted any work.
     #[default]
     Planning,
     Running {
@@ -70,13 +70,13 @@ pub enum Phase {
 struct InputState {
     input: Input,
     batches: VecDeque<Vec<u8>>,
-    /// Whether a task reads it, or did
+    /// Whether a submission reads this input, or has already read it
     read: bool,
     /// Whether a worker got its end
     ended: bool,
 }
 
-/// The morsels of a task, from its generator.
+/// Morsels from a generator.
 struct Generated {
     /// The generator until it is started, then its number
     generator: Result<Caller, MorselGenerator>,
@@ -85,7 +85,7 @@ struct Generated {
     ended: bool,
 }
 
-/// The work that is left of a task.
+/// Morsels left for the current submission.
 enum Left {
     Once,
     Morsels(Generated),
@@ -93,8 +93,8 @@ enum Left {
     Input(usize),
 }
 
-/// The task that runs.
-struct RunningTask {
+/// The work that runs.
+struct RunningWork {
     body: u32,
     state: Arc<[u8]>,
     left: Left,
@@ -120,14 +120,14 @@ struct CallerState {
     given: Option<Option<Vec<u8>>>,
 }
 
-/// The functions of `tasks` and `execution` for a call.
+/// The functions of `work` and `execution` for a call.
 #[derive(Default)]
 pub struct ExecutionTable {
     scalar: bool,
     running: bool,
     inputs: Vec<InputState>,
-    task: Option<RunningTask>,
-    /// The results of the last task, for the executor
+    work: Option<RunningWork>,
+    /// The results of the last work, for the executor
     results: VecDeque<Vec<u8>>,
     callers: BTreeMap<Caller, CallerState>,
     last_caller: Caller,
@@ -157,29 +157,29 @@ impl ExecutionTable {
         }
     }
 
-    /// Begins a task.
-    pub fn schedule(&mut self, task: Task) -> Result<()> {
-        let mut most = match task.max_workers {
+    /// Starts a submission.
+    pub fn schedule(&mut self, work: Work) -> Result<()> {
+        let mut most = match work.max_workers {
             0 => usize::MAX,
             workers => workers as usize,
         };
-        let left = match task.work {
-            Work::Once => {
+        let left = match work.morsel_source {
+            MorselSource::Once => {
                 most = 1;
                 Left::Once
             }
-            Work::Morsels(generator) => Left::Morsels(Generated {
+            MorselSource::Morsels(generator) => Left::Morsels(Generated {
                 generator: Err(generator),
                 morsels: VecDeque::new(),
                 ended: false,
             }),
-            Work::Input(input) => {
+            MorselSource::Input(input) => {
                 let index = input as usize;
                 let Some(state) = self.inputs.get(index) else {
                     return mistake(format!("the function has no input {input}"));
                 };
                 if state.read {
-                    return mistake(format!("a task read input {input} already"));
+                    return mistake(format!("input {input} was already assigned to earlier work"));
                 }
                 if !state.input.breaking {
                     self.check_breaking("read a pipelined input")?;
@@ -190,18 +190,18 @@ impl ExecutionTable {
                 Left::Input(index)
             }
         };
-        if task.produces_output {
+        if work.produces_output {
             self.check_breaking("produce output")?;
         }
         if let Left::Input(index) = left {
             self.inputs[index].read = true;
         }
         self.results.clear();
-        self.task = Some(RunningTask {
-            body: task.body,
-            state: task.state.into(),
+        self.work = Some(RunningWork {
+            body: work.body,
+            state: work.state.into(),
             left,
-            output: task.produces_output,
+            output: work.produces_output,
             most,
             started: 0,
             active: 0,
@@ -210,10 +210,10 @@ impl ExecutionTable {
         Ok(())
     }
 
-    /// Whether the task has work that nobody took.
-    fn has_work(&self, task: &RunningTask) -> bool {
-        match &task.left {
-            Left::Once => task.started == 0,
+    /// Whether there is more for a worker to do.
+    fn has_work(&self, work: &RunningWork) -> bool {
+        match &work.left {
+            Left::Once => work.started == 0,
             Left::Morsels(generated) => !generated.ended || !generated.morsels.is_empty(),
             Left::Input(input) => self.inputs.get(*input).is_some_and(|input| !input.batches.is_empty()),
         }
@@ -229,40 +229,40 @@ impl ExecutionTable {
         self.callers.values().filter(|state| state.waits).count()
     }
 
-    /// Whether another worker would have something to do: work that nobody took and no worker waits for.
-    fn wants_worker(&self, task: &RunningTask) -> bool {
-        match &task.left {
+    /// Whether another worker would have something to do: morsels that nobody took and no worker waits for.
+    fn wants_worker(&self, work: &RunningWork) -> bool {
+        match &work.left {
             Left::Morsels(generated) => {
                 generated.morsels.len() > self.waiting() || (!generated.ended && self.waiting() == 0)
             }
-            _ => self.has_work(task),
+            _ => self.has_work(work),
         }
     }
 
-    /// Lets another worker join the task, if there is something to do for it. A task has at least one worker, also without
-    /// work.
+    /// Lets another worker join if there is something for it to do. A submission has at least one worker, even
+    /// without morsels.
     pub fn join(&mut self) -> Option<NewWorker> {
-        let task = self.task.as_ref()?;
-        if task.active >= task.most || (task.started > 0 && !self.wants_worker(task)) {
+        let work = self.work.as_ref()?;
+        if work.active >= work.most || (work.started > 0 && !self.wants_worker(work)) {
             return None;
         }
         let caller = self.next_caller();
-        let task = self.task.as_mut()?;
-        (task.started, task.active) = (task.started + 1, task.active + 1);
+        let work = self.work.as_mut()?;
+        (work.started, work.active) = (work.started + 1, work.active + 1);
         Some(NewWorker {
             caller,
-            body: task.body,
-            state: task.state.clone(),
+            body: work.body,
+            state: work.state.clone(),
         })
     }
 
-    /// The morsel generator of the task, once.
+    /// The morsel generator of the work, once.
     pub fn start_generator(&mut self) -> Option<NewWorker> {
         let caller = self.last_caller + 1;
-        let Some(RunningTask {
+        let Some(RunningWork {
             left: Left::Morsels(generated),
             ..
-        }) = &mut self.task
+        }) = &mut self.work
         else {
             return None;
         };
@@ -276,13 +276,13 @@ impl ExecutionTable {
         })
     }
 
-    /// Whether this is the morsel generator of the task.
+    /// Whether this is the morsel generator of the work.
     pub fn is_generator(&self, caller: Caller) -> bool {
-        matches!(&self.task, Some(RunningTask { left: Left::Morsels(generated), .. }) if generated.generator == Ok(caller))
+        matches!(&self.work, Some(RunningWork { left: Left::Morsels(generated), .. }) if generated.generator == Ok(caller))
     }
 
     fn generated_by(&mut self, caller: Caller) -> Option<&mut Generated> {
-        match &mut self.task.as_mut()?.left {
+        match &mut self.work.as_mut()?.left {
             Left::Morsels(generated) if generated.generator == Ok(caller) => Some(generated),
             _ => None,
         }
@@ -291,10 +291,10 @@ impl ExecutionTable {
     /// Whether the generator should produce another morsel: workers wait for more than there are, or there are fewer
     /// than `ahead` besides.
     pub fn wants_morsel(&self, ahead: usize) -> bool {
-        let Some(RunningTask {
+        let Some(RunningWork {
             left: Left::Morsels(generated),
             ..
-        }) = &self.task
+        }) = &self.work
         else {
             return false;
         };
@@ -305,7 +305,7 @@ impl ExecutionTable {
     pub fn generated(&mut self, caller: Caller, morsel: Vec<u8>) -> Result<()> {
         match self.generated_by(caller) {
             Some(generated) => generated.morsels.push_back(morsel),
-            None => return mistake("only the morsel generator of the task generates morsels"),
+            None => return mistake("only the morsel generator of the work generates morsels"),
         }
         Ok(())
     }
@@ -317,27 +317,27 @@ impl ExecutionTable {
             return Ok(());
         }
         let state = self.callers.remove(&caller).unwrap_or_default();
-        let Some(task) = &mut self.task else {
-            return mistake("there is no task");
+        let Some(work) = &mut self.work else {
+            return mistake("there is no work");
         };
-        if !state.ended && !matches!(task.left, Left::Once) {
+        if !state.ended && !matches!(work.left, Left::Once) {
             return mistake("a worker is done before it got the end of its work");
         }
         if state.owes {
             return mistake("the scalar function did not answer every batch");
         }
-        task.active -= 1;
-        task.results.push(result.unwrap_or_default());
+        work.active -= 1;
+        work.results.push(result.unwrap_or_default());
         Ok(())
     }
 
-    /// Whether the task is finished: then the executor goes on, and takes the results of the workers.
-    pub fn finish_task(&mut self) -> bool {
-        let finished = |task: &RunningTask| task.started > 0 && task.active == 0 && !self.has_work(task);
-        if !self.task.as_ref().is_some_and(finished) {
+    /// Whether the work is finished: then the executor goes on, and takes the results of the workers.
+    pub fn finish_work(&mut self) -> bool {
+        let finished = |work: &RunningWork| work.started > 0 && work.active == 0 && !self.has_work(work);
+        if !self.work.as_ref().is_some_and(finished) {
             return false;
         }
-        self.results = self.task.take().map(|task| task.results).unwrap_or_default().into();
+        self.results = self.work.take().map(|work| work.results).unwrap_or_default().into();
         true
     }
 
@@ -348,11 +348,11 @@ impl ExecutionTable {
 
     /// Checks what a call returned besides its end: its output, and what it waits for.
     pub fn returned(&mut self, caller: Caller, waits: &[Wait], output: Option<&[u8]>) -> Result<()> {
-        let worker = caller != MAIN && self.task.is_some() && !self.is_generator(caller);
+        let worker = caller != MAIN && self.work.is_some() && !self.is_generator(caller);
         if output.is_some() {
-            match &self.task {
-                Some(task) if worker && task.output => {}
-                _ => return mistake("only the workers of a task that produces output give it"),
+            match &self.work {
+                Some(work) if worker && work.output => {}
+                _ => return mistake("only workers whose work produces output may emit it"),
             }
             let scalar = self.scalar;
             let state = self.state(caller);
@@ -364,8 +364,8 @@ impl ExecutionTable {
             if !worker {
                 return mistake("only workers wait for morsels");
             }
-            if matches!(self.task.as_ref().map(|task| &task.left), Some(Left::Once)) {
-                return mistake("a worker waits for a morsel, but its task has none");
+            if matches!(self.work.as_ref().map(|work| &work.left), Some(Left::Once)) {
+                return mistake("a worker waits for a morsel, but its work has none");
             }
             let state = self.state(caller);
             if state.ended {
@@ -386,7 +386,7 @@ impl ExecutionTable {
             return false;
         };
         most.is_some_and(|most| state.got >= most)
-            || match self.task.as_ref().map(|task| &task.left) {
+            || match self.work.as_ref().map(|work| &work.left) {
                 Some(Left::Morsels(generated)) => generated.ended || !generated.morsels.is_empty(),
                 Some(Left::Input(_)) => true,
                 _ => false,
@@ -404,7 +404,7 @@ impl ExecutionTable {
             return None;
         }
         let state = self.callers.get(&worker)?;
-        let morsel = match &mut self.task.as_mut()?.left {
+        let morsel = match &mut self.work.as_mut()?.left {
             _ if most.is_some_and(|most| state.got >= most) => None,
             Left::Once => return None,
             Left::Morsels(generated) => generated.morsels.pop_front(),
@@ -456,14 +456,14 @@ impl ExecutionTable {
         }
     }
 
-    /// `tasks.produce-morsel() -> morsel-state`
+    /// `work.produce-morsel() -> morsel-state`
     pub fn produce_morsel(&mut self, caller: Caller) -> Result<MorselState> {
-        let worker = caller != MAIN && self.task.is_some() && !self.is_generator(caller);
+        let worker = caller != MAIN && self.work.is_some() && !self.is_generator(caller);
         if !worker {
             return mistake("produce-morsel is only for workers");
         }
-        if matches!(self.task.as_ref().map(|task| &task.left), Some(Left::Once)) {
-            return mistake("produce-morsel does not fit the work of the task");
+        if matches!(self.work.as_ref().map(|work| &work.left), Some(Left::Once)) {
+            return mistake("produce-morsel requires a morsel source");
         }
         Ok(match self.state(caller).given.take() {
             None => MorselState::Pending,
@@ -472,7 +472,7 @@ impl ExecutionTable {
         })
     }
 
-    /// `tasks.take-result() -> option<list<u8>>`
+    /// `work.take-result() -> option<list<u8>>`
     pub fn take_result(&mut self, caller: Caller) -> Result<Option<Vec<u8>>> {
         if caller != MAIN {
             return mistake("take-result is only for the executor");
@@ -498,8 +498,8 @@ mod tests {
         table: ExecutionTable,
     }
 
-    fn generated() -> Work {
-        Work::Morsels(MorselGenerator {
+    fn generated() -> MorselSource {
+        MorselSource::Morsels(MorselGenerator {
             body: 6,
             state: vec![3],
         })
@@ -519,11 +519,11 @@ mod tests {
             Self { table }
         }
 
-        fn schedule(&mut self, work: Work, output: bool, max_workers: u32) -> Result<()> {
-            self.table.schedule(Task {
+        fn schedule(&mut self, morsel_source: MorselSource, output: bool, max_workers: u32) -> Result<()> {
+            self.table.schedule(Work {
                 body: 5,
                 state: vec![1, 2],
-                work,
+                morsel_source,
                 produces_output: output,
                 max_workers,
             })
@@ -553,7 +553,7 @@ mod tests {
             Ok(Some(self.table.produce_morsel(worker)? != MorselState::End))
         }
 
-        /// Reads the input of the task to its end; returns the number of batches.
+        /// Reads the input of the work to its end; returns the number of batches.
         fn read(&mut self, worker: Caller) -> Result<usize> {
             let mut batches = 0;
             while self.take(worker, None)? == Some(true) {
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn workers_get_what_the_generator_produced() {
         let mut host = Host::new(false, &[]);
-        assert_eq!(host.table.join(), None, "no task");
+        assert_eq!(host.table.join(), None, "no work");
         host.schedule(generated(), false, 0).unwrap();
         let generator = host.generate(&[]);
         assert_eq!(host.table.start_generator(), None, "it is started once");
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(host.table.produce_morsel(second), Ok(MorselState::End));
         assert_eq!(host.table.join(), None, "nothing is left for a third");
         host.table.leave(second, Some(vec![2])).unwrap();
-        assert!(host.table.finish_task());
+        assert!(host.table.finish_work());
         assert!(message(host.table.take_result(second)).contains("only for the executor"));
         assert_eq!(host.table.take_result(MAIN), Ok(Some(vec![1])));
         assert_eq!(host.table.take_result(MAIN), Ok(Some(vec![2])));
@@ -610,36 +610,40 @@ mod tests {
     }
 
     #[test]
-    fn the_task_limits_its_workers() {
-        // (the work, the limit of the task, its workers)
-        for (work, limit, workers) in [(generated(), 2, 2), (Work::Once, 0, 1), (Work::Input(0), 0, 1)] {
+    fn the_submission_limits_its_workers() {
+        // (morsel source, worker limit, workers)
+        for (morsel_source, limit, workers) in [
+            (generated(), 2, 2),
+            (MorselSource::Once, 0, 1),
+            (MorselSource::Input(0), 0, 1),
+        ] {
             let mut host = Host::new(false, &[(true, true, 3)]);
-            host.schedule(work, false, limit).unwrap();
+            host.schedule(morsel_source, false, limit).unwrap();
             let joined = std::iter::from_fn(|| host.table.join()).count();
             assert_eq!(joined, workers);
         }
     }
 
     #[test]
-    fn a_task_without_work_has_one_worker() {
+    fn work_without_morsels_has_one_worker() {
         let mut host = Host::new(false, &[]);
         host.schedule(generated(), false, 0).unwrap();
         let generator = host.generate(&[]);
         host.table.leave(generator, None).unwrap();
-        assert!(!host.table.finish_task());
+        assert!(!host.table.finish_work());
         let worker = host.join();
         assert_eq!(host.table.join(), None);
         assert_eq!(host.take(worker, None), Ok(Some(false)));
         host.table.leave(worker, None).unwrap();
-        assert!(host.table.finish_task());
+        assert!(host.table.finish_work());
         assert_eq!(host.table.take_result(MAIN), Ok(Some(vec![])));
     }
 
     #[test]
-    fn workers_do_what_their_task_is_for() {
+    fn workers_do_what_their_submission_allows() {
         let mut host = Host::new(false, &[(false, false, 1)]);
         assert!(message(host.output(MAIN)).contains("produces output"));
-        host.schedule(Work::Once, false, 0).unwrap();
+        host.schedule(MorselSource::Once, false, 0).unwrap();
         let worker = host.join();
         assert!(message(host.output(worker)).contains("produces output"));
         assert!(message(host.take(worker, None)).contains("has none"));
@@ -662,17 +666,17 @@ mod tests {
     #[test]
     fn breaking_inputs_come_first() {
         let mut host = Host::new(false, &[(false, false, 2), (true, false, 3)]);
-        assert!(message(host.schedule(Work::Input(0), false, 0)).contains("breaking input 1"));
-        assert!(message(host.schedule(Work::Input(1), true, 0)).contains("must not produce output"));
-        assert!(message(host.schedule(Work::Input(2), false, 0)).contains("no input 2"));
-        host.schedule(Work::Input(1), false, 0).unwrap();
+        assert!(message(host.schedule(MorselSource::Input(0), false, 0)).contains("breaking input 1"));
+        assert!(message(host.schedule(MorselSource::Input(1), true, 0)).contains("must not produce output"));
+        assert!(message(host.schedule(MorselSource::Input(2), false, 0)).contains("no input 2"));
+        host.schedule(MorselSource::Input(1), false, 0).unwrap();
         let worker = host.join();
         assert_eq!(host.read(worker), Ok(3));
         assert!(message(host.take(worker, None)).contains("after it got the end"));
         host.table.leave(worker, None).unwrap();
-        assert!(host.table.finish_task());
-        assert!(message(host.schedule(Work::Input(1), false, 0)).contains("read input 1 already"));
-        host.schedule(Work::Input(0), true, 0).unwrap();
+        assert!(host.table.finish_work());
+        assert!(message(host.schedule(MorselSource::Input(1), false, 0)).contains("input 1 was already assigned"));
+        host.schedule(MorselSource::Input(0), true, 0).unwrap();
         let worker = host.join();
         assert_eq!(host.read(worker), Ok(2));
         host.output(worker).unwrap();
@@ -682,7 +686,7 @@ mod tests {
     fn a_scalar_function_answers_every_batch() {
         let mut host = Host::new(true, &[(false, false, 1)]);
         assert!(message(host.table.end()).contains("did not answer"));
-        host.schedule(Work::Input(0), true, 0).unwrap();
+        host.schedule(MorselSource::Input(0), true, 0).unwrap();
         let worker = host.join();
         assert!(message(host.output(worker)).contains("one column per batch"));
         assert_eq!(host.take(worker, None), Ok(Some(true)));

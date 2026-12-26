@@ -1,9 +1,8 @@
-//! Tasks (functions contract, Tasks): what `run` schedules, the workers that the host lets work on it, and the generators
-//! of their morsels.
+//! Work that `run` submits, the workers the host runs, and the generators of their morsels.
 //!
-//! A task is the address of a function, which is the same in every instance, and bytes: the state of the task, and that
-//! of the generator of its morsels. Morsels, output and results are bytes as well. So it does not matter on which
-//! instance a worker or a generator runs.
+//! A submission includes the address of a function, which is the same in every instance, and bytes for the state of the
+//! workers and the morsel generator. Morsels, output and results are bytes as well, so workers and the generator can
+//! run on different instances.
 
 use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
@@ -11,41 +10,42 @@ use std::rc::Rc;
 
 use arrow_buffer::Buffer;
 
+use super::scalar::join;
 use super::{Extension, Reporter, Worker};
 use crate::bindings::dbdcx::functions::types as wit;
-use crate::bindings::dbdcx::runtime::tasks as host;
 use crate::bindings::dbdcx::runtime::types::Wait;
-use crate::bindings::exports::dbdcx::runtime::task_execution::{
+use crate::bindings::dbdcx::runtime::work as host;
+use crate::bindings::exports::dbdcx::runtime::work_execution::{
     Guest, GuestMorselGenerator, GuestWorker, MorselGeneratorResult, WorkerResult,
 };
 use crate::runtime::Error;
 use crate::runtime::task::{self, Call, Operation, Progress};
 
-/// The code of a worker: gets the state of the task, returns the bytes of its result.
+/// The code of a worker: gets the state of the work, returns the bytes of its result.
 type Body = fn(Buffer, Rc<Exchange>) -> Operation<Vec<u8>>;
 
 /// The code of a generator: gets its state, hands morsels over.
 type GeneratorBody = fn(Buffer, Rc<Exchange>) -> Operation<()>;
 
-enum Work {
+enum MorselSource {
     Once,
     Morsels(GeneratorBody, Vec<u8>),
     Input(u32),
 }
 
-/// Work for any number of workers, which all run the same function. The host decides how many there are, and can change
-/// that while they work. [`Scheduler::schedule_task`] runs it.
-pub struct Task {
+/// Work for a table function. All workers run the same function, and the host chooses how many run at a time.
+/// Yield it with [`RunContext::yield_work`].
+pub struct TableWork {
     body: Body,
     state: Vec<u8>,
-    work: Work,
+    morsel_source: MorselSource,
     output: bool,
     max_workers: u32,
 }
 
-impl Task {
-    /// A task with one worker, which runs this function. [`consumes_morsels`](Self::consumes_morsels) or
-    /// [`consumes_input`](Self::consumes_input) give it work to share, and then any number of workers.
+impl TableWork {
+    /// Work with one worker, which runs this function. [`consumes_morsels`](Self::consumes_morsels) or
+    /// [`consumes_input`](Self::consumes_input) give workers morsels to share.
     pub fn new<F>(_: F) -> Self
     where
         F: AsyncFn(&Buffer, &mut Worker) -> Result<Vec<u8>, Error> + Copy + 'static,
@@ -53,7 +53,7 @@ impl Task {
         Self {
             body: body::<F>,
             state: Vec::new(),
-            work: Work::Once,
+            morsel_source: MorselSource::Once,
             output: false,
             max_workers: 0,
         }
@@ -71,7 +71,7 @@ impl Task {
     where
         G: AsyncFn(&Buffer, &mut MorselGenerator) -> Result<(), Error> + Copy + 'static,
     {
-        self.work = Work::Morsels(generate::<G>, state.into());
+        self.morsel_source = MorselSource::Morsels(generate::<G>, state.into());
         self
     }
 
@@ -85,15 +85,15 @@ impl Task {
         self.consumes_morsels(each_of_list, list)
     }
 
-    /// The morsels are the batches of this table input, numbered from 0: [`Worker::next_input`]. A task reads it
-    /// to its end. If the description says that the input is serial, there is one worker.
+    /// The morsels are the batches of this table input, numbered from 0: [`Worker::next_input`]. Workers read the
+    /// input to its end. If the description says that the input is serial, there is one worker.
     pub fn consumes_input(mut self, input: u32) -> Self {
-        self.work = Work::Input(input);
+        self.morsel_source = MorselSource::Input(input);
         self
     }
 
-    /// The workers produce output, with [`Worker::emit_rows`]; those of other tasks do not. The host runs the task once every
-    /// breaking input has ended.
+    /// Lets the workers produce output with [`Worker::emit_rows`]. The host runs the work once every breaking input
+    /// has ended.
     pub fn produces_output(mut self) -> Self {
         self.output = true;
         self
@@ -105,18 +105,24 @@ impl Task {
         self
     }
 
-    /// The task for the host.
-    fn lower(self) -> wit::Task {
-        wit::Task {
+    /// Appends to the state what the SDK's own workers need, which `scalar::split` takes off again.
+    pub(super) fn join_state(mut self, tail: &[u8]) -> Result<Self, Error> {
+        self.state = join(self.state, tail)?;
+        Ok(self)
+    }
+
+    /// The work for the host.
+    fn lower(self) -> wit::Work {
+        wit::Work {
             body: self.body as usize as u32,
             state: self.state,
-            work: match self.work {
-                Work::Once => wit::Work::Once,
-                Work::Morsels(body, state) => wit::Work::Morsels(wit::MorselGenerator {
+            morsel_source: match self.morsel_source {
+                MorselSource::Once => wit::MorselSource::Once,
+                MorselSource::Morsels(body, state) => wit::MorselSource::Morsels(wit::MorselGenerator {
                     body: body as usize as u32,
                     state,
                 }),
-                Work::Input(input) => wit::Work::Input(input),
+                MorselSource::Input(input) => wit::MorselSource::Input(input),
             },
             produces_output: self.output,
             max_workers: self.max_workers,
@@ -127,32 +133,32 @@ impl Task {
 /// What `run` and its executor exchange.
 #[derive(Default)]
 pub(super) struct Slot {
-    /// The task for the host
-    task: RefCell<Option<wit::Task>>,
+    /// The work for the host
+    work: RefCell<Option<wit::Work>>,
     /// Whether the host has it
     running: Cell<bool>,
     results: RefCell<Option<Vec<Buffer>>>,
 }
 
-/// Takes the task back if `run` does not wait for it anymore.
+/// Takes the work back if `run` does not wait for it anymore.
 struct Scheduled<'a>(&'a Slot);
 
 impl Drop for Scheduled<'_> {
     fn drop(&mut self) {
-        self.0.task.take();
+        self.0.work.take();
     }
 }
 
 impl Slot {
-    /// The task that `run` scheduled in the call that ends now.
-    pub(super) fn take_task(&self) -> Option<wit::Task> {
-        let task = self.task.take();
-        self.running.set(task.is_some());
-        task
+    /// The work that `run` scheduled in the call that ends now.
+    pub(super) fn take_work(&self) -> Option<wit::Work> {
+        let work = self.work.take();
+        self.running.set(work.is_some());
+        work
     }
 
-    /// Takes the results of the task if the host had one: it resumes the call when the task is finished.
-    pub(super) fn finish_task(&self) {
+    /// Takes the worker results when the host resumes the call after the work finishes.
+    pub(super) fn finish_work(&self) {
         if self.running.replace(false) {
             let results = std::iter::from_fn(host::take_result).map(Buffer::from_vec);
             self.results.replace(Some(results.collect()));
@@ -160,14 +166,14 @@ impl Slot {
     }
 }
 
-/// What `run` has: it schedules one task after the other. It can report and use HTTP through the [`Reporter`], but only
-/// workers read inputs and emit.
-pub struct Scheduler {
+/// What `run` uses to yield work and get the results. It can report and use HTTP through the [`Reporter`]. Workers
+/// read inputs and emit rows.
+pub struct RunContext {
     reports: Reporter,
     slot: Rc<Slot>,
 }
 
-impl Scheduler {
+impl RunContext {
     pub(super) fn new(slot: Rc<Slot>) -> Self {
         Self {
             reports: Reporter::default(),
@@ -175,12 +181,12 @@ impl Scheduler {
         }
     }
 
-    /// Hands a task to the host, and returns what its workers returned when it is finished: a result for each, in any
-    /// order, and as many as the host had workers. If one of them fails, the call fails, and this does not return.
-    pub async fn schedule_task(&mut self, task: Task) -> Result<Vec<Buffer>, Error> {
+    /// Hands work to the host and waits for it to finish. Returns one result per worker, in any order.
+    /// If a worker fails, the call fails.
+    pub async fn yield_work(&mut self, work: TableWork) -> Result<Vec<Buffer>, Error> {
         self.report();
         self.slot.results.take();
-        self.slot.task.replace(Some(task.lower()));
+        self.slot.work.replace(Some(work.lower()));
         let _scheduled = Scheduled(&self.slot);
         loop {
             task::pause().await;
@@ -191,7 +197,7 @@ impl Scheduler {
     }
 }
 
-impl Deref for Scheduler {
+impl Deref for RunContext {
     type Target = Reporter;
 
     fn deref(&self) -> &Reporter {
@@ -199,13 +205,13 @@ impl Deref for Scheduler {
     }
 }
 
-impl DerefMut for Scheduler {
+impl DerefMut for RunContext {
     fn deref_mut(&mut self) -> &mut Reporter {
         &mut self.reports
     }
 }
 
-/// What the generator of a task has: it hands the morsels over, one after the other, and can report and use HTTP through
+/// What a morsel generator has: it hands morsels over one after the other, and can report and use HTTP through
 /// the [`Reporter`]. What it keeps between morsels, e.g. downloads in flight, stays where it is: the host calls it again
 /// for the next one.
 ///
@@ -281,14 +287,14 @@ impl Exchange {
     unsafe_code,
     reason = "a function has no state, but Rust does not know how to make one"
 )]
-fn function<F: Copy + 'static>() -> F {
+pub(super) fn function<F: Copy + 'static>() -> F {
     const {
         assert!(
             size_of::<F>() == 0,
             "a worker or a generator is a function, which captures nothing"
         )
     }
-    // SAFETY: a value without bytes, of a type that is `Copy` and of which `Task::new` or `Task::morsels` got a value
+    // SAFETY: a value without bytes, of a type that is `Copy` and of which a work constructor got a value.
     unsafe { std::ptr::NonNull::<F>::dangling().read() }
 }
 
@@ -321,7 +327,7 @@ where
     })
 }
 
-/// The generator of [`Task::consumes_morsel_list`]: each morsel with its length before it.
+/// The generator of [`TableWork::consumes_morsel_list`]: each morsel with its length before it.
 async fn each_of_list(list: &Buffer, generator: &mut MorselGenerator) -> Result<(), Error> {
     let mut rest = list.as_slice();
     while let Some((length, tail)) = rest.split_first_chunk() {
@@ -354,7 +360,7 @@ impl<T: 'static> Running<T> {
     #[allow(unsafe_code, reason = "the code of a worker or a generator has an address")]
     fn start(&self) -> Progress<T> {
         self.call.start(|| {
-            // SAFETY: the host passes on what `Task::lower` gave it, and every instance has the same functions
+            // SAFETY: the host passes on what `TableWork::lower` gave it, and every instance has the same functions
             let body =
                 unsafe { std::mem::transmute::<usize, fn(Buffer, Rc<Exchange>) -> Operation<T>>(self.body as usize) };
             Ok(body(self.state.clone(), self.exchange.clone()))

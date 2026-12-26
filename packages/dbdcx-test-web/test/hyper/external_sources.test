@@ -1,0 +1,6 @@
+# The name of the column is the first line of the first file
+query N rowsort
+SELECT text FROM read_external_sources(ARRAY['${files}/a.txt', '${files}/b.txt'])
+----
+${files}/a.txt: text
+${files}/b.txt: two

@@ -1,4 +1,4 @@
-// Functions that show the life of a call: one task after the other, HTTP waits while it is planned and run, what
+// Functions that show the life of a call: successive submissions, HTTP waits while it is planned and run, what
 // planning leaves for the execution, and which states live.
 
 #include <atomic>
@@ -15,14 +15,14 @@ Future<Buffer> emit_phase(const Buffer& state, Worker& worker) {
     co_return Buffer();
 }
 
-/// Yields a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
+/// Yields work for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
 struct Phases {
     static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto phases = co_await number(metadata, 0);
         for (uint64_t phase = 1; phase <= phases; phase++) {
-            co_yield Task(emit_phase)
+            co_yield TableWork(emit_phase)
                 .produces_output()
                 .constant_state(to_bytes(phase))
                 .consumes_morsels({"first", "second"});
@@ -35,16 +35,16 @@ Future<Buffer> fetch(const Buffer& state, Worker& worker) {
     co_return co_await fetch_page(worker, page);
 }
 
-/// Waits on HTTP before a task, in the task and after it, and emits the pages in this order.
-struct FetchAroundTask {
+/// Waits on HTTP before, during and after a work submission, and emits the pages in this order.
+struct FetchAroundWork {
     static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
-    static TaskGenerator run(const Metadata&, Scheduler& scheduler) {
-        auto before = co_await fetch_page(scheduler, 0);
-        auto during = co_yield Task(fetch).constant_state(to_bytes(1));
-        co_await scheduler.yield_now();
-        auto after = co_await fetch_page(scheduler, 2);
-        co_yield Task(emit_state)
+    static WorkGenerator run(const Metadata&, RunContext& run) {
+        auto before = co_await fetch_page(run, 0);
+        auto during = co_yield TableWork(fetch).constant_state(to_bytes(1));
+        co_await run.yield_now();
+        auto after = co_await fetch_page(run, 2);
+        co_yield TableWork(emit_state)
             .produces_output()
             .constant_state(before + ", " + std::string(during[0].text()) + ", " + after);
     }
@@ -61,10 +61,10 @@ struct InferSchema {
         co_return description;
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto page = metadata.plan_data();
         if (!page) co_await fail("the plan data is missing");
-        co_yield Task(emit_state).produces_output().constant_state("planned " + std::string(page->text()));
+        co_yield TableWork(emit_state).produces_output().constant_state("planned " + std::string(page->text()));
     }
 };
 
@@ -86,15 +86,15 @@ Future<Buffer> count_live(const Buffer&, Worker& worker) {
 struct LiveCalls {
     static Future<Description> describe_call(const Metadata&, const HostContext&) { co_return co_await text_column(); }
 
-    static TaskGenerator run(const Metadata&, Scheduler&) {
+    static WorkGenerator run(const Metadata&, RunContext&) {
         Counted counted;
-        co_yield Task(count_live).produces_output();
+        co_yield TableWork(count_live).produces_output();
     }
 };
 
 }  // namespace
 
 DBDCX_TABLE("phases", Phases)
-DBDCX_TABLE("fetch_around_task", FetchAroundTask)
+DBDCX_TABLE("fetch_around_work", FetchAroundWork)
 DBDCX_TABLE("infer_schema", InferSchema)
 DBDCX_TABLE("live_calls", LiveCalls)

@@ -1,0 +1,167 @@
+// The documents that every capability of dbdcx 0.3.0 shares: the extension manifest, and settings and external sources
+// at a call site. Types and values are Arrow (functions contract, Arrow). Normative description:
+// docs/contract/runtime/v0.3.0.md
+
+namespace dbdcx.runtime;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Manifest: the custom section `dbdcx-manifest`, read by the host without running the extension
+
+/// A capability that the extension implements, e.g. functions.
+table Capability {
+    /// The name of the capability, e.g. "functions".
+    name: string;
+    /// The capability contract version, e.g. "0.1.0".
+    version: string;
+}
+
+/// A configuration option of the extension. The host sets it to a string, as `<id>.<name>` with the id of the
+/// extension.
+table SettingDescriptor {
+    /// Unique among the settings of the extension, e.g. "max_rows": lowercase letters, digits and underscores, starting
+    /// with a letter.
+    name: string;
+    /// What the setting does and which values it takes, for users.
+    description: string;
+}
+
+/// The kind of a function in SQL.
+enum FunctionKind : ubyte {
+    Scalar,
+    Table,
+}
+
+/// What a parameter of a function takes: the kind of its argument in `Metadata.arguments` (functions contract,
+/// Metadata).
+enum ParameterKind : ubyte {
+    /// A value of the type of the parameter: a `ScalarArgument`.
+    Scalar,
+    /// A table that the function reads: a `TableInput`.
+    TableInput,
+    /// A list of columns: a `SchemaArgument`.
+    Schema,
+    /// A table of the database that the function does not read as an input: a `TableReference`.
+    TableReference,
+    /// Files or objects that the host reads for the function: an `ExternalSourceArgument`.
+    ExternalSource,
+}
+
+/// A parameter of a function in SQL.
+table Parameter {
+    /// Unique among the parameters of the function, e.g. "sheet": lowercase letters, digits and underscores, starting
+    /// with a letter.
+    name: string;
+    kind: ParameterKind;
+    /// Kind Scalar: schema-only Arrow IPC stream with one field, named after the parameter, whose type is that of the
+    /// parameter. Absent for the other kinds.
+    type: [ubyte];
+    /// Whether a call may leave it out; the host then passes NULL, a constant argument with its value in the metadata.
+    /// Only scalar parameters, after every parameter that is not optional.
+    optional: bool;
+}
+
+/// A function that the extension implements, which the host registers (functions contract, Declarations).
+table FunctionDeclaration {
+    /// The name that selects the implementation (`Metadata.name`), e.g. "read_xlsx": lowercase letters, digits and
+    /// underscores, starting with a letter. A scalar and a table function may have the same name.
+    name: string;
+    kind: FunctionKind;
+    /// What the function does, for users.
+    description: string;
+    /// In SQL order. A call has one argument for each, in this order. Absent in manifests of contract 0.1.0, which
+    /// declare no parameters.
+    parameters: [Parameter];
+    /// Scalar functions: schema-only Arrow IPC stream with one field `result`, whose type is that of the result. Absent
+    /// for table functions, whose planner describes the output of every call.
+    result: [ubyte];
+}
+
+/// How users use a function: statements that they run, in their order.
+table Example {
+    /// One line, e.g. "Read a sheet".
+    title: string;
+    description: string;
+    /// The function that the example shows, of `Manifest.functions`.
+    function: string;
+    function_kind: FunctionKind;
+    /// SQL statements, e.g. a `CREATE SECRET` and a `SELECT` of the function.
+    statements: [string];
+}
+
+/// An image file.
+table Image {
+    /// "image/svg+xml" or "image/png".
+    media_type: string;
+    /// The file: at most 64 KiB, square, an SVG without scripts or a PNG of 64 to 1024 pixels on each side.
+    data: [ubyte];
+}
+
+/// The logo of an extension, which hosts show next to its title.
+table Logo {
+    /// For a light theme, on a light background.
+    light_theme: Image (required);
+    /// For a dark theme, on a dark background. Hosts use `light_theme` if it is absent.
+    dark_theme: Image;
+    /// An SVG that paints only with `currentColor`, on a transparent background, for hosts that draw the logo in a
+    /// color of their own. They use only its alpha channel. Hosts use the other images if it is absent.
+    monochrome: Image;
+}
+
+/// What the host knows of an extension before it runs it.
+table Manifest {
+    /// A short identifier, e.g. "excel": lowercase letters, digits, underscores and hyphens, starting with a
+    /// letter and not ending with a hyphen.
+    id: string;
+    /// What users see, e.g. "Excel Files".
+    title: string;
+    /// What the extension does, in a sentence or two.
+    description: string;
+    /// The version of the extension, e.g. "1.2.0".
+    version: string;
+    /// Every capability that the extension implements; it exports the interfaces of each.
+    capabilities: [Capability];
+    /// The settings that the host can set for the extension.
+    settings: [SettingDescriptor];
+    /// The functions that the extension implements, of the capability `functions`.
+    functions: [FunctionDeclaration];
+    /// How users use the functions.
+    examples: [Example];
+    /// Absent if the extension has none, and in manifests of contract 0.1.0.
+    logo: Logo;
+}
+
+root_type Manifest;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settings at a call site, in the metadata of capabilities
+
+/// A setting that the host set, with its value.
+table Setting {
+    /// The name of a setting of the manifest, without the id of the extension.
+    name: string (key);
+    /// The value that the host set; the extension parses and checks it.
+    value: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// External sources at a call site, in the metadata of capabilities
+
+/// A file or an object that the host reads for the extension.
+table ExternalSource {
+    /// Where the source is, e.g. "s3://bucket/report.xlsx", to tell its format and for messages. It has no credentials:
+    /// URLs have no user info, query and fragment. So it cannot be used to fetch the source.
+    path: string;
+    /// In bytes. Absent: unknown; a reader can ask for it (dbdcx:runtime/external-sources).
+    size: ulong = null;
+    /// Whether the source can be opened with `open-random-reader`.
+    random_access: bool;
+}
+
+/// The external sources that an argument stands for, e.g. a location, a list of them or a pattern.
+table ExternalSourceSet {
+    /// Nonzero id, valid for the planning operation or the execution whose metadata holds it. The extension passes it
+    /// to dbdcx:runtime/external-sources, with the index of a source in `sources`.
+    binding: uint;
+    /// Absent: unknown at this stage, and nothing can be read. Empty: known, and there are none.
+    sources: [ExternalSource];
+}

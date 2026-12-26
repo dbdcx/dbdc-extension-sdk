@@ -17,7 +17,7 @@ pub enum Create {
     /// Of `scalar-function` or `table-function`, with the metadata
     Planner(Kind, Vec<u8>),
     Executor(Kind, Vec<u8>),
-    /// Of `task-execution`, with the body and the state
+    /// Of `work-execution`, with the body and the state
     Worker(u32, Vec<u8>),
     MorselGenerator(u32, Vec<u8>),
 }

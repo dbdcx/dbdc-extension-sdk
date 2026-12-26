@@ -7,7 +7,7 @@
 
 #include "dbdcx/functions.h"
 
-// Shared by the test extensions in C++: numbers as arguments, output of one text, the bytes that tasks and workers
+// Shared by the test extensions in C++: numbers as arguments, output of one text, the bytes that executors and workers
 // exchange, pages of the mock server and spinning.
 
 /// The description of the functions that emit with `emit_text`: one column `text`.
@@ -73,7 +73,7 @@ inline dbdcx::Future<void> emit_text(dbdcx::Worker& worker, std::string text) {
     co_await worker.emit_rows(co_await strings("text", {text}));
 }
 
-/// For the only worker of a task: emits the state of the task, which is text.
+/// For a single worker: emits its state, which is text.
 inline dbdcx::Future<dbdcx::Buffer> emit_state(const dbdcx::Buffer& state, dbdcx::Worker& worker) {
     co_await emit_text(worker, std::string(state.text()));
     co_return dbdcx::Buffer();

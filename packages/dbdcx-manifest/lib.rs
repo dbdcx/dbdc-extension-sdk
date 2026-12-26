@@ -3,7 +3,7 @@
 //! section `dbdcx-manifest`, right after the header, so that a host reads it from the first bytes of the file. Hosts,
 //! the registry and `contract check` read it back.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Component, Path};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use dbdcx_schemas::runtime::{
     CapabilityT, ExampleT, FunctionDeclarationT, FunctionKind, ImageT, LogoT, Manifest as ManifestTable, ManifestT,
     ParameterKind, ParameterT,
 };
-use serde::de::{self, MapAccess, Visitor};
+use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wasmparser::{Encoding, Parser, Payload};
 
@@ -50,9 +50,10 @@ pub struct Manifest {
     pub logo: Option<Logo>,
 }
 
-/// The manifest as its author writes it in `dbdcx.yaml`, which names the files of the logo.
+/// The manifest as its author writes it in `dbdcx.yaml`, which names the files of the logo. Its unknown fields and
+/// those of the logo may be of a newer SDK and are only warnings (`unknown_fields`); those of a function, a parameter
+/// or an example are errors.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Written {
     name: String,
     title: String,
@@ -67,11 +68,40 @@ struct Written {
 
 /// The files of the logo, relative to `dbdcx.yaml`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct WrittenLogo {
     light_theme: String,
     #[serde(default)]
     dark_theme: Option<String>,
+    #[serde(default)]
+    monochrome: Option<String>,
+}
+
+/// The fields of `dbdcx.yaml` and of its logo that this version does not know and ignores, e.g. `logo.sepia`: fields
+/// of a newer SDK, or typos.
+pub fn unknown_fields(yaml: &str) -> Result<Vec<String>> {
+    const MANIFEST: &[&str] = &[
+        "name",
+        "title",
+        "description",
+        "version",
+        "functions",
+        "examples",
+        "logo",
+    ];
+    const LOGO: &[&str] = &["light_theme", "dark_theme", "monochrome"];
+    #[derive(Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        logo: Option<BTreeMap<String, IgnoredAny>>,
+    }
+    let manifest: BTreeMap<String, IgnoredAny> = serde_saphyr::from_str(yaml)?;
+    let fields: Fields = serde_saphyr::from_str(yaml)?;
+    let unknown = manifest.into_keys().filter(|field| !MANIFEST.contains(&field.as_str()));
+    let logo = fields.logo.unwrap_or_default().into_keys();
+    let unknown_logo = logo.filter(|field| !LOGO.contains(&field.as_str()));
+    Ok(unknown
+        .chain(unknown_logo.map(|field| format!("logo.{field}")))
+        .collect())
 }
 
 /// The logo of an extension, which hosts show next to its title.
@@ -82,6 +112,10 @@ pub struct Logo {
     /// For a dark theme, on a dark background; hosts use the one for a light theme without it
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dark_theme: Option<Image>,
+    /// An SVG that paints with `currentColor`, for hosts that draw the logo in a color of their own: they use only its
+    /// alpha channel, e.g. as a CSS mask
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monochrome: Option<Image>,
 }
 
 /// An SVG or PNG file, which `manifest print` prints as a data URL.
@@ -593,6 +627,7 @@ impl Manifest {
             Some(logo) => Some(Logo {
                 light_theme: image(logo.light_theme)?,
                 dark_theme: logo.dark_theme.map(&mut image).transpose()?,
+                monochrome: logo.monochrome.map(&mut image).transpose()?,
             }),
             None => None,
         };
@@ -662,6 +697,12 @@ impl Manifest {
             logo.light_theme.check(&mut problems, "the logo for a light theme");
             if let Some(dark_theme) = &logo.dark_theme {
                 dark_theme.check(&mut problems, "the logo for a dark theme");
+            }
+            if let Some(monochrome) = &logo.monochrome {
+                monochrome.check(&mut problems, "the monochrome logo");
+                if monochrome.media_type != SVG || !contains(&monochrome.data, b"currentColor") {
+                    problems.push("the monochrome logo is no SVG that paints with currentColor".to_string());
+                }
             }
         }
         if self.examples.len() > 20 {
@@ -768,6 +809,7 @@ impl Manifest {
             let mut table = LogoT::default();
             table.light_theme = Box::new(logo.light_theme.encode());
             table.dark_theme = logo.dark_theme.as_ref().map(|image| Box::new(image.encode()));
+            table.monochrome = logo.monochrome.as_ref().map(|image| Box::new(image.encode()));
             Box::new(table)
         });
         let mut builder = flatbuffers::FlatBufferBuilder::new();
@@ -848,6 +890,7 @@ impl Manifest {
             logo: manifest.logo.map(|logo| Logo {
                 light_theme: Image::decode(*logo.light_theme),
                 dark_theme: logo.dark_theme.map(|image| Image::decode(*image)),
+                monochrome: logo.monochrome.map(|image| Image::decode(*image)),
             }),
         };
         manifest.check(contract != WITHOUT_SIGNATURES)?;
@@ -1177,6 +1220,11 @@ fn has_script(svg: &str) -> bool {
     })
 }
 
+/// Whether the file has the text, in upper or lower case like a keyword of CSS.
+fn contains(data: &[u8], text: &[u8]) -> bool {
+    data.windows(text.len()).any(|window| window.eq_ignore_ascii_case(text))
+}
+
 /// The width and the height of a PNG, from its header.
 fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -1325,6 +1373,55 @@ examples:
     }
 
     #[test]
+    fn monochrome_logos_paint_with_current_color() -> Result<()> {
+        let logo = "logo:\n  light_theme: logo.svg\n  monochrome: logo-monochrome.svg\n";
+        let files = |name: &'static str, data: Vec<u8>| [("logo.svg", SVG_LOGO.into()), (name, data)];
+        let monochrome = SVG_LOGO.replace("r=\"10\"", "r=\"10\" fill=\"currentColor\"");
+        let manifest = with_logo(logo, &files("logo-monochrome.svg", monochrome.clone().into()))?;
+        assert_eq!(
+            serde_json::to_value(&manifest)?["logo"]["monochrome"],
+            format!("data:image/svg+xml;base64,{}", base64(monochrome.as_bytes()))
+        );
+        assert_eq!(Manifest::decode(&manifest.encode("0.3.0")?)?.0, manifest);
+        // One in a color of its own, a script, and a PNG
+        let png_logo = logo.replace("logo-monochrome.svg", "logo.png");
+        for (logo, files, problem) in [
+            (
+                logo,
+                files("logo-monochrome.svg", SVG_LOGO.into()),
+                "paints with currentColor",
+            ),
+            (
+                logo,
+                files("logo-monochrome.svg", "<svg fill='currentColor' onload='a()'/>".into()),
+                "with a script",
+            ),
+            (
+                png_logo.as_str(),
+                files("logo.png", png(64, 64)),
+                "paints with currentColor",
+            ),
+        ] {
+            let error = format!("{:#}", with_logo(logo, &files).unwrap_err());
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fields_of_a_newer_sdk_are_ignored() -> Result<()> {
+        let yaml = format!("{MANIFEST}homepage: https://example.com\nlogo:\n  light_theme: logo.svg\n  sepia: a.svg\n");
+        let manifest = Manifest::parse(&yaml, |path| {
+            assert_eq!(path, "logo.svg");
+            Ok(SVG_LOGO.into())
+        })?;
+        assert!(manifest.logo.is_some());
+        assert_eq!(unknown_fields(&yaml)?, ["homepage", "logo.sepia"]);
+        assert!(unknown_fields(MANIFEST)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn logos_follow_the_rules() {
         let error = |logo: &str, files: &[(&str, Vec<u8>)]| format!("{:#}", with_logo(logo, files).unwrap_err());
         let light = |path: &str| format!("logo:\n  light_theme: {path}\n");
@@ -1417,8 +1514,9 @@ examples:
     }
 
     #[test]
-    fn unknown_fields_are_errors() {
-        let error = format!("{:#}", parse(&format!("{MANIFEST}license: MIT\n")).unwrap_err());
+    fn unknown_fields_of_functions_are_errors() {
+        let yaml = MANIFEST.replacen("    kind: table\n", "    kind: table\n    license: MIT\n", 1);
+        let error = format!("{:#}", parse(&yaml).unwrap_err());
         assert!(error.contains("license"), "{error}");
     }
 

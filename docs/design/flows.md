@@ -1,7 +1,7 @@
 # Flows
 
-Representative data flows during execution, from the contracts ([runtime](../contract/runtime/v0.2.0.md),
-[functions](../contract/functions/v0.2.0.md)) and of the test hosts. GitHub renders the diagrams; they are Mermaid.
+Representative data flows for the current [runtime](../../spec/current/runtime/runtime.wit) and
+[functions](../../spec/current/functions/functions.wit) interfaces and the test hosts.
 
 ## A Call Is Planned
 
@@ -30,7 +30,8 @@ sequenceDiagram
 ## A Call Runs
 
 The metadata travel once more, to the `executor`, now with the plan data; the guest keeps what it needs. The executor
-returns one task after the other. It is one coroutine: whatever it waits for, it returns, and the host resumes it.
+submits work and waits for its results before submitting more. It is one coroutine: whatever it waits for, it
+returns, and the host resumes it.
 
 ```mermaid
 sequenceDiagram
@@ -43,20 +44,20 @@ sequenceDiagram
         Note over H: sends the request
         H->>R: executor: run-resume
     end
-    loop until there are no more tasks
-        R-->>H: task(body, state, work, produces-output, max-workers)
-        Note over H: workers do the work, see A Task
+    loop until there is no more work
+        R-->>H: work(body, state, morsel-source, produces-output, max-workers)
+        Note over H: the host runs the workers
         H->>R: executor: run-resume
-        R->>H: tasks.take-result → the result of a worker, for each of them
+        R->>H: work.take-result → the result of a worker, for each of them
     end
     R-->>H: done
     H->>R: drop the executor
 ```
 
-## A Task
+## Workers Run A Submission
 
 The host creates workers on the instances that it chooses, as long as there is work that nobody took. The morsels come
-from the morsel generator of the task, which runs on the instance of the executor and which the host calls when workers
+from the submission's morsel generator, which runs on the instance of the executor and which the host calls when workers
 wait for more than it has. Between its calls, its downloads go on.
 
 ```mermaid
@@ -69,33 +70,33 @@ sequenceDiagram
     G->>H: http.start → 1, http.start → 2
     G-->>H: waiting(http 1, http 2)
     H->>A: worker: constructor(body, state), run
-    A->>H: tasks.produce-morsel → pending
+    A->>H: work.produce-morsel → pending
     A-->>H: waiting(morsel)
     Note over H: request 1 is there
     H->>G: run-resume
     G-->>H: morsel(1)
     H->>A: worker: run-resume
-    A->>H: tasks.produce-morsel → morsel 1
+    A->>H: work.produce-morsel → morsel 1
     Note over H: a thread is free: another worker joins
     H->>B: the same; the generator hands morsel 2 over, it starts request 3
     H->>G: run-resume, when request 3 is there
     G-->>H: morsel(3)
     H->>A: worker: run-resume
-    A->>H: tasks.produce-morsel → morsel 3
+    A->>H: work.produce-morsel → morsel 3
     H->>G: run-resume
     G-->>H: done
     Note over H: drops the generator
-    B->>H: tasks.produce-morsel → end
+    B->>H: work.produce-morsel → end
     B-->>H: done(result)
     Note over H: keeps the result, drops the worker
-    A->>H: tasks.produce-morsel → end
+    A->>H: work.produce-morsel → end
     A-->>H: done(result)
-    Note over H: no work and no workers are left: the task is finished
+    Note over H: no morsels and no workers are left; the work is finished
 ```
 
 ## A Batch And Its Output
 
-A worker of a task that reads an input asks for a morsel, which is a batch of the input. The host takes a batch of the
+A worker that reads an input asks for a morsel, which is a batch of the input. The host takes a batch of the
 input's pipeline when the worker waits for it, and `produce-morsel` copies it into the memory of the instance. The
 worker returns its output, which the host copies and passes on. Then the host calls the worker again, and it asks for
 the next batch.
@@ -104,20 +105,20 @@ the next batch.
 sequenceDiagram
     participant H as Host
     participant R as Worker
-    R->>H: tasks.produce-morsel → pending
+    R->>H: work.produce-morsel → pending
     R-->>H: waiting(morsel)
     Note over H: takes a batch of the input's pipeline
     H->>R: run-resume
-    R->>H: tasks.produce-morsel → batch (Arrow IPC stream)
+    R->>H: work.produce-morsel → batch (Arrow IPC stream)
     Note over R: decodes the batch, builds an output stream
     R-->>H: output(stream)
     Note over H: passes the output downstream
     H->>R: run-resume
-    R->>H: tasks.produce-morsel → pending
+    R->>H: work.produce-morsel → pending
     R-->>H: waiting(morsel)
     Note over H: takes the next batch
     H->>R: run-resume
-    R->>H: tasks.produce-morsel → batch
+    R->>H: work.produce-morsel → batch
 ```
 
 ## Instances
@@ -133,14 +134,14 @@ sequenceDiagram
     H->>A: instantiate the component
     H->>B: instantiate the component
     H->>A: executor: constructor(metadata), run
-    A-->>H: task(body, state, …)
+    A-->>H: work(body, state, …)
     H->>B: worker: constructor(body, state), run
     Note over A,B: nothing of A is in B: state, morsels and results are copies
 ```
 
-## A Table Function: One Task After The Other
+## A Table Function: Successive Submissions
 
-What a function does is its own code. This is a join: workers do the tasks, and the code of the executor between them
+What a function does is its own code. This is a join: workers handle each submission, and the executor between them
 runs alone. Any part may wait.
 
 ```mermaid
@@ -149,7 +150,7 @@ flowchart TD
     subgraph build [read the breaking input 1]
         b1[worker: collect] & b2[worker: collect] & b3[worker: collect]
     end
-    build -- results --> merge[executor: build the hash table, the state of the next task]
+    build -- results --> merge[executor: build the hash table, the state of the next submission]
     merge --> probe
     subgraph probe [read the pipelined input 0]
         p1[worker: probe, emit] & p2[worker: probe, emit] & p3[worker: probe, emit]
@@ -157,7 +158,7 @@ flowchart TD
     probe --> done[executor: done]
 ```
 
-The host decides how many workers each task has, and can change that while they work. On one thread, one worker reads
+The host decides how many workers each submission has, and can change that while they work. On one thread, one worker reads
 the whole input.
 
 ## A Call That Waits

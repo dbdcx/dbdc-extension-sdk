@@ -93,7 +93,7 @@ function codeModuleStream({ size, head }, reader) {
 }
 
 /// The version of the contract in the names of a code module's imports and exports of dbdcx interfaces, e.g.
-/// `dbdcx:runtime/task-execution@0.1.0#[constructor]worker`.
+/// `dbdcx:runtime/work-execution@0.3.0#[constructor]worker`.
 export function contractOf(module) {
     const names = [
         ...WebAssembly.Module.imports(module).map(entry => entry.module),
@@ -148,7 +148,7 @@ export class DBDCExtension {
     }
 
     /// An instance: its exports by interface. `imports` are the functions of the host by interface, without version,
-    /// e.g. `dbdcx:runtime/tasks`; WASI comes from this package and cannot be replaced.
+    /// e.g. `dbdcx:runtime/work`; WASI comes from this package and cannot be replaced.
     async instantiate(imports, options = {}) {
         const { instantiate, modules } = this.#glue;
         const getCoreModule = name => (name === CODE_MODULE ? this.module : modules[name]);

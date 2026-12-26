@@ -8,7 +8,7 @@ use dbdcx::arrow_array::{RecordBatch, StringArray};
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_ipc::reader::StreamReader;
 use dbdcx::functions::{
-    Description, FederationDescription, Function, HostContext, Metadata, NATIVE_TYPE, Scheduler, Task, Worker,
+    Description, FederationDescription, Function, HostContext, Metadata, NATIVE_TYPE, RunContext, TableWork, Worker,
 };
 use dbdcx_test_extension_common::{emit_state, text_column};
 
@@ -67,7 +67,7 @@ impl Function for RemoteQuery {
         Ok(result)
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let sql = metadata.string_argument(0)?;
         let public = metadata.name() == "public_query";
         if !public
@@ -75,7 +75,7 @@ impl Function for RemoteQuery {
         {
             return Err(Error::new("unexpected credentials"));
         }
-        let task = if let Some(bytes) = metadata.result_schema() {
+        let work = if let Some(bytes) = metadata.result_schema() {
             if metadata.federation().is_some() || metadata.plan_data().is_some() {
                 return Err(Error::new("source data reached execution"));
             }
@@ -88,7 +88,7 @@ impl Function for RemoteQuery {
             if *schema != projection() {
                 return Err(Error::new("unexpected projection"));
             }
-            Task::new(emit_join).constant_state(sql)
+            TableWork::new(emit_join).constant_state(sql)
         } else {
             let schema = metadata
                 .optional_string_argument(if public { 1 } else { 4 })?
@@ -98,9 +98,9 @@ impl Function for RemoteQuery {
             } else {
                 metadata.string_argument(2)?
             };
-            Task::new(emit_state).constant_state(format!("{schema} | {prefix} | {sql}"))
+            TableWork::new(emit_state).constant_state(format!("{schema} | {prefix} | {sql}"))
         };
-        scheduler.schedule_task(task.produces_output()).await?;
+        run.yield_work(work.produces_output()).await?;
         Ok(())
     }
 }

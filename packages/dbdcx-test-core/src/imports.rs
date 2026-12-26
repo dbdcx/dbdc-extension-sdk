@@ -1,4 +1,4 @@
-//! What the functions that an extension imports work on, for every engine. The engine calls the tables with the
+//! The state used by extension imports, for every engine. The engine calls the tables with the
 //! arguments of its bindings; `dbdcx:runtime/scheduler` is up to it, as it knows its instances.
 
 use std::collections::HashMap;

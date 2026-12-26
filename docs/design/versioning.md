@@ -16,7 +16,7 @@ version, and how JavaScript hosts run every version with `@dbdcx/loader`.
   from its copy. Doc comments are left out of the comparison, and so are the comments and the spacing of the schemas,
   so fixing docs needs no new version. The failure lists the lines that changed.
 - **The next version is a draft.** The first change after a release makes `spec/current/` `<next>-draft`, e.g.
-  `0.3.0-draft`, in both packages, and a release removes the suffix. A draft can still change without a new name, so
+  `0.4.0-draft`, in both packages, and a release removes the suffix. A draft can still change without a new name, so
   nothing that stays depends on one: the registry rejects extensions of drafts (Checking Extensions), and releases of
   `@dbdcx/loader` run none.
 - **Exact versions.** A version matches only itself: before 1.0 every change to the interfaces is a minor version, and
@@ -74,6 +74,10 @@ const extension = await loadStreaming(fetch(url)); // the component, or load(byt
 extension.contract; // e.g. '0.1.0'
 const instance = await extension.instantiate({ 'dbdcx:runtime/tasks': { produceMorsel, takeResult }, … });
 ```
+
+The example uses the released `0.1.0` contract. In `0.3.0` the work interface is `dbdcx:runtime/work` and the
+guest exports `workExecution`. An embedding that runs components from both versions supplies the import name for
+each version.
 
 `load` takes the code module out of the component, compiles it and reads its version. `loadStreaming` does the same with
 a response while it downloads: it reads the component's own sections before the code module, about 3.5 KB in 40

@@ -259,7 +259,7 @@ impl Metadata {
         fb::root_as_metadata(&self.bytes).expect("parse verified the metadata")
     }
 
-    /// E.g. for the state of a task, see [`parse`](Self::parse).
+    /// E.g. for the shared state of workers, see [`parse`](Self::parse).
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }

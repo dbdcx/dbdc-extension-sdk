@@ -33,14 +33,18 @@ pub(crate) fn call(imports: &Imports, instance: usize, name: &str, args: &Array)
     let interface = interface.split_once('@').map_or(interface, |(interface, _)| interface);
     let caller = imports.caller(instance)?;
     let value = match (interface, function) {
-        ("dbdcx:runtime/tasks", "produce-morsel") => match imports.execution()?.produce_morsel(caller)? {
-            MorselState::Pending => case("pending"),
-            MorselState::Ready(morsel) => variant("ready", Some(list_of_bytes(&morsel))),
-            MorselState::End => case("end"),
-        },
-        ("dbdcx:runtime/tasks", "take-result") => optional(imports.execution()?.take_result(caller)?, |result| {
-            list_of_bytes(&result)
-        }),
+        ("dbdcx:runtime/work" | "dbdcx:runtime/tasks", "produce-morsel") => {
+            match imports.execution()?.produce_morsel(caller)? {
+                MorselState::Pending => case("pending"),
+                MorselState::Ready(morsel) => variant("ready", Some(list_of_bytes(&morsel))),
+                MorselState::End => case("end"),
+            }
+        }
+        ("dbdcx:runtime/work" | "dbdcx:runtime/tasks", "take-result") => {
+            optional(imports.execution()?.take_result(caller)?, |result| {
+                list_of_bytes(&result)
+            })
+        }
         ("dbdcx:functions/execution", "report-metrics") => {
             imports.execution()?.report_metrics(report(&arg(0))?)?;
             JsValue::UNDEFINED

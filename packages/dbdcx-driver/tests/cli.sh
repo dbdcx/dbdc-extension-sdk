@@ -56,7 +56,7 @@ grep -F 'expected 1 rows, got 10' error
 echo '{"function":"integers","arguments":[10],"expected":{"batches":42}}' >cases/wrong.json
 if "$driver" test "$simple" --cases cases 2>error; then exit 1; fi
 grep -F 'expected 42 batches' error
-echo '{"function":"fetch_around_task"}' >unmatched.json
+echo '{"function":"fetch_around_work"}' >unmatched.json
 if "$driver" run "$lifecycle" --backend wasmtime --case unmatched.json 2>error; then exit 1; fi
 grep -F 'no HTTP fixture' error
 if "$driver" run "$simple" --backend unknown --case "$examples/integers.json" 2>error; then exit 1; fi

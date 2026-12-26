@@ -25,7 +25,12 @@ export default defineConfig({
     }],
     build: {
         target: 'es2022',
-        rolldownOptions: { input: path.resolve(root, page) },
+        rolldownOptions: page === 'hyper_tests.html' ? {
+            // apache-arrow by a name that the import map of the page knows, with all its exports
+            input: { page: path.resolve(root, page), arrow: path.resolve(root, 'src/arrow.ts') },
+            preserveEntrySignatures: 'strict',
+            output: { entryFileNames: ({ name }) => (name === 'arrow' ? 'arrow.js' : 'assets/[name]-[hash].js') },
+        } : { input: path.resolve(root, page) },
     },
     // The package as npm has it, built by Bazel
     resolve: { alias: { '@dbdcx/loader': path.resolve(root, '../dbdcx-loader/package/index.js') } },

@@ -1,4 +1,4 @@
-//! Functions that show the life of a call: one task after the other, HTTP waits while it is planned and run, what planning
+//! Functions that show the life of a call: successive submissions, HTTP waits while it is planned and run, what planning
 //! leaves for the execution, and which states live.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Worker};
 use dbdcx_test_extension_common::{emit_state, emit_text, fetch_page, from_bytes, number, text_column, to_bytes};
 
-/// Schedules a task for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
+/// Submits work for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
 pub struct Phases;
 
 impl Function for Phases {
@@ -17,13 +17,13 @@ impl Function for Phases {
         text_column()
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         for phase in 1..=number(metadata, 0)? {
-            let task = Task::new(emit_phase)
+            let work = TableWork::new(emit_phase)
                 .produces_output()
                 .constant_state(to_bytes([phase]))
                 .consumes_morsel_list(["first", "second"]);
-            scheduler.schedule_task(task).await?;
+            run.yield_work(work).await?;
         }
         Ok(())
     }
@@ -37,25 +37,24 @@ async fn emit_phase(phase: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Erro
     Ok(Vec::new())
 }
 
-/// Waits on HTTP before a task, in the task and after it, and emits the pages in this order.
-pub struct FetchAroundTask;
+/// Waits on HTTP before, during and after a work submission, and emits the pages in this order.
+pub struct FetchAroundWork;
 
-impl Function for FetchAroundTask {
+impl Function for FetchAroundWork {
     async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
         text_column()
     }
 
-    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
-        let before = fetch_page(scheduler, 0).await?;
-        let during = scheduler
-            .schedule_task(Task::new(fetch).constant_state(to_bytes([1])))
+    async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
+        let before = fetch_page(run, 0).await?;
+        let during = run
+            .yield_work(TableWork::new(fetch).constant_state(to_bytes([1])))
             .await?;
-        scheduler.yield_now().await;
-        let after = fetch_page(scheduler, 2).await?;
+        run.yield_now().await;
+        let after = fetch_page(run, 2).await?;
         let during = String::from_utf8_lossy(&during[0]);
         let pages = format!("{before}, {during}, {after}");
-        scheduler
-            .schedule_task(Task::new(emit_state).produces_output().constant_state(pages))
+        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(pages))
             .await?;
         Ok(())
     }
@@ -81,11 +80,10 @@ impl Function for InferSchema {
         })
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let page = metadata.plan_data().ok_or("the plan data is missing")?;
         let output = [b"planned ", page].concat();
-        scheduler
-            .schedule_task(Task::new(emit_state).produces_output().constant_state(output))
+        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(output))
             .await?;
         Ok(())
     }
@@ -117,9 +115,9 @@ impl Function for LiveCalls {
         text_column()
     }
 
-    async fn run(_: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let _counted = Counted::new();
-        scheduler.schedule_task(Task::new(count_live).produces_output()).await?;
+        run.yield_work(TableWork::new(count_live).produces_output()).await?;
         Ok(())
     }
 }
@@ -133,7 +131,7 @@ async fn count_live(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 
 dbdcx::export! {
     table "phases" => Phases,
-    table "fetch_around_task" => FetchAroundTask,
+    table "fetch_around_work" => FetchAroundWork,
     table "infer_schema" => InferSchema,
     table "live_calls" => LiveCalls,
 }

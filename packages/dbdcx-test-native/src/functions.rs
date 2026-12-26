@@ -42,7 +42,7 @@ impl Runtime {
         Ok((executor, instance.start(executor)?))
     }
 
-    /// The same for a function that returns a task at once: also begins one worker of the task on the instance.
+    /// The same for a function that returns work at once: also starts one worker on the instance.
     pub fn begin_worker(
         &self,
         instance: &mut Instance,
@@ -54,14 +54,14 @@ impl Runtime {
         Ok((executor, worker, instance.start(worker)?))
     }
 
-    /// Creates the first worker of the task that an executor returned, on the instance.
+    /// Creates the first worker on the instance for work the executor returned.
     pub fn create_worker(&self, instance: &mut Instance, status: Status) -> Result<Handle> {
-        let Status::Scheduled(task) = status else {
-            bail!("expected a task: {status:?}");
+        let Status::Scheduled(work) = status else {
+            bail!("expected work: {status:?}");
         };
         let mut execution = self.imports().execution()?;
-        execution.schedule(task)?;
-        let new = execution.join().context("the task wants no worker")?;
+        execution.schedule(work)?;
+        let new = execution.join().context("the submission has no worker")?;
         drop(execution);
         self.imports().enter(0, new.caller)?;
         instance.create(Create::Worker(new.body, new.state.to_vec()))

@@ -47,7 +47,7 @@ impl Host for Mock {
 #[test]
 fn planner_executor_and_workers_use_the_supplied_host() -> Result<()> {
     let extension = wasmtime("LIFECYCLE");
-    let mut call = Call::new(Kind::Table, "fetch_around_task");
+    let mut call = Call::new(Kind::Table, "fetch_around_work");
     let err = extension.run(&call, &()).unwrap_err();
     assert!(err.0.contains("unhandled HTTP"), "{err}");
     let host = Mock(Cell::new(0));
@@ -113,6 +113,22 @@ fn changed_files_keep_the_plan_and_refresh_the_source_metadata() -> Result<()> {
     assert_eq!(output.progress(), 1);
     assert_eq!(output.live_external_sources, 0);
     assert_eq!(output.columns(), ["abc"]);
+    Ok(())
+}
+
+// The Arrow type of JSON is that of text, so the host needs the type in the metadata of the field.
+#[test]
+fn a_scalar_function_returns_json() -> Result<()> {
+    let extension = load("SIMPLE");
+    let mut call = Call::new(Kind::Scalar, "number_json");
+    call.arguments.push(Argument::Input(batch(&[3, 11])?));
+    let result = extension.run(&call, &())?;
+    let expected = [3, 11].map(|number| Some(format!(r#"{{"number": {number}}}"#)));
+    assert_eq!(string_output(&result.outputs()[0])?, expected);
+    // What the extension emitted, which Hyper converts
+    let emitted = wasmtime("SIMPLE").run(&call, &())?.batches()?;
+    let field = emitted[0].schema().field(0).clone();
+    assert_eq!(field.metadata().get("dbdcx:type").map(String::as_str), Some("JSON"));
     Ok(())
 }
 
@@ -213,10 +229,10 @@ fn scalar_calls_get_constants_after_their_columns_and_null_for_those_left_out() 
         call.arguments.extend(constants);
         extension.run(&call, &())
     };
-    let both = call(vec![Argument::Text("<".into()), Argument::Text(">".into())])?;
+    let both = call(vec![Argument::Text("«".into()), Argument::Text("»".into())])?;
     assert_eq!(
         string_output(&both.outputs()[0])?,
-        [Some("<a>".into()), None, Some("<b>".into())]
+        [Some("«a»".into()), None, Some("«b»".into())]
     );
     let prefix = call(vec![Argument::Text("<".into())])?;
     assert_eq!(

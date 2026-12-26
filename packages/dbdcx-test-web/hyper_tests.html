@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>dbdcx extension tests in Hyper</title>
+    <!-- hyperdb-wasm is served as npm has it, next to the bundle -->
+    <script type="importmap">{ "imports": { "apache-arrow": "./arrow.js" } }</script>
+</head>
+<body>
+    <div id="mocha"></div>
+    <script type="module" src="./src/hyper_tests.ts"></script>
+</body>
+</html>

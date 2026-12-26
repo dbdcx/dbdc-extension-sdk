@@ -11,7 +11,7 @@ use dbdcx_schemas::functions as fb;
 use dbdcx_schemas::runtime;
 use flatbuffers::FlatBufferBuilder;
 
-use crate::execution::Task;
+use crate::execution::Work;
 use crate::types::Wait;
 use crate::{Error, ExternalSourceFile, Result};
 
@@ -20,8 +20,8 @@ use crate::{Error, ExternalSourceFile, Result};
 pub enum Status {
     /// With a copy of the description, or of the result of a worker if it has one.
     Done(Option<Vec<u8>>),
-    /// The executor returned a task, copied.
-    Scheduled(Task),
+    /// The executor returned a work, copied.
+    Scheduled(Work),
     /// For one of these.
     Waiting(Vec<Wait>),
     /// A worker gave a batch of output, copied. It goes on at once.
@@ -205,6 +205,14 @@ pub fn with_inputs(metadata: &[u8], kind: Kind, inputs: usize) -> Result<Vec<u8>
 pub fn with_plan_data(metadata: &[u8], plan_data: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut metadata = decode_metadata(metadata)?;
     metadata.plan_data = plan_data.map(<[u8]>::to_vec);
+    Ok(encode_metadata(&metadata))
+}
+
+/// The metadata for the executor of a scalar function: also the schema of its result, whose field has the metadata of
+/// types such as JSON.
+pub(crate) fn with_result_schema(metadata: &[u8], schema: &Schema) -> Result<Vec<u8>> {
+    let mut metadata = decode_metadata(metadata)?;
+    metadata.result_schema = Some(stream(schema, None)?);
     Ok(encode_metadata(&metadata))
 }
 

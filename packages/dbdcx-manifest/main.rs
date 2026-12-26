@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use dbdcx_manifest::{Manifest, embed, package, read};
+use dbdcx_manifest::{Manifest, embed, package, read, unknown_fields};
 use serde::Serialize;
 
 /// The manifest of an extension, as `manifest print` prints it.
@@ -42,6 +42,9 @@ fn main() -> Result<()> {
                 })
             })
             .with_context(|| manifest.clone())?;
+            for field in unknown_fields(&yaml)? {
+                eprintln!("warning: {manifest}: ignores the unknown field {field}, a typo or one of a newer SDK");
+            }
             let embedded =
                 embed(&parsed, &read_file(component)?).with_context(|| format!("{component} with {manifest}"))?;
             std::fs::write(output, embedded).with_context(|| output.clone())

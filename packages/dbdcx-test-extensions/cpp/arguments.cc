@@ -17,41 +17,56 @@ struct Echo {
         co_return co_await Description::from_fields({{"value", NANOARROW_TYPE_STRING}});
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto value = co_await metadata.string_argument(0);
-        co_yield Task(emit_value).produces_output().constant_state(std::move(value));
+        co_yield TableWork(emit_value).produces_output().constant_state(std::move(value));
     }
 };
 
 /// The text of each row between a prefix and a suffix, which are constants; a NULL suffix is none.
-struct Affix : ScalarFunction {
-    std::string prefix, suffix;
-
+struct Affix {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         co_return co_await Description::scalar(NANOARROW_TYPE_STRING);
     }
 
-    static Future<Affix> prepare_evaluator(const Metadata& metadata, const Buffer&, const HostContext&) {
+    static Future<void> run(const Metadata& metadata, ScalarRunContext& cx) {
         auto prefix = co_await metadata.string_argument(1);
         auto suffix = co_await metadata.optional_string_argument(2);
-        co_return Affix{.prefix = std::move(prefix), .suffix = suffix.value_or("")};
+        // The prefix byte length, followed by the prefix and suffix.
+        auto size = static_cast<uint64_t>(prefix.size());
+        std::string state(reinterpret_cast<const char*>(&size), sizeof(size));
+        state.append(prefix);
+        if (suffix) state.append(*suffix);
+        co_await cx.yield_work(ScalarWork::from_worker<affix>().constant_state(std::move(state)));
     }
 
-    Future<Array> evaluate(const Array& batch, Reporter&) {
-        if (batch.columns() != 1)
-            co_return fail("the input has " + std::to_string(batch.columns()) + " columns, not 1");
-        const auto* texts = batch.column(0);
-        if (texts->storage_type != NANOARROW_TYPE_STRING) co_return fail("the text is no string");
-        ArrayBuilder affixed(NANOARROW_TYPE_STRING);
-        for (int64_t row = 0; row < batch.length(); row++) {
-            if (ArrowArrayViewIsNull(texts, row)) {
-                affixed.values().append_null();
-                continue;
+    static Future<Buffer> affix(const Buffer& state, ScalarWorker& worker) {
+        uint64_t size;
+        if (state.size() < sizeof(size)) co_return fail("the affix state has no prefix length");
+        std::memcpy(&size, state.data(), sizeof(size));
+        const auto affixes = state.text().substr(sizeof(size));
+        if (size > affixes.size()) co_return fail("the affix state has a truncated prefix");
+        const auto prefix = affixes.substr(0, size);
+        const auto suffix = affixes.substr(size);
+        co_await worker.map_batches([&](const Array& batch, Reporter&) -> Future<Array> {
+            if (batch.columns() != 1)
+                co_return fail("the input has " + std::to_string(batch.columns()) + " columns, not 1");
+            const auto* texts = batch.column(0);
+            if (texts->storage_type != NANOARROW_TYPE_STRING) co_return fail("the text is no string");
+            ArrayBuilder affixed(NANOARROW_TYPE_STRING);
+            for (int64_t row = 0; row < batch.length(); row++) {
+                if (ArrowArrayViewIsNull(texts, row)) {
+                    affixed.values().append_null();
+                    continue;
+                }
+                auto text = ArrowArrayViewGetStringUnsafe(texts, row);
+                auto result = std::string(prefix);
+                result.append(text.data, static_cast<size_t>(text.size_bytes)).append(suffix);
+                affixed.values().append(result);
             }
-            auto text = ArrowArrayViewGetStringUnsafe(texts, row);
-            affixed.values().append(prefix + std::string(text.data, static_cast<size_t>(text.size_bytes)) + suffix);
-        }
-        co_return co_await affixed.finish();
+            co_return co_await affixed.finish();
+        });
+        co_return Buffer();
     }
 };
 

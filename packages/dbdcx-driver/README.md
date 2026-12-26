@@ -2,7 +2,7 @@
 
 By default, `dbdcx-driver` embeds Wasmtime and uses the SDK's native host and task scheduler.
 Give it a WebAssembly component and a call.
-It calls `describe_call`, passes the plan data to `run`, and drives tasks, morsel generators, workers and
+It calls `describe_call`, passes the plan data to `run`, and drives submitted work, morsel generators, workers and
 resumptions until the call finishes.
 You can debug the same component you ship if you retain its DWARF information.
 
@@ -19,9 +19,9 @@ engine only when a target needs it.
 
 For native Hyper, Rust and the CLI use [Hyper API for Rust](https://github.com/tableau/hyper-api-rust).
 The C++ binding uses the [C++ Hyper API](https://tableau.github.io/hyper-db/docs/releases/).
-Both use the server bundled with the C++ package by default. To use a different installation, set
-`HYPERD_PATH` to its `hyperd` executable. Keep the matching `wasm_udf_compiler` beside `hyperd` or in its
-Bazel output tree.
+Both default to the server bundled with the C++ package. The pinned public release (0.0.27579) lacks Wasm UDFs.
+For now, set `HYPERD_PATH` to a build with `LANGUAGE wasm`, its matching `wasm_udf_compiler` and the SDK's
+contract 0.3.0. Keep the helper beside `hyperd` or in its Bazel output tree.
 
 Hyper Wasm runs the experimental [hyperdb-wasm](https://www.npmjs.com/package/hyperdb-wasm) package
 in the SDK's Playwright browsers. With `--//packages/dbdcx-driver:hyper_wasm`, choose `DBDCX_BROWSER=chromium`
@@ -72,6 +72,56 @@ The primary message identifies the phase that failed. A Wasm trap produces a gen
 
 Use Wasmtime for LLDB, sequential-only files, changing files between planning and execution, and exact batch sizes.
 On Hyper, progress, source byte counts and live handles stay zero, and guest logs stay empty.
+
+## Test SQL In Hyper
+
+An extension's own repository should also test how SQL uses it, with `dbdcx_hyper_test`. It installs the extension in
+the pinned Hyper Wasm with `installExtension`, as an application does, and runs files of SQL with the expected results.
+The targets, one per browser and Chromium by default, are part of `bazel test //...`.
+
+```starlark
+dbdcx_hyper_test(
+    name = "hyper_test",
+    srcs = glob(["tests/hyper/*.test"]),
+    extension = ":greetings",
+)
+```
+
+The files use a part of the format of Hyper's own `.test` files, so Hyper's test runner reads them the same way.
+An empty line ends a record, and comments go between records.
+
+```text
+# Greets each word
+query N rowsort
+SELECT hello(word) FROM words('Ada Grace')
+----
+Hello, Ada!
+Hello, Grace!
+
+query tsv NN
+SELECT word, length(word) FROM words('Ada') ORDER BY word
+----
+Ada	3
+
+# Words may not have digits
+statement error 22000 user
+SELECT hello(word) FROM words('R2D2')
+```
+
+- `query <signature>` compares the results after `----`, one value per line, row after row. The signature has a letter
+  per column that says how to render its values. It does not check their type:
+  - `N`: as they are. The default choice.
+  - `I`: numbers as the nearest integer, with halves away from zero, for results that are not exact.
+- `query tsv <signature>` has one line per row instead, with tabs between the values. Use it for several columns.
+- `rowsort` after the signature sorts the rows of the query as text, so 10 comes before 9. Write them in that order.
+- NULL is `NULL` and an empty text `(empty)`. Cast dates, numerics and lists to text.
+- `statement ok` only has to run. `statement error <SQLSTATE> <source>` has to fail like that. Both are optional, but
+  without the SQLSTATE the test also passes if the SQL has a mistake. Hyper fails with `22000 user` if a scalar function
+  fails, and with `42P13 user` if a table function fails before it has its columns. The message of the extension is
+  the detail of the error: a test that fails prints it, but none can check it, so test those on the other hosts.
+- `${files}` is the folder of the files in `data`, for external sources. `${server}` is the URL of the `server`, the
+  only origin that the extension can send requests to, and `${server_port}` its port.
+- All statements of a target share one connection, in the order of `srcs`.
 
 ## Test against an HTTP server
 
@@ -238,7 +288,7 @@ dbdcx-driver run "$cpp/lifecycle.wasm" --case packages/dbdcx-driver/examples/htt
 dbdcx-driver run "$cpp/external_sources.wasm" --case packages/dbdcx-driver/examples/sources.json
 ```
 
-The [HTTP case](examples/http.json) serves the three requests issued before, during and after a task.
+The [HTTP case](examples/http.json) serves the three requests issued before, during and after a work submission.
 The [source case](examples/sources.json) reads four bytes from a local file starting at offset two.
 All fixture paths are relative to the case file.
 

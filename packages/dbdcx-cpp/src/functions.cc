@@ -61,10 +61,10 @@ std::optional<Buffer> detail::Exchange::hand_over() { return std::exchange(offer
 Future<std::optional<Buffer>> Worker::next_morsel() {
     report();
     for (;;) {
-        dbdcx_runtime_tasks_morsel_state_t state;
-        dbdcx_runtime_tasks_produce_morsel(&state);
-        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_END) co_return std::nullopt;
-        if (state.tag == DBDCX_RUNTIME_TASKS_MORSEL_STATE_READY) co_return detail::take(state.val.ready);
+        dbdcx_runtime_work_morsel_state_t state;
+        dbdcx_runtime_work_produce_morsel(&state);
+        if (state.tag == DBDCX_RUNTIME_WORK_MORSEL_STATE_END) co_return std::nullopt;
+        if (state.tag == DBDCX_RUNTIME_WORK_MORSEL_STATE_READY) co_return detail::take(state.val.ready);
         co_await Suspension({{Wait::Morsel}});
     }
 }
@@ -116,54 +116,64 @@ Future<void> detail::each_of_list(const Buffer& list, MorselGenerator& generator
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Tasks
+// Work
 
-Future<std::vector<Buffer>> Scheduler::schedule(Task task) {
+Future<std::vector<Buffer>> RunContext::yield_work(TableWork work) {
+    if (work_) co_await fail("a table function can yield only one work submission at a time");
     report();
-    /// Takes the task back if `run` does not wait for it anymore.
+    /// Takes the work back if `run` does not wait for it anymore.
     struct Scheduled {
-        Scheduler& scheduler;
-        ~Scheduled() { scheduler.task_ = nullptr; }
+        RunContext& cx;
+        ~Scheduled() { cx.work_ = nullptr; }
     };
-    task_ = &task;
+    work_ = &work;
     results_.reset();
     Scheduled scheduled{*this};
-    // Without a reason: the call returns the task
+    // Without a reason: the call returns the work
     while (!results_) co_await Suspension({});
     co_return std::move(*results_);
+}
+
+Future<std::vector<Buffer>> ScalarRunContext::yield_work(ScalarWork work) {
+    if (std::exchange(submitted_, true)) co_await fail("a scalar function can evaluate its input only once");
+    report();
+    auto results =
+        co_await cx_.yield_work(std::move(work.work_).constant_state(detail::join_state(work.work_.state_, result_)));
+    finished_ = true;
+    co_return results;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scalar functions
 
-Buffer detail::join_state(const Buffer& prepared, const Metadata& metadata) {
-    auto begin = static_cast<uint32_t>(prepared.size());
-    std::vector<uint8_t> state(prepared.size() + metadata.bytes().size() + sizeof(begin));
-    // The metadata need not be aligned here, see split_state
-    auto* end = std::copy_n(prepared.data(), prepared.size(), state.data());
-    end = std::copy_n(metadata.bytes().data(), metadata.bytes().size(), end);
+Buffer detail::join_state(const Buffer& state, const Buffer& tail) {
+    auto begin = static_cast<uint32_t>(state.size());
+    std::vector<uint8_t> joined(state.size() + tail.size() + sizeof(begin));
+    // The tail need not be aligned here, see split_state
+    auto* end = std::copy_n(state.data(), state.size(), joined.data());
+    end = std::copy_n(tail.data(), tail.size(), end);
     std::memcpy(end, &begin, sizeof(begin));
-    return state;
+    return joined;
 }
 
-Result<std::pair<Buffer, Metadata>> detail::split_state(const Buffer& state) {
+Result<std::pair<Buffer, Buffer>> detail::split_state(const Buffer& joined) {
     uint32_t begin = 0;
-    if (state.size() < sizeof(begin)) return fail("the state of an evaluator is invalid");
-    size_t end = state.size() - sizeof(begin);
-    std::memcpy(&begin, state.data() + end, sizeof(begin));
-    if (begin > end) return fail("the state of an evaluator is invalid");
-    std::vector<uint8_t> bytes(state.data() + begin, state.data() + end);
-    return Metadata::parse(std::move(bytes)).transform([&](Metadata metadata) {
-        return std::pair(state.slice(0, begin), std::move(metadata));
-    });
+    if (joined.size() < sizeof(begin)) return fail("the state of a scalar worker is invalid");
+    size_t end = joined.size() - sizeof(begin);
+    std::memcpy(&begin, joined.data() + end, sizeof(begin));
+    if (begin > end) return fail("the state of a scalar worker is invalid");
+    // Copied, so that it is aligned like the state
+    std::vector<uint8_t> tail(joined.data() + begin, joined.data() + end);
+    return std::pair(joined.slice(0, begin), Buffer(std::move(tail)));
 }
 
-Result<Array> detail::one_column(const Array& results, int64_t rows) {
+Result<Array> detail::one_column(const Array& results, int64_t rows, const ArrowSchema* result) {
     if (results.length() != rows) {
         return fail("the function returned " + std::to_string(results.length()) + " results for " +
                     std::to_string(rows) + " rows");
     }
-    return results.as_column(RESULT);
+    const bool typed = result->release && result->n_children == 1;
+    return results.as_column(RESULT, typed ? result->children[0]->metadata : nullptr);
 }
 
 const detail::Registration*& detail::Registration::first() {

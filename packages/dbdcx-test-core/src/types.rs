@@ -10,7 +10,7 @@ pub enum Wait {
     Morsel,
 }
 
-/// What `tasks.produce-morsel` returns.
+/// What `work.produce-morsel` returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MorselState {
     Pending,
