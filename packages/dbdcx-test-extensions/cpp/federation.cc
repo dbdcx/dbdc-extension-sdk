@@ -40,7 +40,7 @@ Future<Buffer> emit_join(const Buffer& sql, Worker& worker) {
     ArrayBuilder batch(co_await projection());
     batch.column(0).append(sql.text());
     batch.column(1).append("customer");
-    co_await worker.emit_rows(co_await batch.finish());
+    co_await worker.yield_rows(co_await batch.finish());
     co_return Buffer();
 }
 

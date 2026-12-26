@@ -176,7 +176,7 @@ async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error
         worker.progress(values.len() as u64);
         let batch = RecordBatch::try_new(Arc::new(Integers::schema()), vec![Arc::new(values)])
             .map_err(|e| Error::new(format!("invalid batch: {e}")))?;
-        worker.emit_rows(&batch).await?;
+        worker.yield_rows(&batch).await?;
     }
     Ok(Vec::new())
 }

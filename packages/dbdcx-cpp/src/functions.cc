@@ -75,13 +75,13 @@ Future<std::optional<Array>> Worker::next_input() {
     co_return co_await Array::from_stream(std::move(*stream));
 }
 
-Future<void> Worker::emit_stream(Buffer stream) {
+Future<void> Worker::yield_stream(Buffer stream) {
     if (stream.empty()) co_await fail("output must not be empty");
     report();
     co_await exchange_.offer(std::move(stream));
 }
 
-Future<void> Worker::emit_rows(Array batch) { co_await emit_stream(co_await batch.to_stream()); }
+Future<void> Worker::yield_rows(Array batch) { co_await yield_stream(co_await batch.to_stream()); }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Morsel generators

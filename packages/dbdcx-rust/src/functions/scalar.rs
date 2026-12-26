@@ -183,7 +183,7 @@ impl DerefMut for ScalarRunContext<'_> {
     }
 }
 
-/// A scalar worker can report and answer batches; it cannot read or emit them independently.
+/// A scalar worker can report and answer batches; it cannot read or yield them independently.
 pub struct ScalarWorker<'a> {
     worker: &'a mut Worker,
     /// The metadata of the field of the result, e.g. for JSON, whose Arrow type is that of text
@@ -201,7 +201,7 @@ impl ScalarWorker<'_> {
             while let Some(batch) = self.worker.next_input().await? {
                 let column = evaluate(&batch, self.worker).await?;
                 self.worker
-                    .emit_rows(&one_column(column, batch.num_rows(), &self.result)?)
+                    .yield_rows(&one_column(column, batch.num_rows(), &self.result)?)
                     .await?;
             }
             self.drained = true;

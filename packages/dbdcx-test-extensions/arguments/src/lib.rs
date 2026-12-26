@@ -31,7 +31,7 @@ async fn emit_value(value: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Erro
     let value = String::from_utf8_lossy(value);
     let values = Arc::new(StringArray::from(vec![Some(&*value), None])) as ArrayRef;
     let batch = RecordBatch::try_from_iter([("value", values)]).map_err(|e| Error::new(e.to_string()))?;
-    worker.emit_rows(&batch).await?;
+    worker.yield_rows(&batch).await?;
     Ok(Vec::new())
 }
 

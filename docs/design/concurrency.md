@@ -44,10 +44,10 @@ of the executor, which has nothing else to do while the work runs.
 
 ## What Workers Share
 
-The submitted state, the morsels and the worker results are bytes, which go through the host. So nothing depends
-on where a worker runs, and every instance can have a memory of its own. A result is copied to the host, then to the
-executor, and again to every instance if it is part of the state of the next submission. So large data should be emitted, not
-returned, and a morsel should have what only one worker needs.
+The submitted state, the morsels and the worker results are bytes, which go through the host. So nothing depends on
+where a worker runs, and every instance can have a memory of its own. A result is copied to the host, then to the
+executor, and again to every instance if it is part of the state of the next submission. So large data should be yielded
+as rows, not returned, and a morsel should have what only one worker needs.
 
 The alternative was to share the whole memory of the executor with the workers, as a copy or a copy-on-write mapping for
 every instance. Pointers stay valid then, and nothing is serialized. But the host needs snapshots, what workers write

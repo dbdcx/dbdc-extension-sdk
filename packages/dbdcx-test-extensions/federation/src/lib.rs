@@ -26,7 +26,7 @@ async fn emit_join(sql: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> 
     let column = |text| Arc::new(StringArray::from(vec![text]));
     let batch = RecordBatch::try_new(Arc::new(projection()), vec![column(sql), column("customer")])
         .map_err(|e| Error::new(e.to_string()))?;
-    worker.emit_rows(&batch).await?;
+    worker.yield_rows(&batch).await?;
     Ok(Vec::new())
 }
 

@@ -70,7 +70,7 @@ inline dbdcx::Result<dbdcx::Array> strings(const std::string& column,
 
 /// Emits one row with this text.
 inline dbdcx::Future<void> emit_text(dbdcx::Worker& worker, std::string text) {
-    co_await worker.emit_rows(co_await strings("text", {text}));
+    co_await worker.yield_rows(co_await strings("text", {text}));
 }
 
 /// For a single worker: emits its state, which is text.

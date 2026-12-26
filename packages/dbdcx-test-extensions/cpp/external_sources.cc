@@ -51,7 +51,7 @@ Future<Buffer> read_sources(const Buffer& state, Worker& worker) {
             co_return fail("the reader and the stream return different bytes");
         }
         auto row = source.path + ": " + content;
-        co_await worker.emit_rows(co_await strings(std::string(column->text()), {row}));
+        co_await worker.yield_rows(co_await strings(std::string(column->text()), {row}));
         worker.progress(1);
     }
     co_return Buffer();
@@ -110,7 +110,7 @@ Future<Buffer> read_range(const Buffer& state, Worker& worker) {
         range = std::to_string(co_await stream.skip(offset)) + ":";
         range += (co_await stream.next()).value_or(Buffer()).text();
     }
-    co_await worker.emit_rows(co_await strings("range", {range}));
+    co_await worker.yield_rows(co_await strings("range", {range}));
     co_return Buffer();
 }
 

@@ -25,7 +25,7 @@ pub fn text_column() -> Result<Description, Error> {
 pub async fn emit_text(worker: &mut Worker, text: impl AsRef<str>) -> Result<(), Error> {
     let column = Arc::new(StringArray::from(vec![text.as_ref()]));
     let batch = RecordBatch::try_new(Arc::new(text_schema()), vec![column]).map_err(|e| Error::new(e.to_string()))?;
-    worker.emit_rows(&batch).await
+    worker.yield_rows(&batch).await
 }
 
 /// The BigInt argument at this position of the call, a number that is not negative.

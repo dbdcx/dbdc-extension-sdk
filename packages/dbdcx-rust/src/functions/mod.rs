@@ -7,7 +7,7 @@
 //! ```
 //! # use dbdcx::{Error, arrow_buffer::Buffer, arrow_schema::DataType};
 //! # use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, Work, Worker};
-//! /// Emits the batches of its input unchanged.
+//! /// Yields the batches of its input unchanged.
 //! struct Echo;
 //!
 //! impl Function for Echo {
@@ -22,7 +22,7 @@
 //!
 //! async fn echo(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 //!     while let Some(batch) = worker.next_input().await? {
-//!         worker.emit_rows(&batch).await?;
+//!         worker.yield_rows(&batch).await?;
 //!     }
 //!     Ok(Vec::new())
 //! }
@@ -31,7 +31,7 @@
 //! # Work
 //!
 //! Workers share an [input](Work::consumes_input) or [morsels](Work::consumes_morsels) until none are left.
-//! Only workers whose work [produces output](Work::produces_output) can emit. Each worker returns a result, and
+//! Only workers whose work [produces output](Work::produces_output) can yield rows. Each worker returns a result, and
 //! `run` goes on with [all their results](RunContext::yield_work). Workers may run on other instances, so their
 //! [state](Work::constant_state), morsels and results are bytes, in whatever format the extension chooses:
 //!
@@ -71,8 +71,8 @@
 //! # Waiting
 //!
 //! A worker can wait for several things at once, with the combinators of the crate `futures`. This one has 8 requests in
-//! flight to a server that answers in Arrow IPC, and emits each response as it is when it is there. [`Reporter::host`]
-//! sends them, because `emit_stream` needs the worker for itself. A [`MorselGenerator`] can do the same:
+//! flight to a server that answers in Arrow IPC, and yields each response as it is when it is there. [`Reporter::host`]
+//! sends them, because `yield_stream` needs the worker for itself. A [`MorselGenerator`] can do the same:
 //!
 //! ```
 //! # use dbdcx::{Error, functions::Worker, runtime::http::Request};
@@ -83,7 +83,7 @@
 //! let requests = stream::iter(urls).map(|url| host.http(Request::get(url)));
 //! let mut responses = requests.buffer_unordered(8);
 //! while let Some(response) = responses.next().await {
-//!     worker.emit_stream(response?.body).await?;
+//!     worker.yield_stream(response?.body).await?;
 //! }
 //! # Ok(())
 //! # }
@@ -129,12 +129,12 @@ pub trait Function: 'static {
     /// the execution. For federation, the host may instead combine several sources into one SQL argument
     /// and supply a fresh result schema without source plan data.
     ///
-    /// Breaking inputs come first: each is read to its end before any worker reads a pipelined input or emits.
+    /// Breaking inputs come first: each is read to its end before any worker reads a pipelined input or yields rows.
     fn run(metadata: &Metadata, cx: &mut RunContext) -> impl Future<Output = Result<(), Error>>;
 }
 
 /// What every operation can ask of the host: HTTP, external sources and yielding. `describe_call` gets only this: it
-/// neither emits nor reports.
+/// neither yields rows nor reports.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostContext(());
 
@@ -190,8 +190,8 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// The same access to the host, which does not borrow this one. For what goes on while the function emits or reports,
-    /// e.g. requests that are sent ahead.
+    /// The same access to the host, which does not borrow this one. For what goes on while the function yields or
+    /// reports, e.g. requests that are sent ahead.
     pub fn host(&self) -> HostContext {
         self.host
     }
@@ -262,7 +262,7 @@ impl Deref for Reporter {
     }
 }
 
-/// What workers can do besides a [`Reporter`]: take morsels, which the host produces, and emit rows, which it
+/// What workers can do besides a [`Reporter`]: take morsels, which the host produces, and yield rows, which it
 /// takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So dropping such a
@@ -304,10 +304,10 @@ impl Worker {
         }
     }
 
-    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only for work that
-    /// [produces output](Work::produces_output). The host takes it when the call returns, so this returns at once,
-    /// unless the last batch is not taken yet.
-    pub async fn emit_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
+    /// Yields an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only for work that
+    /// [produces output](Work::produces_output). The SDK may defer the suspension to the next wait, which saves a call
+    /// per batch, so the host may not have taken the batch when this returns.
+    pub async fn yield_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {
             return Err(Error::new("output must not be empty"));
         }
@@ -316,9 +316,9 @@ impl Worker {
         Ok(())
     }
 
-    /// Emits a record batch, like [`emit_stream`](Self::emit_stream).
-    pub async fn emit_rows(&mut self, batch: &RecordBatch) -> Result<(), Error> {
-        self.emit_stream(model::write_stream(&batch.schema(), Some(batch))?)
+    /// Yields a record batch, like [`yield_stream`](Self::yield_stream).
+    pub async fn yield_rows(&mut self, batch: &RecordBatch) -> Result<(), Error> {
+        self.yield_stream(model::write_stream(&batch.schema(), Some(batch))?)
             .await
     }
 }

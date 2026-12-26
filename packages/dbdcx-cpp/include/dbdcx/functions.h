@@ -29,19 +29,19 @@
 ///         }
 ///     };
 ///     Future<Buffer> echo(const Buffer& state, Worker& worker) {
-///         while (auto batch = co_await worker.next_input()) co_await worker.emit_rows(*batch);
+///         while (auto batch = co_await worker.next_input()) co_await worker.yield_rows(*batch);
 ///         co_return {};
 ///     }
 ///     DBDCX_TABLE("echo", Echo)
 ///
 /// `run` yields one work after the other, and goes on when a work is finished. A work is work that any number of
 /// workers share: the batches of an input, or morsels that a `MorselGenerator` produces. The host decides how many
-/// workers there are, and can change that while they work. Only those of a work that produces output emit. They may be
-/// on other instances, so the state that they get, the morsels and the results are bytes.
+/// workers there are, and can change that while they work. Only those of a work that produces output yield rows. They
+/// may be on other instances, so the state that they get, the morsels and the results are bytes.
 namespace dbdcx {
 
 /// What every operation can ask of the host: HTTP, external sources and yielding. `describe_call` gets only this: it
-/// neither emits nor reports.
+/// neither yields rows nor reports.
 class HostContext {
    public:
     /// Whether the host wants its thread back. Long computations check it now and then, and call `yield_now`. It asks
@@ -129,7 +129,7 @@ class Exchange {
 
 }  // namespace detail
 
-/// What workers can do besides a `Reporter`: take morsels, which the host produces, and emit rows, which
+/// What workers can do besides a `Reporter`: take morsels, which the host produces, and yield rows, which
 /// it takes when the call returns.
 ///
 /// What the host did not finish yet belongs to the worker, not to the future that waits for it. So destroying such a
@@ -145,11 +145,12 @@ class Worker : public Reporter {
     /// The next batch of the input that the work reads, `Work::consumes_input`. None if there are no more for this
     /// worker. It has to work until then, because others may have left already.
     Future<std::optional<Array>> next_input();
-    /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in an output
-    /// work. The host takes it when the call returns, so this returns at once, unless the last batch is not taken yet.
-    Future<void> emit_stream(Buffer stream);
-    /// Emits a record batch, like `emit_stream`.
-    Future<void> emit_rows(Array batch);
+    /// Yields an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only for work that
+    /// produces output. The SDK may defer the suspension to the next wait, which saves a call per batch, so the host
+    /// may not have taken the batch when this returns.
+    Future<void> yield_stream(Buffer stream);
+    /// Yields a record batch, like `yield_stream`.
+    Future<void> yield_rows(Array batch);
 
    private:
     detail::Exchange& exchange_;
@@ -226,7 +227,7 @@ class Work {
         self.input_ = input;
         return std::forward<Self>(self);
     }
-    /// Lets the workers produce output with `Worker::emit_rows`. The host runs the work once
+    /// Lets the workers produce output with `Worker::yield_rows`. The host runs the work once
     /// every breaking input has ended.
     template <typename Self> Self&& produces_output(this Self&& self) {
         self.output_ = true;
@@ -255,7 +256,7 @@ class Work {
 };
 
 /// What `run` uses to yield work and get the results. It can report and use HTTP through the `Reporter`. Workers read
-/// inputs and emit rows.
+/// inputs and yield rows.
 class RunContext : public Reporter {
    public:
     /// Hands work to the host and returns the worker results when it is finished.
@@ -271,7 +272,7 @@ class RunContext : public Reporter {
     std::optional<std::vector<Buffer>> results_;
 };
 
-/// A scalar worker can report and answer batches; it cannot read or emit them independently.
+/// A scalar worker can report and answer batches; it cannot read or yield them independently.
 class ScalarWorker : public Reporter {
    public:
     /// Answers each batch before asking for the next one. The callback returns one value per row.
@@ -280,7 +281,7 @@ class ScalarWorker : public Reporter {
         while (auto batch = co_await worker_.next_input()) {
             auto column = co_await evaluate(*batch, *this);
             report();
-            co_await worker_.emit_rows(co_await detail::one_column(column, batch->length(), result_.get()));
+            co_await worker_.yield_rows(co_await detail::one_column(column, batch->length(), result_.get()));
         }
         drained_ = true;
     }
@@ -398,7 +399,7 @@ concept TableFunction = requires(const Metadata& metadata, const HostContext& ho
     /// the execution. For federation, the host may instead combine several sources into one SQL argument
     /// and supply a fresh result schema without source plan data.
     ///
-    /// Breaking inputs come first: each is read to its end before any worker reads a pipelined input or emits.
+    /// Breaking inputs come first: each is read to its end before any worker reads a pipelined input or yields rows.
     { F::run(metadata, cx) } -> std::same_as<WorkGenerator>;
 };
 

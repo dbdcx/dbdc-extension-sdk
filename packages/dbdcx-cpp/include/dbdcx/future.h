@@ -188,7 +188,7 @@ template <typename T> class [[nodiscard]] Future {
 ///     FutureSet<http::Response> responses;
 ///     for (size_t next = 0; next < urls.size() || !responses.empty();) {
 ///         while (next < urls.size() && responses.size() < 5) responses.push(cx.http({.url = urls[next++]}));
-///         co_await worker.emit_stream((co_await responses.next())->body);
+///         co_await worker.yield_stream((co_await responses.next())->body);
 ///     }
 ///
 /// A set that is destroyed cancels what is left in it.

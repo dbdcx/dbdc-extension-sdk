@@ -194,7 +194,7 @@ impl Function for Integers {
 async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>> {
     while let Some(number) = worker.next_morsel().await? {
         let number = i64::from_le_bytes(number.as_slice().try_into().map_err(|_| "a morsel is no number")?);
-        worker.emit_rows(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
+        worker.yield_rows(&batch_of(number * 1024..(number + 1) * 1024)?).await?;
         worker.progress(1024);
     }
     Ok(Vec::new())
@@ -209,17 +209,17 @@ For tables, `RunContext` submits `Work` and waits for worker results. The host d
 | --- | --- |
 | Work for any number of workers | `Work::new(function)` with `.consumes_morsels(generator, state)`, `.consumes_morsel_list(…)` or `.consumes_input(number)`; without either, it has one worker |
 | Morsels that are produced while workers consume them, e.g. downloads | `.consumes_morsels(generator, state)`: a `MorselGenerator` with `yield_morsel`, which keeps what it started between morsels |
-| Output | `.produces_output()` lets workers emit |
+| Output | `.produces_output()` lets workers yield rows |
 | What every worker reads | `.constant_state(bytes)`, its first argument |
 | The arguments or external sources in a worker | `.constant_state(metadata.bytes())`, and `Metadata::parse` in the worker |
 | At most n workers | `.max_workers(n)` |
 | What the workers returned | `cx.yield_work(work).await?`, a result for each worker |
 | New work discovered by workers | Pass their results as morsels in the next submission |
 
-A worker has `next_morsel` or `next_input`, which decodes a batch of an input, and `emit_stream` and `emit_rows`. The
-worker takes morsels from the host with `produce-morsel`, and the host takes what it emits when the call returns. `run`
-has none of them, so reading or emitting there does not compile. Here one submission reads footers and the next reads
-the row groups:
+A worker has `next_morsel` or `next_input`, which decodes a batch of an input, and `yield_stream` and `yield_rows`. The
+worker takes morsels from the host with `produce-morsel`, and the host takes what it yields when the call returns. `run`
+has none of them, so reading or yielding rows there does not compile. Here one submission reads footers and the next
+reads the row groups:
 
 ```rust
 async fn run(metadata: &Metadata, cx: &mut RunContext) -> Result<()> {
@@ -242,7 +242,7 @@ runs and uses each result column in that same pipeline. The call awaits all work
 
 `ScalarWork::map` takes a batch callback. For worker setup use `ScalarWork::new(worker)`: `run` can prepare shared bytes
 with `constant_state`, cap worker count with `max_workers`, and the worker can keep local state across calls to its batch
-callback in `ScalarWorker::map_batches`. The SDK checks and emits each result before requesting the next batch. Worker
+callback in `ScalarWorker::map_batches`. The SDK checks and yields each result before requesting the next batch. Worker
 count and batch boundaries are up to the host, so results must not depend on either.
 
 Use `run` for call-level setup and pass only what the workers need in `constant_state`. Code before `map_batches`
@@ -257,11 +257,11 @@ it. A few numbers need none, e.g. `to_le_bytes`. JSON or another format of serde
 flat, e.g. a sorted array or Arrow IPC: it arrives as a `Buffer`, which can be read where it is, while everything
 else is deserialized by every worker.
 
-Batches are Arrow record batches: `next_input` decodes them without a copy, `emit_rows` encodes an output. `evaluate`
-gets a `Reporter`, so it can wait on HTTP and report, but not emit; the SDK emits the column and checks that it has one
-value per row. `describe_call` gets a `HostContext` (HTTP, external sources and yielding), so reading, emitting or
-scheduling while planning does not compile. It may infer the schema over HTTP and leave what it found as `plan_data` in
-the description, which `run` reads with `Metadata::plan_data`.
+Batches are Arrow record batches: `next_input` decodes them without a copy, `yield_rows` encodes an output. `evaluate`
+gets a `Reporter`, so it can wait on HTTP and report, but not yield rows; the SDK yields the column and checks that it
+has one value per row. `describe_call` gets a `HostContext` (HTTP, external sources and yielding), so reading, yielding
+rows or scheduling while planning does not compile. It may infer the schema over HTTP and leave what it found as
+`plan_data` in the description, which `run` reads with `Metadata::plan_data`.
 
 External sources are arguments that the host reads. `Metadata::external_sources` returns those of an argument, and the
 `HostContext` opens them:

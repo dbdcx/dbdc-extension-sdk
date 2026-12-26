@@ -92,7 +92,7 @@ impl Work {
         self
     }
 
-    /// Lets the workers produce output with [`Worker::emit_rows`]. The host runs the work once every breaking input
+    /// Lets the workers produce output with [`Worker::yield_rows`]. The host runs the work once every breaking input
     /// has ended.
     pub fn produces_output(mut self) -> Self {
         self.output = true;
@@ -167,7 +167,7 @@ impl Slot {
 }
 
 /// What `run` uses to yield work and get the results. It can report and use HTTP through the [`Reporter`]. Workers
-/// read inputs and emit rows.
+/// read inputs and yield rows.
 pub struct RunContext {
     reports: Reporter,
     slot: Rc<Slot>,

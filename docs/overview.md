@@ -32,7 +32,7 @@ static Buffer process(Buffer part) { return part; }
 
 /// A worker: as many as the host wants process the parts that are there, while the next ones download
 static Future<Buffer> process_parts(const Buffer&, Worker& worker) {
-    while (auto part = co_await worker.next_morsel()) co_await worker.emit_stream(process(*part));
+    while (auto part = co_await worker.next_morsel()) co_await worker.yield_stream(process(*part));
     co_return {};
 }
 
@@ -101,7 +101,7 @@ async fn download_parts(urls: &Buffer, generator: &mut MorselGenerator) -> Resul
 /// A worker: as many as the host wants process the parts that are there, while the next ones download
 async fn process_parts(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     while let Some(part) = worker.next_morsel().await? {
-        worker.emit_stream(process(&part)).await?;
+        worker.yield_stream(process(&part)).await?;
     }
     Ok(Vec::new())
 }
@@ -156,7 +156,7 @@ async def collect(state, worker):
 
 async def probe(table, worker):
     while batch := await worker.next_input():
-        await worker.emit_stream(table.join(batch))   # rows for the query, which the host takes when it returns
+        await worker.yield_stream(table.join(batch))   # rows for the query, which the host takes when it returns
 ```
 
 - **Nothing blocks.** What waits, e.g. for HTTP or a batch, returns to the host, which resumes it later. Until then it
