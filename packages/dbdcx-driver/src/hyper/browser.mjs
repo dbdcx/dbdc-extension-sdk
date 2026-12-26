@@ -4,7 +4,10 @@ import { createBrowserClient } from './hyper/raw.browser.js';
 function check(result) {
     if (result.state === 'ok') return result.payload;
     const error = result.error;
-    if (error?.sqlState) throw new Error(`server error (${error.sqlState}): ${error.message}`);
+    if (error?.sqlState) {
+        const detail = error.detail ? `\nDETAIL: ${error.detail}` : '';
+        throw new Error(`server error (${error.sqlState}): ${error.message}${detail}`);
+    }
     throw new Error(error ?? `Unexpected Hyper response: ${result.state}`);
 }
 

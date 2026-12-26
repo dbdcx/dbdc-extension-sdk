@@ -20,6 +20,13 @@ if "$driver" run "$lifecycle" --case "$examples/http.json" --allow-http 'http://
 grep -F 'expected an HTTP origin' error
 "$driver" run "$sources" --case "$examples/sources.json" >rows
 grep -Fx 2345 rows
+# The Rust client of native Hyper leaves the detail of an error out, which has the message of the extension
+if [[ ${DBDCX_BACKEND:-} != hyper ]]; then
+    cp "$examples/part.txt" .
+    sed 's/"random", 2, 4/"random", -1, 4/' "$examples/sources.json" >negative.json
+    if "$driver" run "$sources" --case negative.json 2>error; then exit 1; fi
+    grep -F 'the offset and the length must not be negative' error
+fi
 "$driver" run "$simple" --case "$examples/integers.json" --output-dir batches --debug --backend wasmtime
 "$driver" run "$simple" --case "$examples/integers.json" >rows
 grep -Fx 9 rows
