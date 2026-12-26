@@ -670,6 +670,20 @@ impl Manifest {
             .find(|function| function.kind == kind && function.name == name)
     }
 
+    /// Checks that no scalar function has the name of a table function. The contract allows it, so files that have both
+    /// are read, but Hyper finds such calls ambiguous and cannot install the functions by name.
+    pub fn check_unique_names(&self) -> Result<()> {
+        for function in &self.functions {
+            if function.kind == Kind::Scalar && self.function(Kind::Table, &function.name).is_some() {
+                bail!(
+                    "{} is a scalar and a table function, which hosts cannot tell apart: rename one",
+                    function.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Checks the rules of the contracts and of the registry, and lists every problem.
     pub fn validate(&self) -> Result<()> {
         self.check(true)
@@ -1559,6 +1573,15 @@ examples:
             parse(&MANIFEST.replace("name: read_sheet", "name: read-sheet")).unwrap_err()
         );
         assert!(error.contains(r#"a function, "read-sheet""#), "{error}");
+    }
+
+    #[test]
+    fn new_extensions_have_unique_names() -> Result<()> {
+        let mut manifest = parse(MANIFEST)?;
+        let error = format!("{:#}", manifest.check_unique_names().unwrap_err());
+        assert!(error.contains("cell is a scalar and a table function"), "{error}");
+        manifest.functions.retain(|function| function.kind == Kind::Table);
+        manifest.check_unique_names()
     }
 
     #[test]

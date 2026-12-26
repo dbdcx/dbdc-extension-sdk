@@ -42,6 +42,7 @@ fn main() -> Result<()> {
                 })
             })
             .with_context(|| manifest.clone())?;
+            parsed.check_unique_names().with_context(|| manifest.clone())?;
             for field in unknown_fields(&yaml)? {
                 eprintln!("warning: {manifest}: ignores the unknown field {field}, a typo or one of a newer SDK");
             }

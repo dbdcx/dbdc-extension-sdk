@@ -142,11 +142,12 @@ Fields of `dbdcx.yaml` and of `logo` that the manifest tool does not know are wa
 field of a newer SDK builds with an older one, without the field. Unknown fields of functions, parameters and examples
 are errors.
 
-An example names the `kind` of its function only if a scalar and a table function have its name. Every value is a
-string as written: the manifest tool asks for strings, so `version: 0.10.0` or `title: yes` need no quotes, as they
-would for a YAML reader that guesses types. Multi-line SQL is a literal block (`|`), which keeps only the indentation
-within it; descriptions and statements lose trailing whitespace and the blank lines around them, e.g. the final newline
-of a block. A key twice and a key that the manifest does not have are errors.
+The contract lets a scalar and a table function have the same name, but the manifest tool does not write such a
+manifest: Hyper finds their calls ambiguous, and applications install functions by name. Every value is a string as
+written: the manifest tool asks for strings, so `version: 0.10.0` or `title: yes` need no quotes, as they would for a
+YAML reader that guesses types. Multi-line SQL is a literal block (`|`), which keeps only the indentation within it;
+descriptions and statements lose trailing whitespace and the blank lines around them, e.g. the final newline of a block.
+A key twice and a key that the manifest does not have are errors.
 `bazel run @dbdcx//packages/dbdcx-manifest:manifest -- print <file>` prints the manifest of an extension as JSON.
 
 A repository with an extension needs the Rust target `wasm32-wasip1` in its toolchain, and `wasm32-unknown-unknown`
