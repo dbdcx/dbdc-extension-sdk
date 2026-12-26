@@ -1,5 +1,5 @@
 // The page of `dbdcx_hyper_test`: SQL tests of an extension in Hyper (sql_tests.ts). It installs the extension with the
-// public API of hyperdb-wasm, which declares the functions of the manifest, like an application does. The statements of
+// public API of hyperdb-wasm and names the functions of the manifest, like an application does. The statements of
 // all files run on one connection.
 
 import { runMocha } from './mocha';
@@ -14,7 +14,7 @@ interface Table {
 interface Connection {
     installExtension(
         source: { bytes: Uint8Array },
-        options?: { functions: { name: string; httpAllowedOrigins: string[] }[] },
+        options?: { functions: { name: string; httpAllowedOrigins?: string[] }[] },
     ): Promise<{ name: string }[]>;
     query(sql: string): Promise<Table>;
     close(): Promise<void>;
@@ -63,13 +63,12 @@ runMocha(async () => {
     const bytes = new Uint8Array(await (await load('extension.wasm')).arrayBuffer());
     let connection = await database.connect();
     const functions = await connection.installExtension({ bytes });
-    if (server) {
-        // Origins are granted per function. The functions are temporary, so another connection does not have them
-        await connection.close();
-        connection = await database.connect();
-        const granted = functions.map(({ name }) => ({ name, httpAllowedOrigins: [new URL(server).origin] }));
-        await connection.installExtension({ bytes }, { functions: granted });
-    }
+    // Applications grant origins per function, so they install the functions by name, which needs unique names. The
+    // functions are temporary, so another connection does not have them
+    await connection.close();
+    connection = await database.connect();
+    const origins = server ? { httpAllowedOrigins: [new URL(server).origin] } : {};
+    await connection.installExtension({ bytes }, { functions: functions.map(({ name }) => ({ name, ...origins })) });
 
     const query = async (sql: string): Promise<Value[][]> => {
         const table = await connection.query(sql);
