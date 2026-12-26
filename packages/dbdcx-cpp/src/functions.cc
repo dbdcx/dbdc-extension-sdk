@@ -118,7 +118,7 @@ Future<void> detail::each_of_list(const Buffer& list, MorselGenerator& generator
 // ---------------------------------------------------------------------------------------------------------------------
 // Work
 
-Future<std::vector<Buffer>> RunContext::yield_work(TableWork work) {
+Future<std::vector<Buffer>> RunContext::yield_work(Work work) {
     if (work_) co_await fail("a table function can yield only one work submission at a time");
     report();
     /// Takes the work back if `run` does not wait for it anymore.

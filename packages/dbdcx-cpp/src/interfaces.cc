@@ -60,23 +60,23 @@ struct WorkLowering {
     static bool take_work(RunContext& cx, dbdcx_functions_types_work_t& lowered) {
         if (!cx.work_ || cx.running_) return false;
         cx.running_ = true;
-        const TableWork& work = *cx.work_;
+        const Work& work = *cx.work_;
         lowered.body = detail::address(reinterpret_cast<const void*>(work.body_));
         lowered.state = detail::give(work.state_);
         lowered.produces_output = work.output_;
         lowered.max_workers = work.max_workers_;
         switch (work.morsel_source_) {
-            case TableWork::MorselSource::Once:
+            case Work::MorselSource::Once:
                 lowered.morsel_source.tag = DBDCX_FUNCTIONS_TYPES_MORSEL_SOURCE_ONCE;
                 break;
-            case TableWork::MorselSource::Morsels:
+            case Work::MorselSource::Morsels:
                 lowered.morsel_source.tag = DBDCX_FUNCTIONS_TYPES_MORSEL_SOURCE_MORSELS;
                 lowered.morsel_source.val.morsels = {
                     .body = detail::address(reinterpret_cast<const void*>(work.generator_)),
                     .state = detail::give(work.generator_state_),
                 };
                 break;
-            case TableWork::MorselSource::Input:
+            case Work::MorselSource::Input:
                 lowered.morsel_source.tag = DBDCX_FUNCTIONS_TYPES_MORSEL_SOURCE_INPUT;
                 lowered.morsel_source.val.input = work.input_;
                 break;

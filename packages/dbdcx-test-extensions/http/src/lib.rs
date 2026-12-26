@@ -1,7 +1,7 @@
 //! The test server waits for both requests before sending either response.
 
 use dbdcx::Error;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, Work};
 use dbdcx::runtime::http::Request;
 use dbdcx_test_extension_common::{emit_state, text_column};
 
@@ -24,7 +24,7 @@ impl Function for FetchPair {
         }
         let mut text = first.body;
         text.extend(second.body);
-        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(text))
+        run.yield_work(Work::new(emit_state).produces_output().constant_state(text))
             .await?;
         Ok(())
     }

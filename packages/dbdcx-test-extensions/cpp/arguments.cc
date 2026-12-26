@@ -19,7 +19,7 @@ struct Echo {
 
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto value = co_await metadata.string_argument(0);
-        co_yield TableWork(emit_value).produces_output().constant_state(std::move(value));
+        co_yield Work(emit_value).produces_output().constant_state(std::move(value));
     }
 };
 

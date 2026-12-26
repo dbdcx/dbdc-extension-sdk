@@ -8,7 +8,7 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{
     Description, Function, HostContext, Metadata, RunContext, ScalarFunction, ScalarRunContext, ScalarWork,
-    ScalarWorker, TableWork, Worker,
+    ScalarWorker, Work, Worker,
 };
 
 /// Emits two rows: its argument and a NULL.
@@ -21,7 +21,7 @@ impl Function for Echo {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let value = metadata.string_argument(0)?;
-        run.yield_work(TableWork::new(emit_value).produces_output().constant_state(value))
+        run.yield_work(Work::new(emit_value).produces_output().constant_state(value))
             .await?;
         Ok(())
     }

@@ -22,7 +22,7 @@ struct Phases {
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto phases = co_await number(metadata, 0);
         for (uint64_t phase = 1; phase <= phases; phase++) {
-            co_yield TableWork(emit_phase)
+            co_yield Work(emit_phase)
                 .produces_output()
                 .constant_state(to_bytes(phase))
                 .consumes_morsels({"first", "second"});
@@ -41,10 +41,10 @@ struct FetchAroundWork {
 
     static WorkGenerator run(const Metadata&, RunContext& run) {
         auto before = co_await fetch_page(run, 0);
-        auto during = co_yield TableWork(fetch).constant_state(to_bytes(1));
+        auto during = co_yield Work(fetch).constant_state(to_bytes(1));
         co_await run.yield_now();
         auto after = co_await fetch_page(run, 2);
-        co_yield TableWork(emit_state)
+        co_yield Work(emit_state)
             .produces_output()
             .constant_state(before + ", " + std::string(during[0].text()) + ", " + after);
     }
@@ -64,7 +64,7 @@ struct InferSchema {
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto page = metadata.plan_data();
         if (!page) co_await fail("the plan data is missing");
-        co_yield TableWork(emit_state).produces_output().constant_state("planned " + std::string(page->text()));
+        co_yield Work(emit_state).produces_output().constant_state("planned " + std::string(page->text()));
     }
 };
 
@@ -88,7 +88,7 @@ struct LiveCalls {
 
     static WorkGenerator run(const Metadata&, RunContext&) {
         Counted counted;
-        co_yield TableWork(count_live).produces_output();
+        co_yield Work(count_live).produces_output();
     }
 };
 

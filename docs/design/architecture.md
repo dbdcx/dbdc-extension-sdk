@@ -155,7 +155,7 @@ Rust functions are registered with `dbdcx::export!`:
 | Form | Trait | For |
 | --- | --- | --- |
 | `scalar "name" => T` | `ScalarFunction` | Supply an evaluator for batches in the query pipeline |
-| `table "name" => T` | `Function` | `run` can submit successive `TableWork` values |
+| `table "name" => T` | `Function` | `run` can submit successive `Work` values |
 
 A scalar function and a table function without inputs (`Result<T>` stands for `Result<T, dbdcx::Error>`):
 
@@ -186,7 +186,7 @@ impl Function for Integers {
     async fn run(metadata: &Metadata, cx: &mut RunContext) -> Result<()> {
         let batches = /* read `batches` */;
         let numbers = (0..batches).map(i64::to_le_bytes);
-        cx.yield_work(TableWork::new(emit_integers).consumes_morsel_list(numbers).produces_output()).await?;
+        cx.yield_work(Work::new(emit_integers).consumes_morsel_list(numbers).produces_output()).await?;
         Ok(())
     }
 }
@@ -203,11 +203,11 @@ async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>> {
 dbdcx::export! { scalar "double" => Double, table "integers" => Integers }
 ```
 
-For tables, `RunContext` submits `TableWork` and waits for worker results. The host decides how it runs:
+For tables, `RunContext` submits `Work` and waits for worker results. The host decides how it runs:
 
 | Need | |
 | --- | --- |
-| Work for any number of workers | `TableWork::new(function)` with `.consumes_morsels(generator, state)`, `.consumes_morsel_list(…)` or `.consumes_input(number)`; without either, it has one worker |
+| Work for any number of workers | `Work::new(function)` with `.consumes_morsels(generator, state)`, `.consumes_morsel_list(…)` or `.consumes_input(number)`; without either, it has one worker |
 | Morsels that are produced while workers consume them, e.g. downloads | `.consumes_morsels(generator, state)`: a `MorselGenerator` with `yield_morsel`, which keeps what it started between morsels |
 | Output | `.produces_output()` lets workers emit |
 | What every worker reads | `.constant_state(bytes)`, its first argument |
@@ -223,11 +223,11 @@ the row groups:
 
 ```rust
 async fn run(metadata: &Metadata, cx: &mut RunContext) -> Result<()> {
-    let footers = TableWork::new(read_footers).constant_state(metadata.bytes()).consumes_morsel_list(files(metadata)?);
+    let footers = Work::new(read_footers).constant_state(metadata.bytes()).consumes_morsel_list(files(metadata)?);
     let footers = cx.yield_work(footers).await?;
 
     let row_groups = plan(&footers)?;                         // alone, e.g. skips some by their statistics
-    let read = TableWork::new(read_row_groups)
+    let read = Work::new(read_row_groups)
         .constant_state(metadata.bytes())
         .consumes_morsel_list(row_groups)
         .produces_output();

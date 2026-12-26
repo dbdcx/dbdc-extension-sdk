@@ -6,9 +6,7 @@
 
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{
-    Description, Function, HostContext, Metadata, MorselGenerator, RunContext, TableWork, Unit, Worker,
-};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, RunContext, Unit, Work, Worker};
 use dbdcx_test_extension_common::{
     emit_state, emit_text, fetch_page, from_bytes, number, small_number, spin_until_yield_requested, text_column,
     to_bytes,
@@ -33,7 +31,7 @@ impl Function for FetchPages {
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let pages = number(metadata, 0)?;
         run.estimate(pages);
-        let work = TableWork::new(emit_pages)
+        let work = Work::new(emit_pages)
             .produces_output()
             .consumes_morsel_list((0..pages).map(|page| to_bytes([page])))
             .max_workers(small_number(metadata, 1)?);
@@ -63,12 +61,8 @@ impl Function for PrefetchPages {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let arguments = to_bytes([number(metadata, 0)?, number(metadata, 1)?]);
-        run.yield_work(
-            TableWork::new(prefetch_pages)
-                .produces_output()
-                .constant_state(arguments),
-        )
-        .await?;
+        run.yield_work(Work::new(prefetch_pages).produces_output().constant_state(arguments))
+            .await?;
         Ok(())
     }
 }
@@ -99,7 +93,7 @@ impl Function for DownloadPages {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let arguments = to_bytes([number(metadata, 0)?, number(metadata, 1)?]);
-        let work = TableWork::new(emit_morsels)
+        let work = Work::new(emit_morsels)
             .consumes_morsels(download_pages, arguments)
             .produces_output();
         run.yield_work(work).await?;
@@ -141,13 +135,13 @@ impl Function for WaitForYieldRequest {
             spin_until_yield_requested(run);
             run.add_metric(YIELDS, 1);
             run.yield_now().await;
-            run.yield_work(TableWork::new(emit_state).produces_output().constant_state("yielded"))
+            run.yield_work(Work::new(emit_state).produces_output().constant_state("yielded"))
                 .await?;
             return Ok(());
         }
         let morsels = (0..morsels).map(|morsel| to_bytes([morsel]));
         run.yield_work(
-            TableWork::new(wait_for_yield_request)
+            Work::new(wait_for_yield_request)
                 .produces_output()
                 .consumes_morsel_list(morsels),
         )
@@ -179,7 +173,7 @@ impl Function for WalkTree {
         let depth = to_bytes([number(metadata, 0)?]);
         let mut level = vec![b"0".to_vec()];
         while !level.is_empty() {
-            let visits = TableWork::new(visit)
+            let visits = Work::new(visit)
                 .produces_output()
                 .constant_state(depth.clone())
                 .consumes_morsel_list(level);
@@ -187,7 +181,7 @@ impl Function for WalkTree {
             let children = results.iter().flat_map(|children| children.split(|byte| *byte == b' '));
             level = children.filter(|child| !child.is_empty()).map(<[u8]>::to_vec).collect();
         }
-        run.yield_work(TableWork::new(emit_state).produces_output().constant_state("done"))
+        run.yield_work(Work::new(emit_state).produces_output().constant_state("done"))
             .await?;
         Ok(())
     }
@@ -217,7 +211,7 @@ impl Function for SumState {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let (numbers, parts) = (number(metadata, 0)?, number(metadata, 1)?);
-        let sums = TableWork::new(sum_parts)
+        let sums = Work::new(sum_parts)
             .constant_state((0..numbers).flat_map(u64::to_le_bytes).collect::<Vec<_>>())
             .consumes_morsel_list((0..parts).map(|part| to_bytes([part, parts])));
         let mut sum = 0;
@@ -225,12 +219,8 @@ impl Function for SumState {
             let [part] = from_bytes(part)?;
             sum += part;
         }
-        run.yield_work(
-            TableWork::new(emit_state)
-                .produces_output()
-                .constant_state(sum.to_string()),
-        )
-        .await?;
+        run.yield_work(Work::new(emit_state).produces_output().constant_state(sum.to_string()))
+            .await?;
         Ok(())
     }
 }
@@ -255,7 +245,7 @@ impl Function for FailInTask {
 
     async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let morsels = (0..3).map(|morsel| to_bytes([morsel]));
-        run.yield_work(TableWork::new(fail_third).consumes_morsel_list(morsels))
+        run.yield_work(Work::new(fail_third).consumes_morsel_list(morsels))
             .await?;
         Ok(())
     }
@@ -281,7 +271,7 @@ impl Function for LeaveEarly {
     }
 
     async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
-        let work = TableWork::new(take_one).consumes_morsel_list(["first", "second"]);
+        let work = Work::new(take_one).consumes_morsel_list(["first", "second"]);
         run.yield_work(work).await?;
         Ok(())
     }

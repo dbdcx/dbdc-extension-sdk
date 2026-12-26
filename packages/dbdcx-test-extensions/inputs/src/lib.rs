@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use arrow_array::{Int64Array, RecordBatch};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{Description, Function, HostContext, InputDescriptor, Metadata, RunContext, TableWork, Worker};
+use dbdcx::functions::{Description, Function, HostContext, InputDescriptor, Metadata, RunContext, Work, Worker};
 use dbdcx_test_extension_common::{
     emit_state, emit_text, fetch_page, from_bytes, number, numbers, text_column, to_bytes,
 };
@@ -36,7 +36,7 @@ impl Function for SumRows {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let emit_early = number(metadata, 1)?;
-        let mut parts = TableWork::new(sum_input)
+        let mut parts = Work::new(sum_input)
             .consumes_input(0)
             .constant_state(to_bytes([emit_early]));
         if emit_early == 1 {
@@ -53,7 +53,7 @@ impl Function for SumRows {
         }
         let [sum, rows, batches] = totals;
         let output = format!("sum {}, {rows} rows, {batches} batches", sum as i64);
-        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(output))
+        run.yield_work(Work::new(emit_state).produces_output().constant_state(output))
             .await?;
         Ok(())
     }
@@ -89,21 +89,16 @@ impl Function for EnrichRows {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         if number(metadata, 0)? == 1 {
-            run.yield_work(TableWork::new(probe).produces_output().consumes_input(0))
+            run.yield_work(Work::new(probe).produces_output().consumes_input(0))
                 .await?;
         }
         let mut set = BTreeSet::new();
-        for part in &run.yield_work(TableWork::new(collect).consumes_input(1)).await? {
+        for part in &run.yield_work(Work::new(collect).consumes_input(1)).await? {
             set.extend(numbers(part)?);
         }
         let set: Vec<u8> = set.into_iter().flat_map(u64::to_le_bytes).collect();
-        run.yield_work(
-            TableWork::new(probe)
-                .produces_output()
-                .consumes_input(0)
-                .constant_state(set),
-        )
-        .await?;
+        run.yield_work(Work::new(probe).produces_output().consumes_input(0).constant_state(set))
+            .await?;
         Ok(())
     }
 }
@@ -142,7 +137,7 @@ impl Function for FetchRows {
     }
 
     async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
-        run.yield_work(TableWork::new(fetch_rows).produces_output().consumes_input(0))
+        run.yield_work(Work::new(fetch_rows).produces_output().consumes_input(0))
             .await?;
         Ok(())
     }

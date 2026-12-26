@@ -25,7 +25,7 @@
 ///     struct Echo {
 ///         static Future<Description> describe_call(const Metadata& metadata, const HostContext& cx);
 ///         static WorkGenerator run(const Metadata& metadata, RunContext& cx) {
-///             co_yield TableWork(echo).consumes_input(0).produces_output();
+///             co_yield Work(echo).consumes_input(0).produces_output();
 ///         }
 ///     };
 ///     Future<Buffer> echo(const Buffer& state, Worker& worker) {
@@ -138,11 +138,11 @@ class Worker : public Reporter {
    public:
     explicit Worker(detail::Exchange& exchange) : exchange_(exchange) {}
 
-    /// The next morsel of the work, aligned to 16 bytes: one of `TableWork::consumes_morsels`, or the Arrow stream of a
-    /// batch of `TableWork::consumes_input`. None if there are no more for this worker. It has to work until then,
+    /// The next morsel of the work, aligned to 16 bytes: one of `Work::consumes_morsels`, or the Arrow stream of a
+    /// batch of `Work::consumes_input`. None if there are no more for this worker. It has to work until then,
     /// because others may have left already.
     Future<std::optional<Buffer>> next_morsel();
-    /// The next batch of the input that the work reads, `TableWork::consumes_input`. None if there are no more for this
+    /// The next batch of the input that the work reads, `Work::consumes_input`. None if there are no more for this
     /// worker. It has to work until then, because others may have left already.
     Future<std::optional<Array>> next_input();
     /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only in an output
@@ -176,7 +176,7 @@ class MorselGenerator : public Reporter {
 };
 
 namespace detail {
-/// The generator of `TableWork::consumes_morsels` with a list: each morsel with its length before it.
+/// The generator of `Work::consumes_morsels` with a list: each morsel with its length before it.
 Future<void> each_of_list(const Buffer& list, MorselGenerator& generator);
 Buffer list_of_morsels(const std::vector<Buffer>& morsels);
 Result<Array> one_column(const Array& results, int64_t rows, const ArrowSchema* result);
@@ -189,7 +189,7 @@ struct Registration;
 
 /// Work for a table function. All workers run the same function, and the host chooses how many run at a time.
 /// `run` yields it.
-class TableWork {
+class Work {
    public:
     /// The code of a worker: gets the state of the work, returns the bytes of its result. A function or a lambda that
     /// captures nothing, because workers can be on other instances.
@@ -199,7 +199,7 @@ class TableWork {
 
     /// Work with one worker, which runs this function. `consumes_morsels` or `consumes_input` give workers morsels
     /// to share.
-    explicit TableWork(Body body) : body_(body) {}
+    explicit Work(Body body) : body_(body) {}
 
     /// What every worker gets as its first argument, aligned to 16 bytes. So flat formats like Arrow IPC can be read in
     /// place.
@@ -259,12 +259,12 @@ class TableWork {
 class RunContext : public Reporter {
    public:
     /// Hands work to the host and returns the worker results when it is finished.
-    Future<std::vector<Buffer>> yield_work(TableWork work);
+    Future<std::vector<Buffer>> yield_work(Work work);
 
    private:
     friend struct WorkLowering;
     /// The work for the host, until it has the results
-    TableWork* work_ = nullptr;
+    Work* work_ = nullptr;
     /// Whether the host has it
     bool running_ = false;
     /// What the workers of the work returned, once it is finished
@@ -321,7 +321,7 @@ class ScalarWork {
 
    private:
     friend class ScalarRunContext;
-    explicit ScalarWork(TableWork::Body body) : work_(TableWork(body).consumes_input(0).produces_output()) {}
+    explicit ScalarWork(Work::Body body) : work_(Work(body).consumes_input(0).produces_output()) {}
 
     template <auto Body> static Future<Buffer> worker(const Buffer& state, Worker& worker) {
         auto [own, schema] = co_await detail::split_state(state);
@@ -339,7 +339,7 @@ class ScalarWork {
         co_return Buffer();
     }
 
-    TableWork work_;
+    Work work_;
 };
 
 /// The scalar function's call context. The host drives one evaluation in the query pipeline.
@@ -382,7 +382,7 @@ struct WorkPromise : detail::Promise<void> {
         handle = std::coroutine_handle<WorkPromise>::from_promise(*this);
         return WorkGenerator(*this);
     }
-    Future<std::vector<Buffer>> yield_value(TableWork work) { return cx.yield_work(std::move(work)); }
+    Future<std::vector<Buffer>> yield_value(Work work) { return cx.yield_work(std::move(work)); }
 
     RunContext& cx;
 };

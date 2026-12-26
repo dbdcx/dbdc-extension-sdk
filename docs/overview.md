@@ -47,7 +47,7 @@ struct RemoteQuery {
     static WorkGenerator run(const Metadata& metadata, RunContext& cx) {
         auto sql = co_await metadata.string_argument(0);
         auto urls = co_await cx.http({.method = "POST", .url = "https://example.dbdc.dev/queries", .body = sql});
-        co_yield TableWork(process_parts).consumes_morsels(download_parts, urls.body).produces_output();  // one URL per line
+        co_yield Work(process_parts).consumes_morsels(download_parts, urls.body).produces_output();  // one URL per line
     }
 };
 
@@ -60,7 +60,7 @@ The same in Rust:
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::{DataType, Field, Schema};
-use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, RunContext, TableWork, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, MorselGenerator, RunContext, Work, Worker};
 use dbdcx::runtime::http::Request;
 use dbdcx::runtime::logging::{Level, log};
 
@@ -82,7 +82,7 @@ impl Function for RemoteQuery {
             ..Request::default()
         };
         let urls = cx.http(query).await?.body; // one URL per line
-        let work = TableWork::new(process_parts).consumes_morsels(download_parts, urls).produces_output();
+        let work = Work::new(process_parts).consumes_morsels(download_parts, urls).produces_output();
         cx.yield_work(work).await?;
         Ok(())
     }
@@ -143,10 +143,10 @@ work and waits for its results before submitting more. A join of two inputs, in 
 
 ```python
 def run(metadata):
-    build = TableWork(collect, consumes_input=1)
+    build = Work(collect, consumes_input=1)
     yield build                                          # any number of workers, until input 1 ends
     table = build_hash_table(build.results)              # alone
-    yield TableWork(probe, consumes_input=0, constant_state=table, produces_output=True)  # any number again
+    yield Work(probe, consumes_input=0, constant_state=table, produces_output=True)  # any number again
 
 async def collect(state, worker):
     rows = []

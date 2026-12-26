@@ -8,7 +8,7 @@ use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{
     Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter, RunContext,
-    ScalarFunction, ScalarRunContext, ScalarWork, ScalarWorker, TableWork, Unit, Worker,
+    ScalarFunction, ScalarRunContext, ScalarWork, ScalarWorker, Unit, Work, Worker,
 };
 use dbdcx_test_extension_common::{fetch_page, from_bytes, number, to_bytes};
 
@@ -163,12 +163,8 @@ impl Function for Integers {
         run.estimate(count);
         let ranges = (0..count).step_by(Self::BATCH);
         let ranges = ranges.map(|first| to_bytes([first, count.min(first + Self::BATCH as u64)]));
-        run.yield_work(
-            TableWork::new(emit_integers)
-                .produces_output()
-                .consumes_morsel_list(ranges),
-        )
-        .await?;
+        run.yield_work(Work::new(emit_integers).produces_output().consumes_morsel_list(ranges))
+            .await?;
         Ok(())
     }
 }

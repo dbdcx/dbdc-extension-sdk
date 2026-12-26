@@ -6,7 +6,7 @@ use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Unit, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, Unit, Work, Worker};
 use dbdcx::runtime::external_sources::ExternalSource;
 use dbdcx_test_extension_common::{from_bytes, to_bytes};
 
@@ -72,7 +72,7 @@ impl Function for ReadExternalSources {
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let sources = metadata.external_sources(0)?.len() as u64;
         run.estimate(sources);
-        let work = TableWork::new(read_sources)
+        let work = Work::new(read_sources)
             .produces_output()
             .constant_state(metadata.bytes())
             .consumes_morsel_list((0..sources).map(|source| to_bytes([source])));
@@ -118,12 +118,8 @@ impl Function for ReadExternalRange {
     }
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
-        run.yield_work(
-            TableWork::new(read_range)
-                .produces_output()
-                .constant_state(metadata.bytes()),
-        )
-        .await?;
+        run.yield_work(Work::new(read_range).produces_output().constant_state(metadata.bytes()))
+            .await?;
         Ok(())
     }
 }

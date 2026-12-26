@@ -8,7 +8,7 @@ use dbdcx::arrow_array::{RecordBatch, StringArray};
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_ipc::reader::StreamReader;
 use dbdcx::functions::{
-    Description, FederationDescription, Function, HostContext, Metadata, NATIVE_TYPE, RunContext, TableWork, Worker,
+    Description, FederationDescription, Function, HostContext, Metadata, NATIVE_TYPE, RunContext, Work, Worker,
 };
 use dbdcx_test_extension_common::{emit_state, text_column};
 
@@ -88,7 +88,7 @@ impl Function for RemoteQuery {
             if *schema != projection() {
                 return Err(Error::new("unexpected projection"));
             }
-            TableWork::new(emit_join).constant_state(sql)
+            Work::new(emit_join).constant_state(sql)
         } else {
             let schema = metadata
                 .optional_string_argument(if public { 1 } else { 4 })?
@@ -98,7 +98,7 @@ impl Function for RemoteQuery {
             } else {
                 metadata.string_argument(2)?
             };
-            TableWork::new(emit_state).constant_state(format!("{schema} | {prefix} | {sql}"))
+            Work::new(emit_state).constant_state(format!("{schema} | {prefix} | {sql}"))
         };
         run.yield_work(work.produces_output()).await?;
         Ok(())

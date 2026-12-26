@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::model::{Description, Metadata, RESULT};
 use super::work::function;
-use super::{HostContext, Reporter, RunContext, TableWork, Worker};
+use super::{HostContext, Reporter, RunContext, Work, Worker};
 use crate::runtime::Error;
 
 /// A scalar function: one value per row. Registered with `scalar "name" => Type` in
@@ -83,7 +83,7 @@ async fn evaluate<S: ScalarEvaluator>(state: &Buffer, worker: &mut ScalarWorker<
 }
 
 /// The evaluator for a scalar call. Its workers answer each argument batch in the database's pipeline.
-pub struct ScalarWork(TableWork);
+pub struct ScalarWork(Work);
 
 impl ScalarWork {
     /// Work whose body runs once per worker. Use [`ScalarWorker::map_batches`] to answer its input batches.
@@ -91,7 +91,7 @@ impl ScalarWork {
     where
         F: AsyncFn(&Buffer, &mut ScalarWorker<'_>) -> Result<Vec<u8>, Error> + Copy + 'static,
     {
-        Self(TableWork::new(scalar_worker::<F>).consumes_input(0).produces_output())
+        Self(Work::new(scalar_worker::<F>).consumes_input(0).produces_output())
     }
 
     /// Work that evaluates each batch without worker setup.

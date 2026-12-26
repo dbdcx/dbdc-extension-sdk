@@ -26,7 +26,7 @@ struct Log {
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto text = co_await metadata.string_argument(0);
         log::warning("running", std::format(R"({{"text":"{}"}})", text));
-        co_yield TableWork(work).constant_state(std::move(text));
+        co_yield Work(work).constant_state(std::move(text));
     }
 };
 

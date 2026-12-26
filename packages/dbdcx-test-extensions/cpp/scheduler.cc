@@ -44,7 +44,7 @@ struct FetchPages {
         auto pages = co_await number(metadata, 0);
         auto max_workers = co_await number(metadata, 1);
         run.estimate(pages);
-        co_yield TableWork(emit_pages)
+        co_yield Work(emit_pages)
             .produces_output()
             .consumes_morsels(number_morsels(pages))
             .max_workers(static_cast<uint32_t>(max_workers));
@@ -67,9 +67,7 @@ Future<Buffer> prefetch_pages(const Buffer& arguments, Worker& worker) {
 struct PrefetchPages : NoColumns {
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto pages = co_await number(metadata, 0);
-        co_yield TableWork(prefetch_pages)
-            .produces_output()
-            .constant_state(to_bytes(pages, co_await number(metadata, 1)));
+        co_yield Work(prefetch_pages).produces_output().constant_state(to_bytes(pages, co_await number(metadata, 1)));
     }
 };
 
@@ -99,7 +97,7 @@ struct DownloadPages {
 
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto arguments = to_bytes(co_await number(metadata, 0), co_await number(metadata, 1));
-        co_yield TableWork(emit_morsels).consumes_morsels(download_pages, std::move(arguments)).produces_output();
+        co_yield Work(emit_morsels).consumes_morsels(download_pages, std::move(arguments)).produces_output();
     }
 };
 
@@ -122,10 +120,10 @@ struct WaitForYieldRequest : NoColumns {
             spin_until_yield_requested(run);
             run.add_metric(YIELDS, 1);
             co_await run.yield_now();
-            co_yield TableWork(emit_state).produces_output().constant_state("yielded");
+            co_yield Work(emit_state).produces_output().constant_state("yielded");
             co_return;
         }
-        co_yield TableWork(wait_for_yield_request).produces_output().consumes_morsels(number_morsels(morsels));
+        co_yield Work(wait_for_yield_request).produces_output().consumes_morsels(number_morsels(morsels));
     }
 };
 
@@ -150,7 +148,7 @@ struct WalkTree : NoColumns {
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto depth = co_await number(metadata, 0);
         for (std::vector<Buffer> level = {"0"}; !level.empty();) {
-            auto visits = co_yield TableWork(visit)
+            auto visits = co_yield Work(visit)
                               .produces_output()
                               .constant_state(to_bytes(depth))
                               .consumes_morsels(std::exchange(level, {}));
@@ -160,7 +158,7 @@ struct WalkTree : NoColumns {
                 }
             }
         }
-        co_yield TableWork(emit_state).produces_output().constant_state("done");
+        co_yield Work(emit_state).produces_output().constant_state("done");
     }
 };
 
@@ -183,11 +181,10 @@ struct SumState : NoColumns {
         auto parts = co_await number(metadata, 1);
         std::vector<Buffer> morsels;
         for (uint64_t part = 0; part < parts; part++) morsels.push_back(to_bytes(part, parts));
-        auto sums =
-            co_yield TableWork(sum_parts).constant_state(std::move(numbers)).consumes_morsels(std::move(morsels));
+        auto sums = co_yield Work(sum_parts).constant_state(std::move(numbers)).consumes_morsels(std::move(morsels));
         uint64_t sum = 0;
         for (const auto& result : sums) sum += (co_await from_bytes<1>(result))[0];
-        co_yield TableWork(emit_state).produces_output().constant_state(std::to_string(sum));
+        co_yield Work(emit_state).produces_output().constant_state(std::to_string(sum));
     }
 };
 
@@ -203,7 +200,7 @@ Future<Buffer> fail_third(const Buffer&, Worker& worker) {
 /// Fails at the last of three morsels, after it waited for a page.
 struct FailInTask : NoColumns {
     static WorkGenerator run(const Metadata&, RunContext&) {
-        co_yield TableWork(fail_third).consumes_morsels(number_morsels(3));
+        co_yield Work(fail_third).consumes_morsels(number_morsels(3));
     }
 };
 
@@ -215,7 +212,7 @@ Future<Buffer> take_one(const Buffer&, Worker& worker) {
 /// A mistake: takes one of two morsels and leaves.
 struct LeaveEarly : NoColumns {
     static WorkGenerator run(const Metadata&, RunContext&) {
-        co_yield TableWork(take_one).consumes_morsels({"first", "second"});
+        co_yield Work(take_one).consumes_morsels({"first", "second"});
     }
 };
 

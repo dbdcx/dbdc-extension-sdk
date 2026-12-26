@@ -81,7 +81,7 @@ struct ReadExternalSources {
     static WorkGenerator run(const Metadata& metadata, RunContext& run) {
         auto sources = (co_await metadata.external_sources(0)).size();
         run.estimate(sources);
-        co_yield TableWork(read_sources)
+        co_yield Work(read_sources)
             .produces_output()
             .constant_state(metadata.bytes())
             .consumes_morsels(number_morsels(sources));
@@ -123,7 +123,7 @@ struct ReadExternalRange {
     }
 
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
-        co_yield TableWork(read_range).produces_output().constant_state(metadata.bytes());
+        co_yield Work(read_range).produces_output().constant_state(metadata.bytes());
     }
 };
 

@@ -89,12 +89,12 @@ struct RemoteQuery {
         if (auto bytes = metadata.result_schema()) {
             if (metadata.federation() || metadata.plan_data()) co_await fail("source data reached execution");
             if (co_await empty_projection(*bytes)) co_return;
-            co_yield TableWork(emit_join).produces_output().constant_state(std::move(sql));
+            co_yield Work(emit_join).produces_output().constant_state(std::move(sql));
         } else {
             auto schema = (co_await metadata.optional_string_argument(is_public ? 1 : 4)).value_or("public");
             std::string prefix;
             if (!is_public) prefix = co_await metadata.string_argument(2);
-            co_yield TableWork(emit_state).produces_output().constant_state(schema + " | " + prefix + " | " + sql);
+            co_yield Work(emit_state).produces_output().constant_state(schema + " | " + prefix + " | " + sql);
         }
     }
 };

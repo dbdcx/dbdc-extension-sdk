@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, Work, Worker};
 use dbdcx_test_extension_common::{emit_state, emit_text, fetch_page, from_bytes, number, text_column, to_bytes};
 
 /// Submits work for each of `phases` phases. Each has two morsels, which emit `phase <number>`. Argument: `phases`.
@@ -19,7 +19,7 @@ impl Function for Phases {
 
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         for phase in 1..=number(metadata, 0)? {
-            let work = TableWork::new(emit_phase)
+            let work = Work::new(emit_phase)
                 .produces_output()
                 .constant_state(to_bytes([phase]))
                 .consumes_morsel_list(["first", "second"]);
@@ -47,14 +47,12 @@ impl Function for FetchAroundWork {
 
     async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let before = fetch_page(run, 0).await?;
-        let during = run
-            .yield_work(TableWork::new(fetch).constant_state(to_bytes([1])))
-            .await?;
+        let during = run.yield_work(Work::new(fetch).constant_state(to_bytes([1]))).await?;
         run.yield_now().await;
         let after = fetch_page(run, 2).await?;
         let during = String::from_utf8_lossy(&during[0]);
         let pages = format!("{before}, {during}, {after}");
-        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(pages))
+        run.yield_work(Work::new(emit_state).produces_output().constant_state(pages))
             .await?;
         Ok(())
     }
@@ -83,7 +81,7 @@ impl Function for InferSchema {
     async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let page = metadata.plan_data().ok_or("the plan data is missing")?;
         let output = [b"planned ", page].concat();
-        run.yield_work(TableWork::new(emit_state).produces_output().constant_state(output))
+        run.yield_work(Work::new(emit_state).produces_output().constant_state(output))
             .await?;
         Ok(())
     }
@@ -117,7 +115,7 @@ impl Function for LiveCalls {
 
     async fn run(_: &Metadata, run: &mut RunContext) -> Result<(), Error> {
         let _counted = Counted::new();
-        run.yield_work(TableWork::new(count_live).produces_output()).await?;
+        run.yield_work(Work::new(count_live).produces_output()).await?;
         Ok(())
     }
 }

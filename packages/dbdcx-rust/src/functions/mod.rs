@@ -1,12 +1,12 @@
 //! The functions capability: scalar and table functions (functions contract).
 //!
 //! Authors implement [`ScalarFunction`] or [`Function`] and register the type with [`export!`](crate::export). A table
-//! function submits [`TableWork`] from [`Function::run`], waiting for each submission to finish. The host decides how
+//! function submits [`Work`] from [`Function::run`], waiting for each submission to finish. The host decides how
 //! many workers run it, and can change that while they work.
 //!
 //! ```
 //! # use dbdcx::{Error, arrow_buffer::Buffer, arrow_schema::DataType};
-//! # use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Worker};
+//! # use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, Work, Worker};
 //! /// Emits the batches of its input unchanged.
 //! struct Echo;
 //!
@@ -15,7 +15,7 @@
 //! #         Description::scalar(DataType::Int64)
 //! #     }
 //!     async fn run(_: &Metadata, cx: &mut RunContext) -> Result<(), Error> {
-//!         cx.yield_work(TableWork::new(echo).consumes_input(0).produces_output()).await?;
+//!         cx.yield_work(Work::new(echo).consumes_input(0).produces_output()).await?;
 //!         Ok(())
 //!     }
 //! }
@@ -30,14 +30,14 @@
 //!
 //! # Work
 //!
-//! Workers share an [input](TableWork::consumes_input) or [morsels](TableWork::consumes_morsels) until none are left.
-//! Only workers whose work [produces output](TableWork::produces_output) can emit. Each worker returns a result, and
+//! Workers share an [input](Work::consumes_input) or [morsels](Work::consumes_morsels) until none are left.
+//! Only workers whose work [produces output](Work::produces_output) can emit. Each worker returns a result, and
 //! `run` goes on with [all their results](RunContext::yield_work). Workers may run on other instances, so their
-//! [state](TableWork::constant_state), morsels and results are bytes, in whatever format the extension chooses:
+//! [state](Work::constant_state), morsels and results are bytes, in whatever format the extension chooses:
 //!
 //! ```
 //! # use dbdcx::{Error, arrow_buffer::Buffer};
-//! # use dbdcx::functions::{RunContext, TableWork, Worker};
+//! # use dbdcx::functions::{RunContext, Work, Worker};
 //! /// Adds up how often the bytes that it gets as morsels are in the text.
 //! async fn count(text: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
 //!     let mut count = 0u64;
@@ -48,7 +48,7 @@
 //! }
 //!
 //! async fn count_vowels(text: &str, cx: &mut RunContext) -> Result<u64, Error> {
-//!     let vowels = TableWork::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
+//!     let vowels = Work::new(count).constant_state(text).consumes_morsel_list(b"aeiou".map(|vowel| [vowel]));
 //!     let mut total = 0;
 //!     for count in cx.yield_work(vowels).await? {
 //!         total += u64::from_le_bytes(count.as_slice().try_into().map_err(|_| "a worker returned no count")?);
@@ -61,11 +61,11 @@
 //!
 //! ```compile_fail
 //! # use dbdcx::{Error, arrow_buffer::Buffer};
-//! # use dbdcx::functions::{TableWork, Worker};
-//! fn work(captured: i64) -> TableWork {
-//!     TableWork::new(async move |_: &Buffer, _: &mut Worker| Ok(captured.to_le_bytes().to_vec()))
+//! # use dbdcx::functions::{Work, Worker};
+//! fn work(captured: i64) -> Work {
+//!     Work::new(async move |_: &Buffer, _: &mut Worker| Ok(captured.to_le_bytes().to_vec()))
 //! }
-//! # let _ = work as fn(i64) -> TableWork;
+//! # let _ = work as fn(i64) -> Work;
 //! ```
 //!
 //! # Waiting
@@ -107,7 +107,7 @@ pub use model::{
     MetricKind, NATIVE_TYPE, QualifiedName, Unit, read_batch,
 };
 pub use scalar::{ScalarEvaluator, ScalarFunction, ScalarRunContext, ScalarWork, ScalarWorker};
-pub use work::{MorselGenerator, RunContext, TableWork};
+pub use work::{MorselGenerator, RunContext, Work};
 
 use crate::bindings::dbdcx::functions::execution;
 use crate::bindings::dbdcx::functions::types as wit;
@@ -281,8 +281,8 @@ impl Worker {
         }
     }
 
-    /// The next morsel of the work: one of [`TableWork::consumes_morsels`], or the Arrow stream of a batch of
-    /// [`TableWork::consumes_input`]. None if there are no more for this worker. It has to work until then, because others
+    /// The next morsel of the work: one of [`Work::consumes_morsels`], or the Arrow stream of a batch of
+    /// [`Work::consumes_input`]. None if there are no more for this worker. It has to work until then, because others
     /// may have left already.
     pub async fn next_morsel(&mut self) -> Result<Option<Buffer>, Error> {
         self.report();
@@ -295,7 +295,7 @@ impl Worker {
         }
     }
 
-    /// The next batch of the input that the work reads, [`TableWork::consumes_input`]. None if there are no more for this
+    /// The next batch of the input that the work reads, [`Work::consumes_input`]. None if there are no more for this
     /// worker. It has to work until then, because others may have left already.
     pub async fn next_input(&mut self) -> Result<Option<RecordBatch>, Error> {
         match self.next_morsel().await? {
@@ -305,7 +305,7 @@ impl Worker {
     }
 
     /// Emits an Arrow IPC stream with one record batch as it is, e.g. one that a server returned; only for work that
-    /// [produces output](TableWork::produces_output). The host takes it when the call returns, so this returns at once,
+    /// [produces output](Work::produces_output). The host takes it when the call returns, so this returns at once,
     /// unless the last batch is not taken yet.
     pub async fn emit_stream(&mut self, stream: Vec<u8>) -> Result<(), Error> {
         if stream.is_empty() {

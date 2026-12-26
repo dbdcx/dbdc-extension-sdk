@@ -44,7 +44,7 @@ struct SumRows {
 
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
         auto emit_early = co_await number(metadata, 1);
-        TableWork parts = TableWork(sum_input).consumes_input(0).constant_state(to_bytes(emit_early));
+        Work parts = Work(sum_input).consumes_input(0).constant_state(to_bytes(emit_early));
         if (emit_early == 1) parts.produces_output();
         auto results = co_yield std::move(parts);
         uint64_t sum = 0, rows = 0, batches = 0;
@@ -54,7 +54,7 @@ struct SumRows {
             rows += part[1];
             batches += part[2];
         }
-        co_yield TableWork(emit_state)
+        co_yield Work(emit_state)
             .produces_output()
             .constant_state("sum " + std::to_string(static_cast<int64_t>(sum)) + ", " + std::to_string(rows) +
                             " rows, " + std::to_string(batches) + " batches");
@@ -92,12 +92,11 @@ struct EnrichRows {
     }
 
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
-        if (co_await number(metadata, 0) == 1) co_yield TableWork(probe).produces_output().consumes_input(0);
-        auto build = co_yield TableWork(collect).consumes_input(1);
+        if (co_await number(metadata, 0) == 1) co_yield Work(probe).produces_output().consumes_input(0);
+        auto build = co_yield Work(collect).consumes_input(1);
         std::set<int64_t> set;
         for (const auto& part : build) set.insert_range(part.values<int64_t>());
-        co_yield TableWork(probe).produces_output().consumes_input(0).constant_state(
-            std::vector(set.begin(), set.end()));
+        co_yield Work(probe).produces_output().consumes_input(0).constant_state(std::vector(set.begin(), set.end()));
     }
 };
 
@@ -122,7 +121,7 @@ struct FetchRows {
     }
 
     static WorkGenerator run(const Metadata&, RunContext&) {
-        co_yield TableWork(fetch_rows).produces_output().consumes_input(0);
+        co_yield Work(fetch_rows).produces_output().consumes_input(0);
     }
 };
 

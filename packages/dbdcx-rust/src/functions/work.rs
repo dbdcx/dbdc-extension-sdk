@@ -35,7 +35,7 @@ enum MorselSource {
 
 /// Work for a table function. All workers run the same function, and the host chooses how many run at a time.
 /// Yield it with [`RunContext::yield_work`].
-pub struct TableWork {
+pub struct Work {
     body: Body,
     state: Vec<u8>,
     morsel_source: MorselSource,
@@ -43,7 +43,7 @@ pub struct TableWork {
     max_workers: u32,
 }
 
-impl TableWork {
+impl Work {
     /// Work with one worker, which runs this function. [`consumes_morsels`](Self::consumes_morsels) or
     /// [`consumes_input`](Self::consumes_input) give workers morsels to share.
     pub fn new<F>(_: F) -> Self
@@ -183,7 +183,7 @@ impl RunContext {
 
     /// Hands work to the host and waits for it to finish. Returns one result per worker, in any order.
     /// If a worker fails, the call fails.
-    pub async fn yield_work(&mut self, work: TableWork) -> Result<Vec<Buffer>, Error> {
+    pub async fn yield_work(&mut self, work: Work) -> Result<Vec<Buffer>, Error> {
         self.report();
         self.slot.results.take();
         self.slot.work.replace(Some(work.lower()));
@@ -327,7 +327,7 @@ where
     })
 }
 
-/// The generator of [`TableWork::consumes_morsel_list`]: each morsel with its length before it.
+/// The generator of [`Work::consumes_morsel_list`]: each morsel with its length before it.
 async fn each_of_list(list: &Buffer, generator: &mut MorselGenerator) -> Result<(), Error> {
     let mut rest = list.as_slice();
     while let Some((length, tail)) = rest.split_first_chunk() {
@@ -360,7 +360,7 @@ impl<T: 'static> Running<T> {
     #[allow(unsafe_code, reason = "the code of a worker or a generator has an address")]
     fn start(&self) -> Progress<T> {
         self.call.start(|| {
-            // SAFETY: the host passes on what `TableWork::lower` gave it, and every instance has the same functions
+            // SAFETY: the host passes on what `Work::lower` gave it, and every instance has the same functions
             let body =
                 unsafe { std::mem::transmute::<usize, fn(Buffer, Rc<Exchange>) -> Operation<T>>(self.body as usize) };
             Ok(body(self.state.clone(), self.exchange.clone()))
