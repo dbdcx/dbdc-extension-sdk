@@ -107,6 +107,11 @@ std::optional<Buffer> Metadata::plan_data() const {
     return data ? std::optional(part(bytes_, *data)) : std::nullopt;
 }
 
+std::optional<std::vector<uint32_t>> Metadata::projection() const {
+    const auto* columns = root()->projection();
+    return columns ? std::optional(std::vector<uint32_t>(columns->begin(), columns->end())) : std::nullopt;
+}
+
 Result<const functions::Argument*> Metadata::argument(size_t position) const {
     const auto* arguments = root()->arguments();
     if (!arguments || position >= arguments->size()) return invalid(position, "is missing");

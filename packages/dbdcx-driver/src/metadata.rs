@@ -41,6 +41,7 @@ fn input(binder: &mut Binder<'_>, bytes: &[u8], options: &mut Options) -> Result
 
 pub struct Prepared<'a> {
     pub metadata: fb::MetadataT,
+    projection: Option<Vec<u32>>,
     replacements: Vec<(usize, &'a [ExternalSourceFile])>,
 }
 
@@ -55,6 +56,7 @@ impl Prepared<'_> {
         for (position, files) in self.replacements {
             arguments[position] = bind(runtime, position, files.to_vec())?;
         }
+        self.metadata.projection = self.projection;
         Ok(encode_metadata(&self.metadata))
     }
 }
@@ -120,11 +122,15 @@ pub fn prepare_with<'a>(
             binder.constant(&value)?;
         }
     }
+    if call.kind == Kind::Scalar && call.projection.is_some() {
+        return Err(Error::new("a scalar call has no projection"));
+    }
     if call.kind == Kind::Scalar && options.inputs.is_empty() {
         return Err(Error::new("a scalar call requires an Arrow input stream"));
     }
     Ok(Prepared {
         metadata: binder.finish()?,
+        projection: call.projection.clone(),
         replacements,
     })
 }

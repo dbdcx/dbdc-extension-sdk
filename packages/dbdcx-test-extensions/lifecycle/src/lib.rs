@@ -127,9 +127,30 @@ async fn count_live(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
     Ok(Vec::new())
 }
 
+/// Emits the columns that the execution was asked for, e.g. `0 2`, or `all`.
+pub struct Projection;
+
+impl Function for Projection {
+    async fn describe_call(metadata: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        match metadata.projection() {
+            Some(_) => Err(Error::new("the planner has a projection")),
+            None => text_column(),
+        }
+    }
+
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
+        let numbers = |columns: Vec<usize>| columns.iter().map(usize::to_string).collect::<Vec<_>>().join(" ");
+        let output = metadata.projection().map_or("all".into(), numbers);
+        run.yield_work(Work::new(emit_state).produces_output().constant_state(output))
+            .await?;
+        Ok(())
+    }
+}
+
 dbdcx::export! {
     table "phases" => Phases,
     table "fetch_around_work" => FetchAroundWork,
     table "infer_schema" => InferSchema,
     table "live_calls" => LiveCalls,
+    table "projection" => Projection,
 }

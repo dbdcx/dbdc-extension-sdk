@@ -92,9 +92,28 @@ struct LiveCalls {
     }
 };
 
+/// Emits the columns that the execution was asked for, e.g. `0 2`, or `all`.
+struct Projection {
+    static Future<Description> describe_call(const Metadata& metadata, const HostContext&) {
+        if (metadata.projection()) co_await fail("the planner has a projection");
+        co_return co_await text_column();
+    }
+
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
+        std::string output;
+        if (auto columns = metadata.projection()) {
+            for (auto column : *columns) output += (output.empty() ? "" : " ") + std::to_string(column);
+        } else {
+            output = "all";
+        }
+        co_yield Work(emit_state).produces_output().constant_state(output);
+    }
+};
+
 }  // namespace
 
 DBDCX_TABLE("phases", Phases)
 DBDCX_TABLE("fetch_around_work", FetchAroundWork)
 DBDCX_TABLE("infer_schema", InferSchema)
 DBDCX_TABLE("live_calls", LiveCalls)
+DBDCX_TABLE("projection", Projection)

@@ -31,3 +31,8 @@ functions:
     kind: table
     description: Emits how many executors and workers of this function live in the instance.
     parameters: []
+
+  - name: projection
+    kind: table
+    description: Emits the columns that the execution was asked for, e.g. `0 2`, or `all`.
+    parameters: []

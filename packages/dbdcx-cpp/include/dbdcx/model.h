@@ -106,6 +106,10 @@ class Metadata {
     std::string_view name() const;
     /// In the execution: the plan data of the description; none if it has none.
     std::optional<Buffer> plan_data() const;
+    /// In the execution of a table function: the columns that the query needs, by their numbers in the described
+    /// schema, also those that only a filter needs. The output can have only these columns, in this order. It can be
+    /// empty, e.g. for `count(*)`: batches without columns still have rows. None if the host asks for all columns.
+    std::optional<std::vector<uint32_t>> projection() const;
 
     /// The value of the string argument at this position of the call; an error if it is missing, NULL, not a string or
     /// not known yet.

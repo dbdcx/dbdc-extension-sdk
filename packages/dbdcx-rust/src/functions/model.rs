@@ -291,6 +291,14 @@ impl Metadata {
         self.root().plan_data().map(|data| data.bytes())
     }
 
+    /// In the execution of a table function: the columns that the query needs, by their numbers in the described schema,
+    /// also those that only a filter needs. The output can have only these columns, in this order. It can be empty, e.g.
+    /// for `count(*)`: batches without columns still have rows. None if the host asks for all columns.
+    pub fn projection(&self) -> Option<Vec<usize>> {
+        let projection = self.root().projection()?;
+        Some(projection.iter().map(|column| column as usize).collect())
+    }
+
     fn argument(&self, position: usize) -> Result<fb::Argument<'_>, Error> {
         let arguments = self.root().arguments().unwrap_or_default();
         if position >= arguments.len() {

@@ -54,6 +54,8 @@ pub struct Call {
     pub function: String,
     pub kind: Kind,
     pub arguments: Vec<Argument>,
+    /// The columns that the query needs of a table function, by their numbers. Only the execution gets them.
+    pub projection: Option<Vec<u32>>,
     /// Maximum concurrent workers, including workers waiting for I/O.
     pub parallelism: usize,
 }
@@ -64,6 +66,7 @@ impl Call {
             function: function.into(),
             kind,
             arguments: vec![],
+            projection: None,
             parallelism: 1,
         }
     }
@@ -416,7 +419,14 @@ impl Session {
         match &mut self.engine {
             SessionEngine::Wasmtime(native) => native.run(&self.manifest, call, host).await,
             #[cfg(any(feature = "hyper", feature = "hyper_wasm"))]
-            SessionEngine::Hyper(component) => component.run(&self.manifest, call, host).await,
+            SessionEngine::Hyper(component) => {
+                if call.projection.is_some() {
+                    return Err(Error::new(
+                        "Hyper takes the projection from its query, not from the call",
+                    ));
+                }
+                component.run(&self.manifest, call, host).await
+            }
         }
     }
 }

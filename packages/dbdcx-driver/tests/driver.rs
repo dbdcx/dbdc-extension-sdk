@@ -277,3 +277,15 @@ fn quoted_text_and_null_round_trip() -> Result<()> {
     assert_eq!(string_output(&output.outputs()[0])?, [Some(value.into()), None]);
     Ok(())
 }
+
+#[test]
+fn only_the_execution_gets_the_projection() -> Result<()> {
+    let extension = load("LIFECYCLE");
+    for (projection, expected) in [(None, "all"), (Some(vec![2, 0]), "2 0"), (Some(vec![]), "")] {
+        let mut call = Call::new(Kind::Table, "projection");
+        call.projection = projection;
+        let output = extension.run(&call, &())?;
+        assert_eq!(string_output(&output.outputs()[0])?, [Some(expected.into())]);
+    }
+    Ok(())
+}
