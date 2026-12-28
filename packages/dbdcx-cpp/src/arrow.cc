@@ -50,34 +50,53 @@ Result<Buffer> encode(const ArrowSchema* schema, const ArrowArrayView* batch) {
     return Buffer(std::move(stream), std::as_bytes(bytes));
 }
 
+/// Sets the type, the name and the metadata of a schema that is only initialized, and those of its children.
+Result<void> set_field(ArrowSchema* schema, const Field& field) {
+    const char* what = "invalid schema";
+    ArrowError error{};
+    const auto children = static_cast<int64_t>(field.children.size());
+    if (field.type == NANOARROW_TYPE_STRUCT) {
+        if (auto code = ArrowSchemaSetTypeStruct(schema, children)) return failed(what, code, error);
+    } else {
+        if (auto code = ArrowSchemaSetType(schema, field.type)) return failed(what, code, error);
+        if (schema->n_children != children) {
+            return fail("invalid schema: the field " + field.name + " has " + std::to_string(children) +
+                        " children, but its type has " + std::to_string(schema->n_children));
+        }
+    }
+    for (int64_t i = 0; i < children; i++) {
+        auto child = set_field(schema->children[i], field.children[static_cast<size_t>(i)]);
+        if (!child) return child;
+    }
+    if (auto code = ArrowSchemaSetName(schema, field.name.c_str())) return failed(what, code, error);
+    if (!field.nullable) schema->flags &= ~ARROW_FLAG_NULLABLE;
+    if (field.metadata.empty()) return {};
+    nanoarrow::UniqueBuffer metadata;
+    if (auto code = ArrowMetadataBuilderInit(metadata.get(), nullptr)) return failed(what, code, error);
+    for (const auto& [key, value] : field.metadata) {
+        ArrowStringView key_view{key.data(), static_cast<int64_t>(key.size())};
+        ArrowStringView value_view{value.data(), static_cast<int64_t>(value.size())};
+        if (auto code = ArrowMetadataBuilderAppend(metadata.get(), key_view, value_view)) {
+            return failed(what, code, error);
+        }
+    }
+    if (auto code = ArrowSchemaSetMetadata(schema, reinterpret_cast<const char*>(metadata->data))) {
+        return failed(what, code, error);
+    }
+    return {};
+}
+
 }  // namespace
 
 Result<nanoarrow::UniqueSchema> make_schema(const std::vector<Field>& fields) {
-    const char* what = "invalid schema";
     ArrowError error{};
     nanoarrow::UniqueSchema schema;
     ArrowSchemaInit(schema.get());
     if (auto code = ArrowSchemaSetTypeStruct(schema.get(), static_cast<int64_t>(fields.size()))) {
-        return failed(what, code, error);
+        return failed("invalid schema", code, error);
     }
     for (size_t i = 0; i < fields.size(); i++) {
-        auto* child = schema->children[i];
-        if (auto code = ArrowSchemaSetType(child, fields[i].type)) return failed(what, code, error);
-        if (auto code = ArrowSchemaSetName(child, fields[i].name.c_str())) return failed(what, code, error);
-        if (!fields[i].nullable) child->flags &= ~ARROW_FLAG_NULLABLE;
-        if (fields[i].metadata.empty()) continue;
-        nanoarrow::UniqueBuffer metadata;
-        if (auto code = ArrowMetadataBuilderInit(metadata.get(), nullptr)) return failed(what, code, error);
-        for (const auto& [key, value] : fields[i].metadata) {
-            ArrowStringView key_view{key.data(), static_cast<int64_t>(key.size())};
-            ArrowStringView value_view{value.data(), static_cast<int64_t>(value.size())};
-            if (auto code = ArrowMetadataBuilderAppend(metadata.get(), key_view, value_view)) {
-                return failed(what, code, error);
-            }
-        }
-        if (auto code = ArrowSchemaSetMetadata(child, reinterpret_cast<const char*>(metadata->data))) {
-            return failed(what, code, error);
-        }
+        if (auto set = set_field(schema->children[i], fields[i]); !set) return std::unexpected(set.error());
     }
     return schema;
 }

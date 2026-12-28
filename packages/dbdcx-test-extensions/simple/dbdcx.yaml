@@ -47,6 +47,15 @@ functions:
       - name: count
         type: bigint
 
+  - name: structs
+    kind: table
+    description: >
+      A row for each integer n from 0 to `count` - 1: `pair`, a struct of n as `number` and as text as `name`, and `pairs`,
+      an array of those from 0 to n - 1. `pair` is NULL for 0.
+    parameters:
+      - name: count
+        type: bigint
+
 examples:
   - title: Double numbers
     description: Doubles a column.

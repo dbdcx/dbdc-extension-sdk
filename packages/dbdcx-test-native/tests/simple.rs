@@ -3,7 +3,7 @@
 mod common;
 
 use dbdcx_test_core::Create;
-use dbdcx_test_core::functions::{Input, int64_output, string_output};
+use dbdcx_test_core::functions::{Input, display_output, int64_output, string_output};
 use dbdcx_test_native::RuntimeOptions;
 use dbdcx_test_native::functions::{Kind, metadata};
 use dbdcx_test_native::pool::Pool;
@@ -122,6 +122,23 @@ fn a_source_emits_every_row_once() {
     let values: Vec<_> = batches.into_iter().flat_map(|(_, values)| values).collect();
     assert_eq!(values, (0..10).map(Some).collect::<Vec<_>>());
     assert_eq!(run.reports.iter().map(|r| r.progress).sum::<u64>(), 10);
+}
+
+#[test]
+fn a_source_emits_structs_and_arrays_of_them() {
+    let runtime = load("simple", RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
+    let run = run(&pool, &GatedPages::new(0), &metadata("structs", &[3]), 1);
+    assert_eq!(run.description.columns, ["pair", "pairs"]);
+    let [output] = run.outputs.as_slice() else {
+        panic!("one output: {run:?}");
+    };
+    let expected = [
+        ["", "[]"],
+        ["{number: 1, name: 1}", "[{number: 0, name: 0}]"],
+        ["{number: 2, name: 2}", "[{number: 0, name: 0}, {number: 1, name: 1}]"],
+    ];
+    assert_eq!(display_output(output).unwrap(), expected);
 }
 
 #[test]

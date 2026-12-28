@@ -23,6 +23,8 @@ struct Field {
     bool nullable = true;
     /// E.g. `{"dbdcx:type", "JSON"}`
     std::vector<std::pair<std::string, std::string>> metadata = {};
+    /// The fields of a struct, or the one of the elements of a list, which the contract calls `element`
+    std::vector<Field> children = {};
 };
 
 /// A schema with these fields.
@@ -74,6 +76,12 @@ class Array {
 ///     batch.column(0).append(1);
 ///     batch.column(1).append("one");
 ///     co_await worker.yield_rows(co_await batch.finish());
+///
+/// A struct has a value for each of its fields:
+///
+///     batch.column(2).child(0).append(1);
+///     batch.column(2).child(1).append("one");
+///     batch.column(2).finish_element();
 class ArrayBuilder {
    public:
     /// Appends values. An error, e.g. a value that does not fit the type, is returned by `finish`.
@@ -93,6 +101,10 @@ class ArrayBuilder {
                 append_null();
         }
         void append_null() { check(ArrowArrayAppendNull(array_, 1)); }
+        /// For the values of a field of a struct, or for the elements of a list, whose index is 0. After them,
+        /// `finish_element` completes the struct or the list.
+        Appender child(int64_t index) { return {array_->children[index], code_}; }
+        void finish_element() { check(ArrowArrayFinishElement(array_)); }
         /// For the other functions of nanoarrow, whose results go to `check`.
         ArrowArray* array() const { return array_; }
         void check(ArrowErrorCode code) {
