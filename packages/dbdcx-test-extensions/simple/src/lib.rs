@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_array::{ArrayRef, Int64Array, ListArray, RecordBatch, StringArray, StructArray};
+use arrow_schema::{ArrowError, DataType, Field, Fields, Schema};
 use dbdcx::Error;
-use dbdcx::arrow_buffer::Buffer;
+use dbdcx::arrow_buffer::{Buffer, NullBuffer, OffsetBuffer};
 use dbdcx::functions::{
     Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter, RunContext,
     ScalarFunction, ScalarRunContext, ScalarWork, ScalarWorker, Unit, Work, Worker,
@@ -181,10 +181,67 @@ async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error
     Ok(Vec::new())
 }
 
+/// A row for each integer n from 0: a struct of it, which is NULL for 0, and an array of the structs of those before.
+pub struct Structs;
+
+impl Structs {
+    fn fields() -> Fields {
+        let number = Field::new("number", DataType::Int64, false);
+        vec![number, Field::new("name", DataType::Utf8, false)].into()
+    }
+
+    fn schema() -> Schema {
+        let pair = DataType::Struct(Self::fields());
+        let pairs = DataType::List(Arc::new(Field::new("element", pair.clone(), false)));
+        Schema::new(vec![Field::new("pair", pair, true), Field::new("pairs", pairs, false)])
+    }
+
+    fn pairs(numbers: &[i64], nulls: Option<NullBuffer>) -> Result<StructArray, ArrowError> {
+        let names = StringArray::from_iter_values(numbers.iter().map(i64::to_string));
+        let numbers = Int64Array::from(numbers.to_vec());
+        StructArray::try_new(Self::fields(), vec![Arc::new(numbers), Arc::new(names)], nulls)
+    }
+
+    fn rows(count: i64) -> Result<RecordBatch, ArrowError> {
+        let numbers: Vec<_> = (0..count).collect();
+        let not_zero = NullBuffer::from_iter(numbers.iter().map(|number| *number != 0));
+        let before: Vec<_> = numbers.iter().flat_map(|number| 0..*number).collect();
+        let pairs = ListArray::try_new(
+            Arc::new(Field::new("element", DataType::Struct(Self::fields()), false)),
+            OffsetBuffer::from_lengths(numbers.iter().map(|number| *number as usize)),
+            Arc::new(Self::pairs(&before, None)?),
+            None,
+        )?;
+        let pair = Self::pairs(&numbers, Some(not_zero))?;
+        RecordBatch::try_new(Arc::new(Self::schema()), vec![Arc::new(pair), Arc::new(pairs)])
+    }
+}
+
+impl Function for Structs {
+    async fn describe_call(_: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        Description::from_schema(&Self::schema())
+    }
+
+    async fn run(metadata: &Metadata, run: &mut RunContext) -> Result<(), Error> {
+        let count = to_bytes([number(metadata, 0)?]);
+        run.yield_work(Work::new(emit_structs).constant_state(count).produces_output())
+            .await?;
+        Ok(())
+    }
+}
+
+async fn emit_structs(count: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let [count] = from_bytes(count)?;
+    let rows = Structs::rows(count as i64).map_err(|e| Error::new(format!("invalid batch: {e}")))?;
+    worker.yield_rows(&rows).await?;
+    Ok(Vec::new())
+}
+
 dbdcx::export! {
     scalar "double" => Double,
     scalar "page_length" => PageLength,
     scalar "batch_number" => BatchNumber,
     scalar "number_json" => NumberJson,
     table "integers" => Integers,
+    table "structs" => Structs,
 }

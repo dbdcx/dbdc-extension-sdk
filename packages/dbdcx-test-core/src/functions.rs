@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_cast::display::array_value_to_string;
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -262,6 +263,19 @@ pub fn string_output(output: &[u8]) -> Result<Vec<Option<String>>> {
         .and_then(|column| column.as_any().downcast_ref::<StringArray>())
         .ok_or_else(|| Error::new("the output has no Varchar column"))?;
     Ok(values.iter().map(|value| value.map(str::to_owned)).collect())
+}
+
+/// The values of an output of any types as texts, row by row, e.g. structs as Arrow prints them. NULL is empty.
+pub fn display_output(output: &[u8]) -> Result<Vec<Vec<String>>> {
+    let mut rows = vec![];
+    for batch in StreamReader::try_new(output, None).map_err(Error::other)? {
+        let batch = batch.map_err(Error::other)?;
+        for row in 0..batch.num_rows() {
+            let values = batch.columns().iter().map(|column| array_value_to_string(column, row));
+            rows.push(values.collect::<std::result::Result<_, _>>().map_err(Error::other)?);
+        }
+    }
+    Ok(rows)
 }
 
 /// The text of an output with one row and one Varchar column, as the test extensions emit it.

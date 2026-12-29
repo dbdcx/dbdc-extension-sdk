@@ -19,3 +19,17 @@ query tsv NN
 SELECT count(*), sum(value) FROM integers(1000)
 ----
 1000	499500
+
+# A struct and an array of structs
+query tsv NNN
+SELECT (pair).number AS number, (pair).name AS name, array_length(pairs) FROM structs(3) ORDER BY 1
+----
+1	1	1
+2	2	2
+NULL	NULL	0
+
+query tsv NN
+SELECT p.number, p.name FROM structs(3) s, unnest(s.pairs) AS p WHERE (s.pair).number = 2 ORDER BY 1
+----
+0	0
+1	1

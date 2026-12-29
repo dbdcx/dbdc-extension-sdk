@@ -160,6 +160,51 @@ struct Integers {
     }
 };
 
+/// A struct of an integer and its text.
+void append_pair(ArrayBuilder::Appender pair, uint64_t number) {
+    pair.child(0).append(number);
+    pair.child(1).append(std::to_string(number));
+    pair.finish_element();
+}
+
+/// The columns of `structs`.
+std::vector<Field> struct_columns() {
+    std::vector<Field> pair = {{"number", NANOARROW_TYPE_INT64, false}, {"name", NANOARROW_TYPE_STRING, false}};
+    Field element = {.name = "element", .type = NANOARROW_TYPE_STRUCT, .nullable = false, .children = pair};
+    return {
+        {.name = "pair", .type = NANOARROW_TYPE_STRUCT, .children = pair},
+        {.name = "pairs", .type = NANOARROW_TYPE_LIST, .nullable = false, .children = {element}},
+    };
+}
+
+Future<Buffer> emit_structs(const Buffer& state, Worker& worker) {
+    auto [count] = co_await from_bytes<1>(state);
+    ArrayBuilder batch(co_await make_schema(struct_columns()));
+    for (uint64_t number = 0; number < count; number++) {
+        if (number == 0) {
+            batch.column(0).append_null();
+        } else {
+            append_pair(batch.column(0), number);
+        }
+        for (uint64_t before = 0; before < number; before++) append_pair(batch.column(1).child(0), before);
+        batch.column(1).finish_element();
+    }
+    co_await worker.yield_rows(co_await batch.finish());
+    co_return Buffer();
+}
+
+/// A row for each integer n from 0: a struct of it, which is NULL for 0, and an array of the structs of those before.
+struct Structs {
+    static Future<Description> describe_call(const Metadata&, const HostContext&) {
+        co_return co_await Description::from_fields(struct_columns());
+    }
+
+    static WorkGenerator run(const Metadata& metadata, RunContext& run) {
+        auto count = co_await number(metadata, 0);
+        co_await run.yield_work(Work(emit_structs).constant_state(to_bytes(count)).produces_output());
+    }
+};
+
 }  // namespace
 
 DBDCX_SCALAR("double", Double)
@@ -167,3 +212,4 @@ DBDCX_SCALAR("page_length", PageLength)
 DBDCX_SCALAR("batch_number", BatchNumber)
 DBDCX_SCALAR("number_json", NumberJson)
 DBDCX_TABLE("integers", Integers)
+DBDCX_TABLE("structs", Structs)
